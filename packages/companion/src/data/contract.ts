@@ -1,3 +1,4 @@
+import {validProgressUpdate, type SongProgress} from '../../../sdk/src/progress';
 // Shared Canvas schema is pure data validation with no Node dependencies.
 import {validHistory, validSnapshot, type CanvasHistoryItem, type CanvasSnapshot} from '../../../sdk/src/canvas';
 export interface DevState {
@@ -52,6 +53,7 @@ export interface WorkspaceState {
   readonly root:string;
   readonly entries: readonly Readonly<{id:string;path:string;filename:string;folder:string;status:'candidate'|'error';error?:Readonly<{code:string;message:string}>}>[];
   readonly songId?:string|null;
+  readonly progress?:SongProgress;
   readonly selected:string|null;
   readonly generation:number;
   readonly status:'empty'|'building'|'ready'|'error';
@@ -67,10 +69,15 @@ export function validateWorkspace(value:unknown):WorkspaceState {
     ||!['empty','building','ready','error'].includes(String(value.status))
     ||!(value.basePath===null||typeof value.basePath==='string'&&/^\/api\/listeners\/[a-zA-Z0-9_-]{16,64}\/[a-f0-9]{32}$/.test(value.basePath))) throw Error('Invalid workspace snapshot');
   for(const error of [value.error,value.catalogError])if(error!==null&&(!record(error)||typeof error.code!=='string'||typeof error.message!=='string'))throw Error('Invalid workspace error');
+  // Optional presentation data must never block the playback connection.
+  const activity=value.progress;
+  const expiresAt=record(activity)?activity.expiresAt:undefined;
+  const progress=typeof expiresAt==='number'&&Number.isSafeInteger(expiresAt)&&validProgressUpdate(activity)
+    ? Object.freeze({...activity,expiresAt}) : undefined;
   // Keep server resource telemetry out of authored/catalog state. Audio worker
   // counts can change between otherwise identical workspace polls.
   return Object.freeze({protocol:value.protocol,session:value.session,root:value.root,
-    ...(value.songId&&{songId:value.songId}),selected:value.selected,generation:value.generation,status:value.status,
+    ...(progress&&{progress}),...(value.songId&&{songId:value.songId}),selected:value.selected,generation:value.generation,status:value.status,
     error:value.error,catalogError:value.catalogError,basePath:value.basePath,
     entries:Object.freeze(value.entries.map(entry=>Object.freeze({...entry})))}) as unknown as WorkspaceState;
 }

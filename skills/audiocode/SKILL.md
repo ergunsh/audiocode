@@ -1,11 +1,13 @@
 ---
 name: audiocode
-description: Make a track locally with AudioCode, open its listening preview, and revise the music by ear.
+description: Make music with AudioCode. Open a playable sketch early so the listener can hear the track evolve while you compose, arrange and refine it.
 ---
 
 # Make a track with AudioCode
 
 Use the listener's brief. Ask what they want to hear if they haven't said.
+For a new track, get the listener to an original 2–4 bar sketch first.
+Open it as soon as it builds, before private auditions or arranging the song.
 
 For an existing song, stay in its folder and use its installed package.
 Keep the same folder through revisions, even if the title changes.
@@ -20,8 +22,23 @@ npx --yes audiocode@latest init "$slug" --json
 
 Follow any setup recovery instructions. Work inside the returned `projectRoot`.
 
-Read the song's AGENTS.md and README.md. Follow the installed guide from
-`npx --no-install audiocode docs --json`. For a new song, replace the starter
-in `audiocode.project.ts` with an original score and set `export const songTitle`
-to the chosen title. Open a visible preview and keep it running. For
-exploratory changes, use the project's Canvas guidance in that same preview.
+Read the song's AGENTS.md and README.md. For a new track, follow
+`firstPreview` in the ready result. With older packages use the same order:
+
+1. Adapt the starter in `audiocode.project.ts` to the brief. Set
+   `export const songTitle`, write a distinctive rhythm or motif and use
+   simple sounds. Never present unchanged example music as the draft.
+2. Run `npm run check` and `npm run build`. Fix errors, then immediately
+   open a visible preview as described in AGENTS.md. Confirm the song
+   and Play control. Tell the listener they can press Play and loop it.
+3. Keep the same tab and server running. Continue without waiting for
+   feedback. Now use `npx --no-install audiocode docs --json` for deeper
+   sound design, audition, arrangement and mixing. Check the live revision.
+
+When the installed guide supports progress, send a short musical update with
+`npx --no-install audiocode progress "Shaping the bass"` as soon as the
+preview opens. Describe the actual change and update at milestones between
+saves. Set `export const takeNote` on each new take. Finish with
+`npx --no-install audiocode progress --done` after checking playback.
+
+For exploratory changes, use the project's Canvas guidance in that same preview.

@@ -15,7 +15,12 @@ Make me a late-night house track with warm bass, soft drums and a glassy melody.
 ```
 
 Your agent names the song and creates a folder based on its title.
-Press **Play**. Then try “Keep the bass and drums. What else could the
+Press **Play** to hear the first two to four bars while your agent builds
+the rest of the track in the same tab. Expand **Working** to see what’s
+changing. **Updated** means the next take is playable. **Ready** invites
+your feedback.
+
+Try “Keep the bass and drums. What else could the
 melody play? Give it a little more echo.” In the same preview, try the
 agent’s ideas in Canvas. Adjust the controls while the passage loops.
 Choose **Save variation** and tell the agent which version to keep.
@@ -27,7 +32,7 @@ song keeps its own pinned version and bundled guide.
 
 ## Start a project
 
-[AudioCode 0.1.1](https://www.npmjs.com/package/audiocode/v/0.1.1) is an
+[AudioCode 0.1.2](https://www.npmjs.com/package/audiocode/v/0.1.2) is an
 early preview. Use Node.js 24+ and npm on macOS (Intel or Apple silicon)
 or Linux (x64 or arm64, glibc 2.35+ with libstdc++6). The package includes
 the native engine and listening companion.
@@ -36,7 +41,7 @@ For manual setup, replace `night-ferry` with an unused folder name
 based on your song title.
 
 ```sh
-npx --yes audiocode@0.1.1 init night-ferry --json
+npx --yes audiocode@0.1.2 init night-ferry --json
 cd night-ferry
 npm run dev
 ```
@@ -48,7 +53,7 @@ For an example with knobs and audio plots, see
 
 ## Project storage
 
-In the next preview after 0.1.1, run these from your song folder.
+Run these commands from your song folder.
 
 ```sh
 npx --no-install audiocode cache

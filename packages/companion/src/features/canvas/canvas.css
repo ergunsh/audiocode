@@ -61,6 +61,100 @@
   font-weight:500;
   white-space:nowrap;
 }
+.song-header .progress-toggle {
+  flex:none;
+  min-height:30px;
+  padding:0 9px;
+  border-radius:20px;
+  font-size:12px;
+  font-weight:500;
+  gap:6px;
+  color:var(--dim);
+  background:var(--hover);
+}
+.song-header .progress-toggle:is([data-phase=Working],[data-phase=Updating]) {
+  color:var(--active);
+  background:var(--wash);
+}
+/* The label, status mark and chevron keep their slots through every phase. */
+.progress-toggle .progress-copy {width:4.5em}
+.progress-mark {display:grid;place-items:center;width:14px;height:14px}
+.progress-mark span {
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:currentColor;
+  box-shadow:0 0 0 3px color-mix(in srgb,currentColor 12%,transparent);
+}
+.song-header .progress-toggle .lucide {width:14px;height:14px}
+.progress-mark .lucide {stroke-width:2.3}
+.progress-toggle[aria-expanded=true] .progress-chevron {transform:rotate(180deg)}
+.progress-row {display:grid;grid-template-rows:0fr;flex:none;opacity:0}
+.progress-row[data-open=true] {grid-template-rows:1fr;opacity:1}
+.progress-clip {min-height:0;overflow:hidden}
+#song-progress {color:var(--ink)}
+.progress-row .take-line[hidden] {display:none}
+.progress-copy {position:relative;display:block;width:100%;text-align:center;min-width:0}
+.progress-in {display:block}
+.progress-out {display:none}
+@media (prefers-reduced-motion:no-preference) {
+  .progress-row {transition:grid-template-rows .24s cubic-bezier(.22,1,.36,1), opacity .18s ease-out}
+  .progress-row .take-line {transition:display .24s allow-discrete}
+  .progress-toggle {animation:ac-badge-in .22s ease-out}
+  .progress-chevron {transition:transform .22s cubic-bezier(.22,1,.36,1)}
+  .progress-mark {animation:ac-mark .38s cubic-bezier(.22,1,.36,1)}
+  .progress-copy {overflow:clip;overflow-clip-margin:2px}
+  .progress-in {animation:ac-message-in .26s cubic-bezier(.22,1,.36,1) both}
+  .progress-out {
+    display:block;
+    position:absolute;
+    inset:0;
+    pointer-events:none;
+    user-select:none;
+    animation:ac-message-out .13s ease-in both;
+  }
+  .progress-out::after {content:attr(data-text)}
+  .progress-out + .progress-in {animation-delay:.08s}
+  @keyframes ac-message-out {to {opacity:0;transform:translateY(-.45em)}}
+  @keyframes ac-message-in {from {opacity:0;transform:translateY(.55em)}}
+  @keyframes ac-badge-in {from {opacity:0;transform:translateY(2px)}}
+  @keyframes ac-mark {
+    0% {opacity:.35;transform:scale(.62)}
+    48% {opacity:1;transform:scale(1.2)}
+    100% {transform:scale(1)}
+  }
+}
+/* Sweep just the visible line of working text, independently of its entrance. */
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  @supports (color:light-dark(black,white)) and ((background-clip:text) or (-webkit-background-clip:text)) {
+    #song-progress[data-phase=Working]:not([hidden]) .progress-words,
+    .progress-toggle[data-phase=Working][aria-expanded=false] .progress-words {
+      display:block;
+      width:fit-content;
+      max-width:100%;
+      margin-inline:auto;
+      background:linear-gradient(105deg,
+        var(--working-ink) 40%, var(--working-glint) 50%, var(--working-ink) 60%
+      ) 100% 50% / 280% 100% no-repeat;
+      -webkit-background-clip:text;
+      background-clip:text;
+      color:transparent;
+      animation:ac-working-shimmer 2.8s linear .3s infinite;
+    }
+    #song-progress {
+      --working-ink:light-dark(#20242b,#a4acb9);
+      --working-glint:light-dark(#4e709f,#fff);
+    }
+    .progress-toggle {
+      --working-ink:light-dark(#0051a9,#75baff);
+      --working-glint:light-dark(#386e9b,#e0f1ff);
+    }
+    @keyframes ac-working-shimmer {
+      0% {background-position:100% 50%}
+      75%,100% {background-position:0% 50%}
+    }
+  }
+}
 .song-header nav { height:100%; gap:20px }
 .song-header nav>* {
   padding:0 6px;
@@ -349,8 +443,12 @@
   .song-player .scrubber { margin-inline:6px; gap:12px }
   .song-header nav { gap:12px }
 }
+@container page (min-width:761px) and (max-width:1000px) {
+  .song-identity:has(.progress-toggle) .take {display:none}
+}
 @container page (max-width:760px) {
-  .song-header { height:auto; padding:0 18px; grid-template-columns:minmax(0,1fr) auto; gap:0 12px }
+  .song-header { position:relative; height:auto; padding:0 18px; grid-template-columns:minmax(0,1fr) auto; gap:0 12px }
+  .song-header .progress-toggle {position:absolute; right:16px; bottom:6px}
   .song-identity,.song-tools { height:54px }
   .song-identity i { height:17px }
   .song-mark { width:21px }
@@ -420,6 +518,10 @@
 }
 @container editor (max-width:315px) {
   .ac .slot .patterns button.quiet { padding-inline:5px }
+}
+@container page (max-width:405px) {
+  .song-header:has(.progress-toggle) nav .lucide {display:none}
+  .song-header .progress-toggle {padding-inline:9px; gap:4px}
 }
 @container page (max-width:385px) {
   .song-identity .take {display:none}

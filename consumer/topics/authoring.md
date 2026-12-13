@@ -1,15 +1,25 @@
 # Create a track from scratch
 
-Initialize with the installed CLI, then read AGENTS.md and only the relevant
-installed topics. The default result is a visible playable preview for human
-feedback; export only when the human asks for a file. `audiocode --help`, `audiocode help init` and `audiocode render --help` show
-usage without creating files. `init help` is a request to create a project called
-help, not a help command. Use `npx --no-install audiocode` inside the project.
+## Open the first sketch
 
-Choose a tempo, meter, tonal center and a short form. Start with the defining
-passage in [sound design](sound-design.md). Name the parts so the listener can
-point to them. Plan section lengths in bars. In constant 4/4, seconds equal
-bars × 240 / BPM, plus any release or effect tails.
+1. Read the generated AGENTS.md. Adapt the [sample-free sketch](../recipes/sketch.ts)
+   or starter into an original 2–4 bar idea in `audiocode.project.ts`.
+   Set `export const songTitle` and give the listener a distinctive motif or
+   rhythm. Preserve any existing song on resume.
+2. Run `npm run check` and `npm run build`. Fix errors, then immediately
+   open the [visible companion](dev.md). Confirm the song and enabled Play
+   control. Tell the listener they can press Play and loop it.
+3. Keep the same tab and server open. Continue composing without waiting
+   for feedback. Save private auditions, custom sounds and the full
+   arrangement for this stage.
+
+## Develop the track
+
+Use `npx --no-install audiocode` inside the project. For side-effect-free help
+use `audiocode help init`. The command `init help` creates a folder named help.
+Refine the [sound design](sound-design.md) and name the parts the listener can
+point to. In constant 4/4, seconds equal bars × 240 / BPM, plus any release or
+effect tails.
 
 Read declarations for supporting option types when needed; the symbol lookup's
 `declarationPath` points at the full installed .d.ts file. Types alone do not
@@ -33,8 +43,8 @@ inside the consumer project to synthesize/import a local WAV using AudioCode,
 then use the samples recipe as a reference. A clip duration without stretch
 pads/truncates; it does not loop. Keep asset bytes and manifest.lock.
 
-Run the project TypeScript check and native build. Open the
-[visible companion](dev.md) promptly and verify the intended tempo and form.
+Check and build the developed score again. Verify the intended tempo and
+form in the same visible companion.
 If playback stalls after Play, check readiness and visible diagnostics before
 retrying. A moving clock alone cannot tell you how it sounds.
 

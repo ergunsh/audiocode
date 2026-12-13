@@ -1,3 +1,4 @@
+import {progressLifetimeMs,type ProgressUpdate,type SongProgress} from '../progress.js';
 import {PreparedProjects} from './prepared-projects.js';
 import {MixMemoryBank} from './mix-memory.js';
 import {randomBytes} from 'node:crypto';
@@ -47,13 +48,28 @@ export function evaluationPool() {
   });
   return {evaluate,snapshot:()=>({active,queued:waiting.length,highWater})};
 }
-export async function startWorkspaceServer(options:{path?:string;port?:number;open?:boolean;watchRoots?:readonly string[];localControl?:(request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number})=>Promise<void>}={}):Promise<WorkspaceServer> {
+export async function startWorkspaceServer(options:{path?:string;port?:number;open?:boolean;watchRoots?:readonly string[];localControl?:(request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number},publish:(id:string,update:ProgressUpdate)=>SongProgress)=>Promise<void>}={}):Promise<WorkspaceServer> {
   const input=resolve(options.path??process.cwd()),port=options.port??0;
   if(!Number.isInteger(port)||port<0||port>65535)throw new AudioCodeError('INVALID_COMMAND','--port must be an integer from 0 through 65535');
   let catalog=await discoverWorkspace(input),catalogError:Failure|null=null,closed=false,scanning=false;
   const initialSelected=catalog.selected, session=randomBytes(16).toString('hex'),capabilities=new AttachmentCapabilities(catalog.selected),credential=randomBytes(32).toString('base64url');
   let origin='',expectedHost='',admittedRenders=0,admittedMetadata=0;
   const listeners=new Map<string,Listener>(),pool=evaluationPool(),prepared=new PreparedProjects();
+  // One short-lived message per catalog entry, independent of audio revisions,
+  // playback clients, attachments and listening experiments.
+  const activity=new Map<string,{sentAt:number;progress:SongProgress}>();
+  function publish(id:string,update:ProgressUpdate):SongProgress {
+    if(!catalog.entries.some(entry=>entry.id===id))throw new AudioCodeError('UNKNOWN_PROJECT','progress must name a current song');
+    const expiresAt=Date.now()+progressLifetimeMs;
+    const progress:SongProgress=update.phase==='ready'?{phase:'ready',expiresAt}:
+      {phase:'working',expiresAt,...(update.message?{message:update.message.trim()}:{})};
+    activity.set(id,{sentAt:performance.now(),progress});
+    return progress;
+  }
+  function progressFor(id:string|null){
+    const value=id?activity.get(id)?.progress:undefined;
+    return value&&value.expiresAt>Date.now()?value:undefined;
+  }
   const evaluate:typeof evaluateProject=async(path,roots,signal,preview,owner)=>{
     const startedAt=Date.now(),value=await pool.evaluate(path,roots,signal,preview,owner);
     if(!preview&&!closed&&!signal?.aborted)await prepared.remember(value,roots,startedAt);
@@ -69,7 +85,7 @@ export async function startWorkspaceServer(options:{path?:string;port?:number;op
     value.touched=Date.now();return value;
   }
   async function release(value:Listener):Promise<void>{value.controller?.abort();value.controller=null;const old=value.project;value.project=null;value.mount=null;const prior=value.closing;value.closing=Promise.all([prior,old?.close()]).then(()=>{});await value.closing;}
-  function view(value:Listener) {return {protocol:'workspace-v1',session,root:catalog.root,entries:catalog.entries.map(entry=>value.errors.has(entry.id)?{...entry,status:'error',error:value.errors.get(entry.id)}:entry),catalogError,songId:value.songId,selected:value.selected,generation:value.generation,status:value.status,error:value.error,
+  function view(value:Listener) {return {protocol:'workspace-v1',session,root:catalog.root,entries:catalog.entries.map(entry=>value.errors.has(entry.id)?{...entry,status:'error',error:value.errors.get(entry.id)}:entry),catalogError,songId:value.songId,selected:value.selected,progress:progressFor(value.selected),generation:value.generation,status:value.status,error:value.error,
     basePath:value.mount?`/api/listeners/${value.id}/${value.mount}`:null,limits:WORKSPACE_LIMITS,evaluations:pool.snapshot(),prepared:prepared.snapshot(),resources:{listeners:listeners.size,projects:[...listeners.values()].filter(x=>x.project).length,...[...listeners.values()].reduce((total,item)=>{const usage=item.project?.snapshot().resourceUsage;return {playbackClients:total.playbackClients+(usage?.playbackClients??0),activeRenders:total.activeRenders+(usage?.activeRenders??0),eventClients:total.eventClients+(usage?.eventClients??0)};},{playbackClients:0,activeRenders:0,eventClients:0})}};}
   async function select(value:Listener,id:string,intent:number):Promise<void> {
     // Accept intent before awaiting old-owner teardown; a newer intent wins.
@@ -81,7 +97,12 @@ export async function startWorkspaceServer(options:{path?:string;port?:number;op
       const path=await resolveWorkspaceEntry(catalog,id);
       const roots=options.watchRoots??[],cached=await prepared.get(path,roots);
       if(closed||controller.signal.aborted||generation!==value.generation)return;
-      const settings={projectPath:path,watchRoots:roots,open:false,listenerId:value.id,mixMemory:value.mixes.project(id),signal:controller.signal,evaluate};
+      const settings={projectPath:path,watchRoots:roots,open:false,listenerId:value.id,mixMemory:value.mixes.project(id),signal:controller.signal,evaluate,
+        onTake:(startedAt:number)=>{
+          // A slower listener processing the same save must not erase a later update.
+          const current=activity.get(id);
+          if(current&&current.sentAt<=startedAt)activity.delete(id);
+        }};
       let project=await startEmbeddedProject({...settings,...(cached?{initialPrepared:cached}:{})});
       // Install watchers before the second check, closing the activation gap.
       if(cached&&await prepared.get(path,roots)!==cached){await project.close();project=await startEmbeddedProject(settings);}
@@ -101,7 +122,9 @@ export async function startWorkspaceServer(options:{path?:string;port?:number;op
       }
       if(entries.length>WORKSPACE_LIMITS.candidates)throw new AudioCodeError('RESOURCE_LIMIT','retained catalog exceeds 512 candidates');
       for(const value of listeners.values())for(const id of value.errors.keys())if(!entries.some(entry=>entry.id===id))value.errors.delete(id);
-      for(const value of listeners.values())value.mixes.retainProjects(new Set(entries.map(entry=>entry.id)));
+      const ids=new Set(entries.map(entry=>entry.id));
+      for(const value of listeners.values())value.mixes.retainProjects(ids);
+      for(const id of activity.keys())if(!ids.has(id)||!progressFor(id))activity.delete(id);
       entries.sort((a,b)=>a.path.localeCompare(b.path));catalog={...next,entries};catalogError=null;
       for(const value of listeners.values())if(value.project&&Date.now()-value.touched>30000&&value.project.snapshot().resourceUsage.eventClients===0){++value.generation;await release(value);value.status='empty';}
       for(const value of listeners.values())if(value.selected&&!entries.some(x=>x.id===value.selected)){
@@ -120,7 +143,7 @@ export async function startWorkspaceServer(options:{path?:string;port?:number;op
         await options.localControl(request,response,selected=>{
           if(selected!==null&&!catalog.entries.some(entry=>entry.id===selected))throw new AudioCodeError('UNKNOWN_PROJECT','attachment must name a current workspace entry');
           const value=capabilities.issue(selected);return {url:`${origin}/#bootstrap=${value.capability}`,expiresAt:value.expiresAt};
-        });return;
+        },publish);return;
       }
       if(api&&request.headers.origin!==origin&&!(request.headers.origin===undefined&&request.headers['sec-fetch-site']==='same-origin')){json(response,403,{ok:false,error:{code:'INVALID_ORIGIN',message:'cross-origin workspace request rejected'}});return;}
       if(request.method==='POST'&&url.pathname==='/api/bootstrap'){

@@ -10,7 +10,7 @@ Open an empty folder in your coding agent and paste this prompt. You’ll need [
 {{prompt}}
 ```
 
-Press **Play** in the preview. Listen for the bass under the melody. To hear an example first, [try Canvas in your browser](/#listen).
+Press **Play** when the first few bars appear. Use **Loop song** to listen while your agent builds the rest in the same preview. To hear an example first, [try Canvas in your browser](/#listen).
 
 ## Change the melody
 

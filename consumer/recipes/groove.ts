@@ -1,5 +1,5 @@
 // These stock placeholders demonstrate routing. Start your own piece with
-// the passage you want the listener to remember. See audiocode docs sound-design.
+// a short original idea. Open it as soon as it builds, then refine the sounds.
 import {
   arrange, bars, beats, bpm, bus, dB, degrees, env, hat, hz, key,
   kick808, master, ms, norm, project, projectContext, s, section, subtractive,

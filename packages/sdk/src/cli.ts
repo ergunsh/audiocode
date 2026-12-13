@@ -7,7 +7,8 @@ import { lookupAgentDocs } from "./agent-docs.js";
 import { resolve } from "node:path";
 import type { WorkspaceServer } from "./dev/workspace-server.js";
 import { canvasFeedback } from "./dev/canvas-feedback.js";
-import { inspectInstance, startOrReuseInstance } from "./dev/instance.js";
+import { validProgressUpdate } from "./progress.js";
+import { inspectInstance, publishProgress, startOrReuseInstance } from "./dev/instance.js";
 import { resolveProject } from "./project-loader.js";
 import { build, manageCache, render } from "./runtime.js";
 import { addStock, stockLibrary } from "./stock.js";
@@ -22,7 +23,7 @@ function splitArguments(argv: string[]): { positionals: string[]; flags: Map<str
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]!;
     if (!argument.startsWith("--")) { positionals.push(argument); continue; }
-    if (["--json", "--dry-run", "--no-open", "--no-install", "--resume", "--offline", "--yes", "--reuse", "--summary", "--finished", "--ack"].includes(argument)) { flags.set(argument, []); continue; }
+    if (["--json", "--dry-run", "--no-open", "--no-install", "--resume", "--offline", "--yes", "--reuse", "--summary", "--finished", "--ack", "--done"].includes(argument)) { flags.set(argument, []); continue; }
     const value = argv[++index];
     if (value === undefined) throw new AudioCodeError("INVALID_COMMAND", `${argument} requires a value`);
     const values = flags.get(argument) ?? []; values.push(value); flags.set(argument, values);
@@ -73,6 +74,7 @@ const commandUsage: Readonly<Record<string, string>> = {
   build: "audiocode build [project.ts] [--json]",
   render: "audiocode render <target> [project.ts] [--intent preview|analysis|inspection|export] [--quality preview|final] [--encoding wav-f32|wav-pcm24] [--sample-rate 44100|48000|96000] [--range all|seconds:start..end] [--tail auto|truncate|ms:duration] [--seed integer] [--summary] [--json]",
   dev: "audiocode dev [file-or-directory] [--reuse] [--no-open] [--port number] [--watch path ...] [--json]",
+  progress: 'audiocode progress ["short musical update" | --done] [--project project.ts] [--json]',
   canvas: "audiocode canvas [project.ts] [--session uuid] [--wait seconds] [--finished] [--ack] [--json]",
   "dev-status": "audiocode dev-status [file-or-directory] [--json]",
   "dev-attach": "audiocode dev-attach [file-or-directory] [--json]",
@@ -153,6 +155,18 @@ async function main(): Promise<unknown> {
     const result = await render(project, target, renderOptions(flags));
     return flags.has("--summary") ? renderSummary(result) : result;
   }
+  if (command === "progress") {
+    const file = flags.get("--project")?.[0];
+    const message = positionals[0];
+    const update = flags.has("--done") ? { phase: "ready" } :
+      { phase: "working", ...(message === undefined ? {} : { message }) };
+    if (positionals.length > (flags.has("--done") ? 0 : 1) ||
+        [...flags].some(([flag, values]) => !["--done", "--json", "--project"].includes(flag) || values.length > 1) ||
+        (flags.has("--project") && (!file || file.startsWith("--"))) || !validProgressUpdate(update)) {
+      throw new AudioCodeError("INVALID_COMMAND", commandUsage.progress! + " (one line, 1–128 characters if supplied)");
+    }
+    return publishProgress(file ?? "audiocode.project.ts", update);
+  }
   if (command === "canvas") {
     if (positionals.length > 1 || [...flags].some(([flag, values]) => !["--json", "--session", "--wait", "--finished", "--ack"].includes(flag) || values.length > 1)) {
       throw new AudioCodeError("INVALID_COMMAND", commandUsage.canvas!);
@@ -204,7 +218,7 @@ async function main(): Promise<unknown> {
     const root = projectPath ? resolve(projectPath, "..") : process.cwd();
     return registry(root).import(source, { as: logicalName });
   }
-  throw new AudioCodeError("INVALID_COMMAND", "supported commands: init, docs, skill, guidance, cache, check, build, render, dev, canvas, dev-status, dev-attach, samples stock/add/import");
+  throw new AudioCodeError("INVALID_COMMAND", "supported commands: init, docs, skill, guidance, cache, check, build, render, dev, progress, canvas, dev-status, dev-attach, samples stock/add/import");
 }
 
 try {

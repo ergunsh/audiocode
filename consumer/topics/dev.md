@@ -1,5 +1,10 @@
 # Edit and audition
 
+For a new song, start the companion immediately after the first original
+2–4 bars pass check and build. Confirm the selected song and enabled Play
+control. Tell the listener they can press Play and loop the sketch. Continue
+working in the same tab without waiting for feedback.
+
 Run `npm run dev` in an initialized project to start or reuse the companion and
 open the visible system browser. For a host-managed visible in-app tab, run
 `audiocode dev audiocode.project.ts --reuse --no-open --json`, then open its URL
@@ -8,6 +13,28 @@ host offers that option). --no-open transfers responsibility for visible opening
 to the agent; it does not complete the handoff. A headless automation tab or
 screenshot is not a human preview. Do not run final export before preview unless
 explicitly requested. Keep the preview and server alive for feedback.
+
+## Keep listeners informed
+
+Immediately after opening the song, tell the listener what you are about to
+change. Repeat at musical milestones between saves. For example, run
+`npx --no-install audiocode progress "Adding a lower pulse under the drums"`.
+Use one short line in your own words, up to 128 characters. Omit the
+message for a simple Working indicator. Avoid filenames and technical logs.
+
+When saving new music, include a listening cue in the score, for example
+`export const takeNote = "Listen for the bass between the kicks."`
+The preview shows Updating during a rebuild and Updated once the new
+take is playable. After checking the final revision in the same preview,
+run `npx --no-install audiocode progress --done` to invite feedback.
+Listeners can collapse the message from the song header.
+
+The command defaults to `audiocode.project.ts`. Use `--project song.ts` for a
+different file in the server's root. Updates are temporary, scoped to that
+song, and expire after two minutes. They never open a browser, start a
+server or change the music. If the preview is unavailable, keep composing.
+
+## Local server and connections
 
 New instances
 print one startup object and remain in the foreground. Reused instances return
@@ -27,8 +54,7 @@ The local issuance store holds at most 16 outstanding fresh URLs.
 
 Keep --no-open when an agent/host will open the URL, so another browser cannot
 consume it first. Ordinary dev without --no-open opens the system browser; without
---reuse it refuses an existing registered instance. Present the URL and press Play
-(browser gesture required). Never publish bootstrap URLs or private ownership
+--reuse it refuses an existing registered instance. The listener presses Play to unlock audio. Never publish bootstrap URLs or private ownership
 records. A separate browser owns a separate listener, so attachment does not reset
 the human's transport. Explicit file attachments select that project paused;
 directory attachments do not inherit another listener's selection. A workspace

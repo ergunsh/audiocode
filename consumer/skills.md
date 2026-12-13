@@ -48,6 +48,10 @@ remain untouched. Custom or additional files cause a conflict and are preserved.
 An interrupted removal can retry; its journal tracks the removing state. Reinstall
 is explicit after removal; reviewed project instruction updates use the [guidance workflow](guidance.md). No source migration or automatic dependency upgrade occurs here.
 
+For a new song the first handoff follows the first successful check and
+build of an original 2–4 bar idea. Keep the same tab open while composing,
+auditioning and refining. See [first preview](initialization.md#first-preview).
+
 Codex handoff resolves the host's actual in-app browser tools at runtime; AudioCode
 returns portable connection data. The default handoff opens a visible in-app tab or, with ordinary dev, the system
 browser. A headless check is not a preview. Only when visible opening is blocked

@@ -13,7 +13,7 @@ const start = "<!-- audiocode:guidance ";
 const end = "<!-- /audiocode:guidance -->";
 const journalName = ".audiocode/guidance-transaction.json";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const guidanceTemplateVersion = 10;
+export const guidanceTemplateVersion = 12;
 export interface GuidanceIdentity { packageVersion: string; buildIdentity: string; docIdentity: string; nativeIdentity: string; templateVersion: number }
 interface Metadata extends GuidanceIdentity { schemaVersion: 1; bodyHash: string }
 interface Transaction { schemaVersion: 1; planId: string; root: string; before: string | null; after: string; identity: GuidanceIdentity; skill: unknown; state: "pending" | "applied" | "rolled-back" }
@@ -42,36 +42,66 @@ function atomic(path: string, content: string): void {
   writeFileSync(temporary, content, { flag: "wx", mode: 0o600 });
   try { renameSync(temporary, path); } finally { try { unlinkSync(temporary); } catch { /* rename consumed it */ } }
 }
+// Keep the first actions identical in init JSON and managed project instructions.
+export const firstPreview = {
+  recipe: "node_modules/audiocode/dist/agent-docs/recipes/sketch.ts",
+  steps: [
+    "For a new song, write an original 2–4 bar sketch in audiocode.project.ts. Set export const songTitle. Preserve existing music on resume.",
+    "Run npm run check and npm run build. Fix errors, then immediately open a visible preview.",
+    "For an in-app tab run npm run dev -- --no-open and open its one-use URL with visible: true. Otherwise npm run dev opens the system browser.",
+    "Confirm the song and enabled Play control. Tell the listener they can press Play and loop the sketch.",
+    "Keep the same tab and server running. Continue without waiting for feedback. Send a short musical update with npx --no-install audiocode progress before you audition, design sounds, arrange and mix.",
+  ],
+} as const;
+
 export function guidanceBody(): string {
   return `## Installed AudioCode guidance
 
-Write the music in TypeScript. Open a visible draft, keep it running for
-feedback and export only on request.
+### First preview
+
+Write music in TypeScript. Export only on request.
+For a new song, open the sketch before private auditions, sample design or full arrangement.
+Adapt the starter or \`${firstPreview.recipe}\` with a rhythm or
+motif from the brief. Use simple instruments and only the lookups needed
+for these bars. Never present unchanged example music.
+
+${firstPreview.steps.map((step, i) => `${i + 1}. ${step}`).join("\n")}
+
+Avoid consuming the link in a headless check. For permission failures use the
+host's permission request and retry. If blocked, explain why and give a fresh
+link from \`dev-attach <entry> --json\`. Never stop a borrowed server or close
+the human's tab. The listener presses Play. Mix and solo controls are temporary.
+
+### Keep the listener informed
+
+Immediately after opening the preview, run
+\`npx --no-install audiocode progress "Adding a lower pulse under the drums"\`
+with your own one-line description of the next musical change. Repeat
+at meaningful milestones between saves, including on later requests.
+Updates expire after two minutes. Use musical language, no technical logs.
+With each audible revision, set \`export const takeNote\` to what changed
+and where to listen. Once the final revision is playable and checked, run
+\`npx --no-install audiocode progress --done\`. Keep composing if progress
+is unavailable. Never delay opening the preview to send progress.
+
+### Develop the track in the open preview
 
 Use this project's installed CLI. Run \`npx --no-install audiocode docs --json\`
 and look up only the topics or symbols you need. For a new track, read
 \`npx --no-install audiocode docs sound-design --json\`. Find sounds with
 \`npx --no-install audiocode samples stock\` and import suitable groups or
 individual hits with \`samples add\`. Choose them yourself unless asked.
-Build the few bars the listener should remember, name the parts they can
-point to, then develop the arrangement.
+Name the parts the listener can point to. Save playable revisions, check
+and build again, and verify the same preview updates.
 
-Listen to a representative passage in stereo with \`npm run audition -- 2 2\`.
+Listen to a representative passage in stereo with \`npm run audition -- 1 2\`.
 When the listener provides a local reference, compare a similar section at
 matched loudness with \`--reference "track.wav" --at 30\` (seconds).
 Use \`--inspect\` to investigate balance and timing, then try one change and
 run the returned compare command. Keep what works. Choose by ear and offer
 the short comparison when taste matters. Say what you heard or measured.
 
-Run \`npm run check\` and \`npm run build\`, fix errors and open the preview promptly.
-For a visible in-app tab, run \`npm run dev -- --no-open\` and open its one-use
-URL directly with visible: true. Otherwise \`npm run dev\` opens the system browser.
-Avoid consuming the link in a headless check. For permission failures use the
-host's permission request and retry. If blocked, explain why and give a fresh
-link from \`dev-attach <entry> --json\`.
-
-Leave the foreground server running. Never stop a borrowed server or close
-the human's tab. The listener presses Play. Mix and solo controls are temporary.
+### Revise with the listener
 
 Make a specific requested edit directly. For an open-ended revision or a
 request for options, read \`npx --no-install audiocode docs foundations --json\`.

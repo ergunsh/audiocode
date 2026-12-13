@@ -37,7 +37,7 @@ try {
  const call = async(args,expected=0,cwd=root)=>JSON.parse(await run(process.execPath,[cli,...args],cwd,expected));
  await writeFile(join(root,'audiocode.project.ts'),'throw new Error("DOCS_MUST_NOT_EVALUATE_PROJECT");\n');
  const beforeHelp=(await readdir(root)).sort();
- for(const args of [[],['--help'],['-h'],['help','init'],['init','unused-folder','--help'],['render','--help'],['dev','--help']]) {
+ for(const args of [[],['--help'],['-h'],['help','init'],['init','unused-folder','--help'],['render','--help'],['dev','--help'],['progress','--help']]) {
   const h=await call(args); assert.equal(h.ok,true); assert.match(h.usage,/audiocode/);
  }
  assert.equal((await call(['help','nonexistent'],1)).error.code,'INVALID_COMMAND');
@@ -146,14 +146,14 @@ try {
  try { assert.equal((await call(['docs'],1)).error.code,'DOCS_MISSING'); } finally { await rename(manifestFile+'.held',manifestFile); }
  const js=join(installed,'dist/index.js'); await mutate(js,(await readFile(js,'utf8'))+'\n// mismatched build\n','DOCS_MISMATCH');
  mark('missing-corrupt-invalid-schema-docs-sdk-mismatch');
- for(const name of ['groove.ts','groove-and-echo.ts','sound.ts','samples.ts','progression.ts','palette.ts',...scores,'prepare-sample.mjs','analyze.mjs','audition.mjs','passage.mjs','listening.mjs','reference.mjs']) await cp(join(docs,'recipes',name),join(root,name));
+ for(const name of ['sketch.ts','groove.ts','groove-and-echo.ts','sound.ts','samples.ts','progression.ts','palette.ts',...scores,'prepare-sample.mjs','analyze.mjs','audition.mjs','passage.mjs','listening.mjs','reference.mjs']) await cp(join(docs,'recipes',name),join(root,name));
  const patterns = (await call(['docs', 'patterns'])).content.match(/```ts\n([\s\S]*?)\n```/);
  assert(patterns, 'the pattern guide includes a runnable score');
  await writeFile(join(root, 'answer.ts'), patterns[1]);
  await writeFile(join(root,'tsconfig.json'), JSON.stringify({
   compilerOptions: { target:'ES2022', module:'NodeNext', moduleResolution:'NodeNext', strict:true,
     noEmit:true, allowJs:true, checkJs:true, types:['node'] },
-  include:[...scores,'answer.ts','groove.ts','groove-and-echo.ts','sound.ts','samples.ts','progression.ts','palette.ts','audition.mjs','passage.mjs'],
+  include:[...scores,'answer.ts','sketch.ts','groove.ts','groove-and-echo.ts','sound.ts','samples.ts','progression.ts','palette.ts','audition.mjs','passage.mjs'],
  }));
  await run(process.execPath,[join(root,'node_modules/typescript/bin/tsc'),'--noEmit']); mark('installed-recipes-typecheck');
  await run(process.execPath,['prepare-sample.mjs']);
@@ -205,13 +205,19 @@ try {
  assert.equal(hashes.size,stock.sounds.length);
  mark('all-stock-voices-unique-audible-repeat-safe-and-five-native-scores');
 
- for(const entry of ['sound.ts','groove.ts','samples.ts']) {
+ const authoring=await call(['docs','authoring']);
+ assert(authoring.examples.includes(join(docs,'recipes/sketch.ts')));
+ for(const entry of ['sound.ts','groove.ts','samples.ts','sketch.ts']) {
   assert.equal((await call(['build',entry,'--json'])).ok,true);
   const args=['render','master',entry,'--intent','export','--quality','final','--tail','truncate','--json'];
   const result=await call(args), bytes=await readFile(result.path), audio=decodeWav(bytes);
   assert(audio.frames>0); assert(audio.pcm.some(channel=>channel.some(x=>Math.abs(x)>1e-5)));
   verifyBasicMeasurements(audio,result.measurements); assert.equal(result.measurements.clipping.samples,0);
-  const expected=entry==='sound.ts'?48000:entry==='samples.ts'?96000:360000+2400 /* 4 bars at 128 BPM plus declared 50 ms synth release */;
+  const expected={
+   'sound.ts':48000, 'samples.ts':96000,
+   'groove.ts':360000+2400, // 4 bars at 128 BPM plus 50 ms release
+   'sketch.ts':192000+2160, // 2 bars at 120 BPM plus 45 ms release
+  }[entry];
   assert.equal(audio.frames,expected,`authored duration ${entry}`);
   const warm=await call(args); assert.equal(warm.cached,true);
   for(const field of ['renderHash','nativePcmHash','encodedFileHash']) assert.equal(warm[field],result[field]);
@@ -268,7 +274,7 @@ try {
 
  const design=(await call(['docs','sound-design'])).content;
  for(const required of [/placeholders/,/freeze/,/rootNote/,/audition\.mjs/,/UNBOUNDED_CONTROL/,/--reference/,/--inspect/,/matchedDeltaDb/]) assert.match(design,required);
- assert.match((await call(['docs','authoring'])).content,/sound-design\.md/);
+ assert.match(authoring.content,/sound-design\.md/);
  assert.match((await call(['docs','synthesis'])).content,/sound-design\.md/);
  assert(index.index.families.findIndex(f=>f.id==='sound-design')<index.index.families.findIndex(f=>f.id==='synthesis'),'palette guidance precedes the capability inventory');
  assert.equal((await call(['build','palette.ts','--json'])).ok,true);

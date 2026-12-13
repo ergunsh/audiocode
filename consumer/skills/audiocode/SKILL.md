@@ -1,12 +1,13 @@
 ---
 name: audiocode
-description: Create an AudioCode music project, write a track, compare sounds and open the native companion for listening and feedback.
+description: Make music with AudioCode. Open a playable sketch early so the listener can hear the track evolve while you compose, arrange and refine it.
 ---
 
 # Make music with AudioCode
 
-Get the listener to a playable draft quickly. Keep the music in TypeScript
-and the visible preview open while they give feedback. Export on request.
+For a new song, open the first original 2–4 bar sketch as soon as it builds.
+Do this before private auditions, custom sound design or arranging the song.
+Keep writing in the same preview. Export on request.
 
 ## Use the right package
 
@@ -33,24 +34,45 @@ checkouts select a local snapshot. For an unpublished installed build, pass
 the matching archive with `--package`. Follow pending setup or resume instructions.
 Preserve existing folders and files on collision.
 
-Read the project's AGENTS.md. Run `docs --json` with its local CLI and use
-`docs <topic-or-symbol> --json` for installed capabilities. For a new track,
-read `docs sound-design --json`. Search `samples stock` by style or role.
-Use matching recipes to shape sounds and `samples add` to import hits or
-ingredients. Hear the defining passage in the mix before extending it.
-Use `npm run audition -- 2 2` and listen in stereo. When given local audio,
+## First preview
+
+Read the project's AGENTS.md and README.md. Follow `firstPreview` in the
+ready result for new music. Preserve existing scores on resume.
+
+1. Write a distinctive rhythm or motif in `audiocode.project.ts`. Adapt
+   the sample-free sketch or starter with simple instruments. Never present
+   unchanged example music. Look up only what you need to write these bars.
+2. Run `npm run check` and `npm run build`. Fix errors and immediately follow
+   the [Codex handoff](references/codex.md). For an in-app tab use
+   `npm run dev -- --no-open` and open the one-use URL visibly. Otherwise
+   `npm run dev` opens the system browser. Leave borrowed servers alone.
+3. Confirm the song title and Play control. Tell the listener they can press
+   Play and loop the sketch. Keep the same tab and foreground server running.
+   Continue without waiting for feedback.
+
+## Keep the listener informed
+
+Immediately after the preview opens, use
+`npx --no-install audiocode progress "Adding a lower pulse under the drums"`.
+Describe your next musical change in your own words. Update the message
+at meaningful milestones between saves. It expires after two minutes.
+Set `export const takeNote` on each new take to explain what to listen for.
+Once the last revision is playable and checked, run
+`npx --no-install audiocode progress --done`. Continue if updates are unavailable.
+
+## Develop the music in the open preview
+
+Use the local `docs --json` and `docs <topic-or-symbol> --json`. Read
+`docs sound-design --json`, search `samples stock` by style or role and
+import suitable hits with `samples add`. Develop the arrangement and mix.
+Check and build each playable revision and verify the same preview updates.
+
+Use `npm run audition -- 1 2` and listen in stereo. When given local audio,
 choose a comparable passage and append `--reference "track.wav" --at 30`
 for a loudness-matched pair. Use `--inspect` when you need to trace a problem.
-Keep the parts the listener liked, edit and listen to the same bars with
-the returned compare command. Fix typecheck and native build errors before handoff.
+Edit and listen to the same bars with the returned compare command.
 
 ## Let the listener respond
-
-Follow the project's preview instructions and [Codex handoff](references/codex.md).
-For manual startup, use `dev <project-file> --reuse --no-open --json` and open
-the one-use URL in a visible tab. Keep the foreground server running. Leave
-borrowed servers, other listeners and incompatible instances alone. Only an
-owned process is yours to stop. If blocked, explain why and give a fresh link.
 
 Make precise edits directly. For open-ended feedback or a request for options,
 read `docs foundations --json`. Update `auditionCanvas` in the same file and

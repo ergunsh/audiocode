@@ -1,8 +1,11 @@
 # Installed AudioCode guidance
 
-Start with the [sound of the track](topics/sound-design.md), open a visible
-preview and refine it with the listener. Browse [stock sounds](topics/samples.md)
-with `audiocode samples stock`. Export when requested.
+For a new song, adapt the [two-bar sketch](recipes/sketch.ts) or starter
+to the brief. Run `npm run check` and `npm run build`. Immediately open the
+[visible preview](topics/dev.md) and tell the listener they can press Play
+and loop the idea. Keep writing in the same tab without waiting for feedback.
+Now refine the [sound](topics/sound-design.md), browse [stock sounds](topics/samples.md)
+and develop the arrangement. Export when requested.
 
 For a listener who wants hands-on sound choices, offer a
 [Canvas](topics/foundations.md#listening-canvas) alongside the score.
@@ -21,8 +24,7 @@ usage (`audiocode help init` also works; `init help` creates a folder named help
 Start with `audiocode docs --json`. Use `audiocode docs <topic-or-export>` for
 focused guidance or exact installed TypeScript declarations, and
 `audiocode docs --search <text>` for bounded discovery. These docs describe the
-installed build, not the complete future v1 contract. Read foundations, then the
-relevant family. Every family names an ordinary runnable recipe where applicable.
+installed build, not the complete future v1 contract. Read only what you need for the current edit. Every family names an ordinary runnable recipe where applicable.
 No project evaluation or native execution occurs during lookup. No network needed.
 
 Create a sample-free music project with `audiocode init <folder> --json`.

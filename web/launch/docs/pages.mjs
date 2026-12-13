@@ -37,6 +37,7 @@ const labels = Object.assign({}, ...Object.values(sections));
 const recipes = {
   'First sounds': {
     'sound.ts': 'One second of sine',
+    'sketch.ts': 'First preview · two-bar sketch',
     'groove.ts': 'Four-bar groove',
     'progression.ts': 'Eight-bar chord progression',
     'palette.ts': 'Six synth voices',

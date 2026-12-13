@@ -1,6 +1,7 @@
 # Choose a sound in the music
 
-Build the few bars someone would recognize. Give each defining part a job you
+For a new track, [open the original sketch](authoring.md) before exploring
+sounds or running private auditions. Give each defining part a job you
 can hear. A sound might answer the bass in the gap before the next kick. Use
 the listener's reference to choose what to try before extending the arrangement.
 

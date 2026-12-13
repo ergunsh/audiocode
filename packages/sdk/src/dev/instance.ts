@@ -3,6 +3,7 @@ import {constants} from 'node:fs';
 import {lstat,mkdir,open,readFile,realpath,rename,rm,stat,writeFile} from 'node:fs/promises';
 import {request as httpRequest,type IncomingMessage,type ServerResponse} from 'node:http';
 import {join,resolve} from 'node:path';
+import {validProgressUpdate,type ProgressUpdate,type SongProgress} from '../progress.js';
 import {readAgentDocs} from '../agent-docs.js';
 import {semanticHash} from '../canonical.js';
 import {nativeEnginePath} from '../runtime.js';
@@ -68,7 +69,7 @@ async function removeOwn(s:Scope,record:RecordValue):Promise<void>{
   const current=await readRecord(s);
   if(current?.instanceId===record.instanceId&&equal(current.secret,record.secret))await rm(s.claim,{recursive:true});
 }
-async function control(record:RecordValue,action:'status'|'attach',selected:string|null=null):Promise<any>{
+async function control(record:RecordValue,action:'status'|'attach'|'progress',selected:string|null=null,update?:ProgressUpdate):Promise<any>{
   if(!record.origin)throw new AudioCodeError('DEV_INSTANCE_STARTING','coordinator is not listening yet');
   return new Promise((ok,failRequest)=>{
     const request=httpRequest(record.origin+'/api/local-instance',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${record.secret}`}},response=>{
@@ -79,7 +80,7 @@ async function control(record:RecordValue,action:'status'|'attach',selected:stri
     });
     const timer=setTimeout(()=>request.destroy(new Error('local control request timed out')),REQUEST_MS);
     request.once('close',()=>clearTimeout(timer));request.on('error',failRequest);
-    request.end(JSON.stringify({action,instanceId:record.instanceId,selected}));
+    request.end(JSON.stringify({action,instanceId:record.instanceId,selected,update}));
   });
 }
 function compatible(s:Scope,record:RecordValue,options:InstanceOptions):void{
@@ -87,18 +88,39 @@ function compatible(s:Scope,record:RecordValue,options:InstanceOptions):void{
   if(options.port&&record.origin&&Number(new URL(record.origin).port)!==options.port)fail('DEV_INSTANCE_OPTIONS','running instance uses a different fixed port; it was not restarted');
   if(options.watchRoots!==undefined&&JSON.stringify(record.watchRoots)!==JSON.stringify(s.watchRoots))fail('DEV_INSTANCE_OPTIONS','running instance uses different watch roots; it was not reconfigured');
 }
-async function localHandler(record:RecordValue,request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number}):Promise<void>{
+async function localHandler(record:RecordValue,request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number},publish:(id:string,update:ProgressUpdate)=>SongProgress):Promise<void>{
   const authorization=request.headers.authorization;
   if(request.method!=='POST'||request.headers.origin!==undefined||request.headers['sec-fetch-site']!==undefined||typeof authorization!=='string'||!equal(authorization,`Bearer ${record.secret}`)){
     json(response,403,{ok:false,error:{code:'DEV_INSTANCE_AUTH',message:'authorized local control channel required'}});return;
   }
   const body=await bodyJson(request);
-  if(body.instanceId!==record.instanceId||!['status','attach'].includes(String(body.action)))throw new AudioCodeError('DEV_INSTANCE_AUTH','local instance challenge mismatch');
+  if(body.instanceId!==record.instanceId||!['status','attach','progress'].includes(String(body.action)))throw new AudioCodeError('DEV_INSTANCE_AUTH','local instance challenge mismatch');
+  if(body.action==='progress'){
+    if(typeof body.selected!=='string'||!validProgressUpdate(body.update))throw new AudioCodeError('INVALID_DEV_REQUEST','invalid song progress');
+    const progress=publish(body.selected,body.update);
+    json(response,200,{ok:true,instance:publicIdentity(record),progress});
+    return;
+  }
   if(body.action==='attach'&&body.selected!==null&&typeof body.selected!=='string')throw new AudioCodeError('INVALID_DEV_REQUEST','attachment selection must be a catalog ID or null');
   json(response,200,{ok:true,instance:publicIdentity(record),...(body.action==='attach'?issue(body.selected as string|null):{})});
 }
 async function waitRecord(s:Scope,deadline:number):Promise<RecordValue|undefined>{
   for(;;){try{return await readRecord(s);}catch(error){if(code(error)!=='DEV_INSTANCE_STARTING'||Date.now()>=deadline)throw error;await new Promise(r=>setTimeout(r,50));}}
+}
+export async function publishProgress(path:string,update:ProgressUpdate){
+  const s=await scope({path});
+  if(!s.selected)fail('INVALID_COMMAND','progress needs a song file');
+  const record=await readRecord(s);
+  if(!record)fail('DEV_INSTANCE_ABSENT','open the song preview before sending progress');
+  compatible(s,record,{});
+  if(record.state!=='ready')fail('DEV_INSTANCE_STARTING','the preview is still opening');
+  try{
+    const {progress}=await control(record,'progress',s.selected,update);
+    return {ok:true,projectPath:s.projectPath,phase:progress.phase,expiresAt:progress.expiresAt};
+  }catch(error){
+    if(error instanceof AudioCodeError)throw error;
+    throw new AudioCodeError('DEV_INSTANCE_UNREACHABLE',error instanceof Error?error.message:String(error));
+  }
 }
 export async function inspectInstance(options:InstanceOptions,attach=false):Promise<unknown>{
   const s=await scope(options),deadline=Date.now()+WAIT_MS;let record=await waitRecord(s,deadline);
@@ -121,7 +143,7 @@ export async function startOrReuseInstance(options:InstanceOptions):Promise<Inst
       let server:WorkspaceServer|undefined;
       try{
         await publish(s,record);
-        server=await startWorkspaceServer({...(options.path===undefined?{}:{path:options.path}),...(options.port===undefined?{}:{port:options.port}),watchRoots:s.watchRoots,open:false,localControl:(request,response,issue)=>localHandler(record,request,response,issue)});
+        server=await startWorkspaceServer({...(options.path===undefined?{}:{path:options.path}),...(options.port===undefined?{}:{port:options.port}),watchRoots:s.watchRoots,open:false,localControl:(request,response,issue,publish)=>localHandler(record,request,response,issue,publish)});
         record.origin=server.url;record.state='ready';await publish(s,record);
         const owned=server;
         const wrapped:WorkspaceServer={...owned,close:async()=>{await owned.close();await removeOwn(s,record);}};

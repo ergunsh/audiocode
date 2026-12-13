@@ -45,8 +45,22 @@ bounded and cancellable.
 Run audiocode init <folder> --json from an already installed package. The starter
 is a four-bar sample-free groove with named kick, hats and bass. Init checks
 TypeScript and native build before reporting ready. It does not render a final
-WAV, start a server, create Git history or download samples. The agent then writes
-the requested composition and opens its visible preview.
+WAV, start a server, create Git history or download samples.
+
+### First preview
+
+For a new song, follow `firstPreview` in a ready result. Its `recipe` path is
+relative to `commandDirectory` and points to a runnable [two-bar sketch](recipes/sketch.ts).
+Its ordered `steps` also appear in the generated AGENTS.md. Adapt the music to
+the brief before opening the preview. Run check and build, then immediately
+open the first original sketch. Confirm the title and enabled Play control.
+Tell the listener they can press Play and loop it while you keep writing.
+Use the same tab for private audition follow-up, sound design and arrangement.
+On resume, preserve existing music. A pending install omits `firstPreview`.
+Template 10 adds [live progress](topics/dev.md#keep-listeners-informed)
+between saves. Send the first update after opening the preview.
+
+### Setup and recovery
 
 Only new or empty real directories are accepted; existing content and symlinks
 are refused. --no-install creates pending-install setup. --offline restricts npm
@@ -66,7 +80,8 @@ cause replacement of authored music. Interrupted setup stays pending.
 
 JSON success includes schemaVersion, projectRoot, state, packageVersion,
 buildIdentity, docIdentity, templateVersion, createdPaths, commandDirectory and
-nextCommands. nextCommands ends with npm run dev; exportCommand is separate and
+nextCommands. Template 9 adds the first preview instructions. Treat nextCommands
+as a command list and follow the editing order in firstPreview. exportCommand is separate and
 only for an explicit export request. Initializer template 7 adds
 `npm run audition -- 2 2` for a [two-bar comparison](topics/sound-design.md).
 Resume still checks the original package and docs identity. Existing projects

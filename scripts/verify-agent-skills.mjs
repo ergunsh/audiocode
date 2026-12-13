@@ -16,6 +16,13 @@ const mark=name=>report.cases.push(name),hash=bytes=>createHash('sha256').update
 try{
  const info=await call(['skill','--json']),docs=await call(['docs','--json']);assert.equal(info.state,'packaged');assert.equal(info.buildIdentity,docs.buildIdentity);assert.equal(info.docIdentity,docs.docIdentity);await readFile(info.entry);
  const source=await readFile(info.entry,'utf8');assert(source.length<6000);
+ const bootstrapSkill=await readFile(resolve('skills/audiocode/SKILL.md'),'utf8');
+ for(const skillText of [bootstrapSkill,source]){
+  assert.match(skillText.replace(/\s+/g,' '),/original 2–4 bar sketch.*before private auditions/i);
+  assert.match(skillText.replace(/\s+/g,' '),/audiocode progress "[^"]+".*export const takeNote.*audiocode progress --done/);
+  assert.match(skillText.replace(/\s+/g,' '),/firstPreview.*npm run check.*npm run build.*Play.*loop.*without waiting.*audition/i);
+ }
+ mark('bootstrap-and-installed-skills-open-original-sketch-before-private-audition');
  assert.match(source.replace(/\s+/g,' '),/working title.*unused kebab-case.*songTitle.*same folder through revisions/);
  assert.match(source,/docs foundations --json[\s\S]*auditionCanvas[\s\S]*Save variation[\s\S]*canvas <file> --json/);
  assert.match(source.replace(/\s+/g,' '),/one musical question.*two or three.*combine them.*knobs.*waveform.*envelope.*Retire unrelated controls/);

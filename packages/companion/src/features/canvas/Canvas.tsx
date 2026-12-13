@@ -1,3 +1,4 @@
+import {useSongActivity, type Activity} from './activity';
 import {History} from './History';
 import {followLoop,type SongClock} from './loop';
 import {VisualProvider,visualLanes} from './Visuals';
@@ -5,11 +6,11 @@ import {useWaveformLoop} from './WaveformLoop';
 import { ArrangementView } from '@/features/arrangement/ArrangementView';
 import { PlaybackOptions } from '@/features/transport/TransportControls';
 import { songName } from '@/data/song';
-import { History as HistoryIcon, Grid2X2, Repeat2, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
+import { Check, ChevronDown, History as HistoryIcon, Grid2X2, Repeat2, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
 import { type ComponentProps, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Surface } from './Surface';
 import { Preview, type Layer } from './Preview';
-import type { DevState } from '@/data/contract';
+import type { DevState, WorkspaceState } from '@/data/contract';
 import { mixKey } from '@/data/mix';
 import { Meter } from './Meter';
 import { SoloContext, useSolo } from './Solo';
@@ -21,6 +22,7 @@ import './canvas.css';
 
 interface Props {
   source: DevState;
+  progress?: WorkspaceState['progress'];
   title: string;
   domains: Domains;
   transport: Transport;
@@ -71,6 +73,19 @@ function PlayingSurface({transport, grid, sampleRate, end, ...props}: Omit<Compo
   return <Surface {...props} step={step}/>;
 }
 
+// Only the present text belongs in the live region. A decorative copy of
+// the previous value exits behind it, without affecting layout or focus.
+function ProgressText({value}:{value:string}) {
+  const [pair,setPair]=useState({current:value,previous:''});
+  if(pair.current!==value)setPair({current:value,previous:pair.current});
+  return <span className="progress-copy" key={value}>
+    {pair.previous&&<span className="progress-out" aria-hidden data-text={pair.previous}/>}
+    <span className="progress-in" onAnimationEnd={()=>{
+      if(pair.previous)setPair({current:value,previous:''});
+    }}><span className="progress-words">{value}</span></span>
+  </span>;
+}
+
 function SongMark() {
   return <svg className="song-mark" aria-hidden viewBox="0 0 28 28" fill="currentColor">
     <path d="M1 11h3v7H1zm5-5h3v16H6zm5-4h3v24h-3zm5 6h3v13h-3zm5-3h3v18h-3zm5 7h2v5h-2z"/>
@@ -94,10 +109,19 @@ type LoopMemory={current:{clock:SongClock;loop:ReturnType<Transport['getSnapshot
 export default function Canvas(props:Props) {
   // A new take gets a fresh editor, but the project's selected passage survives.
   const prior=useRef<LoopMemory['current']>(null);
-  return <Editor key={props.source.canvas?.session} {...props} prior={prior}/>;
+  const [expanded,setExpanded]=useState(true);
+  const playable=useSyncExternalStore(props.transport.subscribe,()=>{
+    const player=props.transport.getSnapshot();
+    return player.ready&&player.revision===props.source.revision;
+  });
+  const activity=useSongActivity(props.source,props.progress,playable);
+  return <Editor key={props.source.canvas?.session} {...props} prior={prior}
+    notice={activity} expanded={expanded} toggle={()=>setExpanded(value=>!value)}/>;
 }
 
-function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior:LoopMemory}) {
+function Editor({source,transport,domains,base,title,retry,prior,notice,expanded,toggle}:Props & {
+  prior:LoopMemory;notice:Activity|null;expanded:boolean;toggle:()=>void;
+}) {
   const snapshot=source.canvas;
   const [open,setOpen]=useState(false);
   const [map,setMap]=useState(false);
@@ -132,6 +156,8 @@ function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior
     !active||edit.submitting);
   const grid=clock?.grid?.status==='ready'?clock.grid.value.bars:undefined;
   const problem=source.buildError?.message || edit.failure || mix.error || (player.status.kind==='error'?player.status.detail:null);
+  const activity=problem?null:notice;
+  const showDetail=activity?expanded:!!source.takeNote;
   const initialLoop=useRef(false);
   const draftLoop=useRef<ReturnType<Transport['getSnapshot']>['loop']|undefined>(undefined);
   const held=source.incoming!==undefined;
@@ -212,6 +238,13 @@ function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior
       <div className="song-identity">
         <SongMark/><i aria-hidden/><h1 title={title}>{title}</h1>
         <span className="take">Take {selected?.take??(source.take??1)-(source.comparing?1:0)}</span>
+        {activity&&<button type="button" className="progress-toggle" data-phase={activity.label}
+          aria-expanded={expanded} aria-controls="song-progress" onClick={toggle}>
+          <span className="progress-mark" aria-hidden key={activity.detail}>
+            {activity.label==='Ready'||activity.label==='Updated'?<Check/>:<span/>}
+          </span>
+          <ProgressText value={activity.label}/><ChevronDown className="progress-chevron" aria-hidden/>
+        </button>}
       </div>
       <nav className="canvas-nav" aria-label="Song view">
         {map?<button key="switch" className="return-canvas" onClick={switchView}>{canvasLabel}</button>:<span aria-current="page">{canvasLabel}</span>}
@@ -228,13 +261,20 @@ function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior
       </div>
     </header>
     <div id="ac-channel-stage">
-      {(held||source.comparing||source.takeNote)&&<div className="take-line" role="status">
+      {held||source.comparing?<div className="take-line" role="status">
         {held?<><strong>New take ready</strong>{source.incoming}
           <span>Save any variation you want before switching.</span><button onClick={()=>void edit.take('open')}>Open new take</button></>:
-          source.comparing?<><strong>{selected?.label??'Previous take'}</strong>
+          <><strong>{selected?.label??'Previous take'}</strong>
             <span>Listening only</span>
             {map&&<button disabled={!edit.ready} onClick={async()=>{if(await edit.take('current'))setBrowsing(false);}}>Back to current</button>}
-          </>:source.takeNote}
+          </>}
+      </div>:<div className="progress-row" data-open={showDetail}>
+        <div className="progress-clip">
+          <div className="take-line" id={activity?'song-progress':undefined} data-phase={activity?.label} role="status"
+            aria-atomic="true" hidden={!showDetail}>
+            <ProgressText key={showDetail?1:0} value={activity?.detail??source.takeNote??''}/>
+          </div>
+        </div>
       </div>}
       <section className="ac" aria-label="AudioCode canvas">
         <div className="work">

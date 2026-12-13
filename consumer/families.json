@@ -18,9 +18,10 @@
   },
   {
     "id": "authoring",
-    "summary": "Create a track: form, sound palette, chord timing, rests, routing and bounded export inspection",
+    "summary": "First playable sketch, live preview, form, chord timing and routing",
     "modules": [],
     "examples": [
+      "recipes/sketch.ts",
       "recipes/progression.ts"
     ],
     "topic": "topics/authoring.md"

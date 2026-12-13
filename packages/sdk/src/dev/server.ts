@@ -316,6 +316,7 @@ export interface EmbeddedProjectOptions extends DevServerOptions {
   readonly signal?: AbortSignal;
   readonly evaluate?: typeof evaluateProject;
   readonly initialPrepared?: EvaluatedProject;
+  readonly onTake?: (startedAt: number) => void;
 }
 export interface EmbeddedProject extends DevServer {
   dispatch(request: IncomingMessage, response: ServerResponse): Promise<void>;
@@ -875,6 +876,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
 
   function beginRebuild(paths: readonly string[]): number {
     if (closed) return generation;
+    const startedAt = performance.now();
     evaluator.close();
     evaluator.onPublished = undefined;
     incoming = undefined;
@@ -900,6 +902,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     void evaluate(projectPath, watchRoots, controller.signal).then(async (evaluated) => {
       if (closed || controller.signal.aborted || nextGeneration !== generation) return;
       evaluationController = undefined;
+      const changed = authored.prepared.projectHash !== evaluated.prepared.projectHash;
       // Never replace a decision in progress or start playing a new take
       // over a finished round. Keep watching the newest source while waiting.
       if (state.comparing || state.canvas && (Object.keys(state.canvas.kept).length ||
@@ -911,6 +914,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         state.buildStatus = "ready";
         sendState();
       } else await applyRevision(nextGeneration, evaluated);
+      if (changed && !closed && nextGeneration === generation) embedded?.onTake?.(startedAt);
     }).catch((error: unknown) => {
       if (closed || controller.signal.aborted || nextGeneration !== generation) return;
       evaluationController = undefined;

@@ -5,7 +5,7 @@ import { access, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { guidanceBlock, guidanceTemplateVersion } from "./agent-guidance.js";
+import { firstPreview, guidanceBlock, guidanceTemplateVersion } from "./agent-guidance.js";
 import { readAgentDocs } from "./agent-docs.js";
 import { semanticHash } from "./canonical.js";
 import { AudioCodeError } from "./units.js";
@@ -13,7 +13,7 @@ import { AudioCodeError } from "./units.js";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const metadataName = ".audiocode/init.json";
 const archiveName = ".audiocode/audiocode.tgz";
-const templateVersions = [8, 7, 6, 5, 4, 3] as const;
+const templateVersions = [10, 9, 8, 7, 6, 5, 4, 3] as const;
 interface InitState {
   schemaVersion: 1;
   templateVersion: typeof templateVersions[number];
@@ -82,8 +82,11 @@ function generatedFiles(version: string, dependency: string, starter: string, gu
     "AGENTS.md": "# Working on this music project\n\nRead README.md for setup and project commands.\n\n" + guidance,
     "README.md": `# Your AudioCode music project
 
-Edit audiocode.project.ts to make music. Ask your agent for a first draft,
-listen in the visible companion, then give feedback. Export when you want a file.
+Your agent opens an original 2–4 bar sketch as soon as it builds.
+Press Play and use Loop song to hear it while your agent develops the
+track in the same tab. Expand Working for the next musical change. Updated
+means a new take is playable. Ready invites feedback. Ask for an export
+when you want a file.
 
 ## Setup
 
@@ -102,18 +105,21 @@ No Git repository is created automatically.
 
 ## Make music
 
-- npm run docs — discover installed capabilities; read only relevant topics.
-- npx --no-install audiocode samples stock — find sounds and the offline browser.
+- Adapt audiocode.project.ts with your own music before opening the preview.
 - npm run check — TypeScript check.
 - npm run build — native compilation and diagnostics.
+- npm run dev — start or reuse the companion and open your visible system browser.
+  Press Play, listen and give your agent feedback. Keep the preview alive.
+- npx --no-install audiocode progress "Shaping the bass" — share a brief update
+  in the open preview. Use progress --done when the song is ready for feedback.
+- npm run docs — discover installed capabilities.
+- npx --no-install audiocode samples stock — find sounds and the offline browser.
 - npm run audition -- 2 2 — hear two bars starting at bar 2. After an edit,
   run the returned compare command to hear both takes at matched loudness.
 - npm run audition -- 2 2 --reference "track.wav" --at 30 — compare with a
   local passage starting at 30 seconds. MP3 and FLAC need ffmpeg on PATH.
 - npm run audition -- 2 2 --inspect — see the available buses and inspect
   their levels over time. Add --bus main --band 20-120 to trace the bass.
-- npm run dev — start or reuse the companion and open your visible system browser.
-  Press Play, listen and give your agent feedback. Keep the preview alive.
 - npm run export — final 24-bit WAV, only when you request an export.
 
 For a visible in-app preview, the agent can run npm run dev -- --no-open, then
@@ -267,6 +273,9 @@ async function initializeProjectImpl(folder: string, options: InitOptions): Prom
   return { ok: true, schemaVersion: 1, projectRoot: root, state: options.noInstall ? "pending-install" : state.state, packageVersion: state.packageVersion,
     buildIdentity: state.buildIdentity, docIdentity: state.docIdentity, templateVersion: state.templateVersion,
     createdPaths: options.resume ? [] : [...Object.keys(state.files), ...(state.archiveIdentity ? [archiveName] : []), metadataName].map(name => join(root, name)),
+    ...(options.noInstall ? {} : { firstPreview }),
     nextCommands: [...(options.noInstall ? ["npm install --ignore-scripts"] : []), "npm run docs", "npm run check", "npm run build", "npm run dev"],
-    exportCommand: "npm run export", workflow: "Write the requested music, open a visible preview, then iterate on feedback. Export only when requested.", commandDirectory: root };
+    workflow: options.noInstall ? "Finish setup with the original initializer and --resume before composing."
+      : "Open the first original sketch before auditioning or arranging. Continue in the same preview. Export only when requested.",
+    exportCommand: "npm run export", commandDirectory: root };
 }

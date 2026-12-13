@@ -38,8 +38,8 @@ Preserve .audio/manifest.lock and .audio/assets when using samples; ignore
 regenerable cache, renders, build and dev products. Lockfile alone cannot restore
 missing source bytes. Do not ignore every .audio file if using imported assets.
 
-For a new track, read [the authoring workflow](authoring.md) before replacing
-the starter. It covers form, harmony timing, export summaries and final checks.
+For a new track, follow [the first preview steps](authoring.md). Open the
+first original sketch before exploring further topics.
 
 ## Listening Canvas
 
