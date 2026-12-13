@@ -1,0 +1,21 @@
+[package]
+name = "audio-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow = "=1.0.100"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.140"
+sha2 = "=0.10.9"
+rayon = "=1.12.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libc = "=0.2.189"
+audiocode-stretch = { path = "crates/stretch" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

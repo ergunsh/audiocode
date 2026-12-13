@@ -1,0 +1,77 @@
+# Edit and audition
+
+Run `npm run dev` in an initialized project to start or reuse the companion and
+open the visible system browser. For a host-managed visible in-app tab, run
+`audiocode dev audiocode.project.ts --reuse --no-open --json`, then open its URL
+with the host's visible browser capability (for example visible: true when the
+host offers that option). --no-open transfers responsibility for visible opening
+to the agent; it does not complete the handoff. A headless automation tab or
+screenshot is not a human preview. Do not run final export before preview unless
+explicitly requested. Keep the preview and server alive for feedback.
+
+New instances
+print one startup object and remain in the foreground. Reused instances return
+one object and exit; the existing server remains running. The result says
+started/reused, ownership (owned/borrowed), canonical workspace, requested project,
+actual loopback origin, instance ID, PID, SDK/native runtime identity and ready state.
+Ready means the coordinator/catalog is listening; a selected project is evaluated
+in its browser listener and may still report source diagnostics.
+
+`audiocode dev-status [file-or-directory] --json` inspects an instance without
+issuing a credential. Absent status writes nothing. A starting claim is explicitly
+unauthenticated; ready status requires a live authenticated challenge.
+`audiocode dev-attach [file-or-directory] --json` requires a compatible existing
+instance and returns a fresh one-use URL valid for 60 seconds. It never starts,
+stops or opens a server. Use it after the human has consumed the original link.
+The local issuance store holds at most 16 outstanding fresh URLs.
+
+Keep --no-open when an agent/host will open the URL, so another browser cannot
+consume it first. Ordinary dev without --no-open opens the system browser; without
+--reuse it refuses an existing registered instance. Present the URL and press Play
+(browser gesture required). Never publish bootstrap URLs or private ownership
+records. A separate browser owns a separate listener, so attachment does not reset
+the human's transport. Explicit file attachments select that project paused;
+directory attachments do not inherit another listener's selection. A workspace
+with one eligible project opens it paused; multiple candidates remain unselected.
+
+The private .audio/dev-instance record is an authenticated local locator, not a
+PID-only ownership check. Only ownership-aware CLI instances are discoverable; older unregistered processes
+are not scanned or replaced. Same canonical root means one registered server; aliases
+resolve to that root. Different roots remain separate. Reuse requires matching
+protocol, SDK and native executable identity. An explicit fixed port or watch list
+must match; omitted watch flags inherit the running instance. No reused process is
+stopped, retargeted, upgraded or reconfigured. Dead ownership can recover; corrupt,
+insecure, foreign or ambiguously live records fail clearly. Startup contenders
+wait at most ten seconds, with one-second absolute control challenges. Preserve a
+human-owned or borrowed server; Ctrl-C only your own foreground process.
+
+Workspace discovery accepts a file, directory or current directory. It recognizes
+ordinary entries without evaluating every file. Each listener owns its selection;
+switching starts paused and releases its old work. Interactive playback has bounded
+indexed seeks and prospective revision edits, with approximate restarted state/
+mastering. Fast/Exact remain choices; Exact uses ordinary semantics and can buffer.
+No mode silently becomes a final export. Save source/literal imports to rebuild;
+invalid saves retain the last playable revision. Runtime-computed reads need
+explicit --watch paths. A newly created entry can need one catalog poll before
+attachment. Native arrangement, notes and waveform views are read-only source
+projections. Temporary lane/bus trim, mute and solo run through native routing;
+reset restores authored listening levels. They are listener/project-owned and do
+not modify TypeScript or final exports. Preserve human listening experiments when
+attaching; use authored source for a persistent musical change.
+
+Interactive defaults to Responsive (150 ms); paused Playback options also offer
+Stable (350 ms), accepting up to 200 ms more edit/mix latency. This per-project
+listening preference is separate from authored source. Timeline selection, seek,
+zoom and loops likewise do not change the final exported arrangement.
+
+If in-app tools are unavailable, use ordinary dev without --no-open to open
+the system browser. If visible opening itself is blocked, return a fresh URL and
+manual Open/Play steps, clearly stating what was not opened or observed. A screenshot or nonzero waveform
+does not prove someone heard sound. The optional [shared skill](../skills.md) uses this same lifecycle. Browser observations and actual human listening remain separate evidence.
+
+Concurrent agent tests need separate named browser sessions. A shared default
+automation session can display another task's workspace or reuse stale state.
+If a fresh attachment reports workspace credentials required, confirm the exact
+URL was opened once in the intended session and origin; request a new attachment
+and try a fresh isolated context. Keep credentials out of ordinary logs. Do not
+change the source or replace the server to repair browser-session confusion.

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "description": "Ordinary SDK nonlinear sparse 1024-slot score, captured before native reachable-pool allocation; stereo interleaved f32 at 48 kHz.",
+  "frames": 48960,
+  "pcmHash": "sha256:77c7f4b648a9dc517bcd922257cb1ec55ccefcd82fb31a701d501e07ac952975",
+  "origin": {
+    "sourceCommit": "d6ca9eccb0c691dc2f39c38dfaec1b8097e354a7",
+    "workingTreeChanges": true,
+    "engineHash": "sha256:84f65cb7514b8110889f0b3785b59def2803da39fa52ec937b54e20833ddb45e",
+    "programFile": "tests/dev.test.ts",
+    "programFileHash": "sha256:2ec421009cf2de5fa6c42f27fba6e2e2a164a703410bfc736d06cbddd341e0db"
+  }
+}

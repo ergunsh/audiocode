@@ -1,0 +1,13 @@
+pub(crate) mod build;
+pub(crate) mod companion_notes;
+pub(crate) mod contributors;
+pub(crate) mod dynamics;
+pub(crate) mod estimate;
+pub(crate) mod import;
+pub(crate) mod occupancy;
+pub(crate) mod phase_correlation;
+pub(crate) mod render;
+pub(crate) mod source_info;
+pub(crate) mod source_slices;
+pub(crate) mod spectral_overlap;
+pub(crate) mod transients;

@@ -1,0 +1,21 @@
+import {render,screen,within} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {expect,test,vi} from 'vitest';
+import {PartMix,MixStatus} from './MixControls';
+import {createDomains} from '@/state/domains';
+import type {Transport} from '@/transport/scheduler.js';
+vi.stubGlobal('ResizeObserver',class {observe(){} unobserve(){} disconnect(){}});
+const hash='sha256:'+'a'.repeat(64);
+test.each([false,true])('gain, mute, solo and reset remain keyboard accessible (compact=%s)',async compact=>{
+  const domains=createDomains(),setMix=vi.fn(),resetMix=vi.fn(),refreshMix=vi.fn();
+  domains.mixView.set({status:'pending',revision:'revision-1',error:null,desired:[{kind:'bus',id:'return',trimDb:0,mute:true,solo:false}],accepted:{revision:'revision-1',projectHash:hash,takeId:hash,mixState:{generation:0,hash,graphIdentity:null,adjustments:[]},removedMixTargets:[],applied:null}});
+  const transport={setMix,resetMix,refreshMix} as unknown as Transport,user=userEvent.setup();
+  render(<><MixStatus domains={domains} transport={transport}/><PartMix compact={compact} domains={domains} transport={transport} label="return" node={{key:'bus:return',kind:'bus',id:'return',origins:[],audiblePath:true,directToMaster:true}}/></>);
+  expect(screen.getByText('Applying changes…')).toBeVisible();
+  const group=screen.getByRole('group',{name:`${compact?'Lane':'Selected part'} listening controls for return`});expect(group).toHaveAttribute('aria-busy','true');
+  const mute=within(group).getByRole('button',{name:'Mute return'});expect(mute).toHaveAttribute('aria-pressed','true');mute.focus();await user.keyboard('{Enter}');expect(setMix).toHaveBeenLastCalledWith({kind:'bus',id:'return'},{mute:false});
+  within(group).getByRole('button',{name:'Solo return'}).focus();await user.keyboard(' ');expect(setMix).toHaveBeenLastCalledWith({kind:'bus',id:'return'},{solo:true});
+  screen.getByRole('slider',{name:`${compact?'Lane gain':'Relative gain'} for return`}).focus();await user.keyboard('{ArrowRight}');expect(setMix).toHaveBeenLastCalledWith({kind:'bus',id:'return'},{trimDb:.5});
+  screen.getByRole('button',{name:'Reset mix'}).focus();await user.keyboard('{Enter}');expect(resetMix).toHaveBeenCalledOnce();
+  expect(domains.listening.getSnapshot()).toBeNull();
+});

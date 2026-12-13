@@ -1,0 +1,115 @@
+# Foundations
+
+Use the installed package, not a future v1 reference. `audiocode docs` lists
+families; `audiocode docs --search bass` searches current symbols/topics;
+`audiocode docs RenderOptions` shows the actual installed declaration.
+Each symbol also gives its declaration file for nested supporting types.
+Type visibility is not proof that every option works: consult this release's
+limitations before authoring. No project code or native renderer runs in lookup.
+
+Use finite typed units: hz/khz, ms/sec, beats/bars/cycles, dB (gain), dbfs
+(measured level), dbtp (true peak), cents/semitones/octaves, norm [0,1],
+bipolar [-1,1], positive ratio/q/bpm. No lufs/lu constructors are exported.
+Ranges are half-open, positions zero-based; bars follow the meter map.
+Builders are immutable. Transforms drop explicit IDs: call .id after transforms.
+IDs match [A-Za-z][A-Za-z0-9._-]{0,127}; every public ID is unique per project.
+Seeded content can pin .randomStream to survive ID/structural refactors.
+
+Default-export an AudioProject. Direct SDK execution supplies
+executionContext: projectContext(import.meta.url); never depend on process.cwd.
+The CLI binds a missing context to the entry module's directory. Default entry
+is audiocode.project.ts in the current directory; no parent search occurs.
+Package scripts should name local files and the local audiocode executable.
+Default tempo is 120 BPM, meter 4/4, root seed 0, rendering 48 kHz stereo.
+
+Use ordinary npm projects with type: module. Supported baseline host is macOS
+with Node 24.12.0 and npm 11.6.2; Node's built-in erasable TypeScript loading is
+required. Installed matching-host tarballs include the native executable and
+built companion. The multi-host distribution targets macOS arm64/x64 and Linux
+arm64/x64 (glibc >=2.35 and libstdc++6), with Node >=24. Windows and musl are
+unsupported. Source-only developer packs may contain just the build host binary.
+Use the selected release's installed documentation; a planned npm release is
+not evidence that it is already published.
+Contributors build the tarball with npm run build then npm pack; consumers need
+no Cargo, frontend build, external sample, API key or framework checkout.
+
+Commit authored music, package.json/package-lock.json and imported source assets.
+Preserve .audio/manifest.lock and .audio/assets when using samples; ignore
+regenerable cache, renders, build and dev products. Lockfile alone cannot restore
+missing source bytes. Do not ignore every .audio file if using imported assets.
+
+For a new track, read [the authoring workflow](authoring.md) before replacing
+the starter. It covers form, harmony timing, export summaries and final checks.
+
+## Listening Canvas
+
+Compose the interface alongside the music. Start with a passage the listener
+recognizes and controls that let them try the uncertain aspects together.
+A request like “darker” might deserve an instrument color pad, chord options
+and independent texture switches. Ask a short question in chat when a choice
+needs context. Let listening answer the questions the music can demonstrate.
+
+Use [Window Seat](../recipes/variations.ts) for a composed interface,
+[the four knobs](../recipes/knobs.ts) for a single sound or
+[the one-bar example](../recipes/canvas.ts) for drums and bass. Copy a recipe
+into the project. Open it with `audiocode dev <file> --reuse`. Give the track
+a `songTitle`. An optional `takeNote` can explain what to listen for.
+
+Export `auditionCanvas: AuditionCanvas<typeof initial>` with `initial`,
+`controls` and a synchronous deterministic `preview(values)` that builds an
+ordinary AudioCode project. Default-export `auditionCanvas.preview(initial)`.
+The score maps controls to musical behavior. One gesture can change several
+instruments, harmonies and rhythms. Preserve IDs, routing, timing and anything
+the listener wants fixed. Check combinations through native audio.
+
+Use 1–16 controls and up to 32 distinct value keys. Each control needs a
+unique `id`, short `label` and visible `title`. Only supply `kind` when its
+ID names a real bus, pattern, graph or clip to label in Preview.
+Give a control a **Solo** button by naming the sounds that make its effect
+easy to hear, for example `solo: [{kind:"bus", id:"chords"}, {kind:"bus", id:"bass"}]`.
+Use 1–16 distinct targets visible in Preview. A linked control defaults to
+its own sound. Individual MultiSelect options can have their own `solo` lists.
+**Hear full mix** returns to the listening mix with all musical edits intact.
+
+- A `Slider`, `Knob` or `Decay` uses one `axis`. A `Pad` uses `x` and `y`.
+  Each axis declares `key`, `unit`, `low`, `high` and 2–64 increasing numeric
+  `values`. `Knobs` takes 2–6 such axes in `knobs`, each with a `label`.
+  Lock individual knobs to hold them through Shuffle.
+- A `Choice` uses a `key` bound to a zero-based index into 2–12 named
+  `options`. A `MultiSelect` has 1–12 `options` with a `key` and `label`
+  each. Bind each option independently to 0 or 1.
+- `Steps` uses one `key` for a 16-digit pattern of 0, 1 or 2 and a
+  `presets` object with up to four named patterns.
+- `PianoRoll` and `Curve` take 2–16 ordered `keys`, one per column, with
+  zero-based indices into 2–16 named `levels`. Decide what each level means
+  in the score. The recipe maps the lowest melody row to a rest.
+
+The default layout places all controls together. Optionally set `layout` to
+a tree of `Row` and `Stack` nodes with `children` and an optional `title`.
+Mount each control once by its ID string. Add `{type:"Text", text:"…"}` or
+`{type:"Button", label:"Night train", patch:{motion:100, pulse:1}}` for prose
+and presets. Patches change only the supplied keys. Use at most 64 nodes
+and six levels below the root. The browser accepts data only.
+
+Use `loopBars: [9, 12]` for an initial focus. Preview (C) lets the listener
+select the whole song, a section, a bar range and any combination of sounds.
+Arrangement provides detailed mixing. Preview selections never restrict
+which controls the listener can edit.
+
+**Save variation** records the entire applied control combination locally
+and leaves the draft open. Original and numbered saves can be heard without
+losing Current. Editing a comparison starts from the sound on screen.
+Use Copy from to borrow settings for one group, or A/B to hear its original
+values over the other edits. Undo can reverse a whole drag or preset.
+
+Read the latest save with `audiocode canvas <file> --json`. To wait actively
+for the next save use `audiocode canvas <file> --wait 120 --json`. A wait
+lasts 1–300 whole seconds. A save cannot wake an idle agent. Each save has
+its own receipt UUID in `session`. Use `--session <uuid>` to read it again.
+Follow `receipt.variation.previous` for earlier saves in the same live Canvas.
+Check the variation number, project, sourceHash, initial values and passage
+before applying any feedback. The listener may be exploring several directions.
+Acknowledge the chosen receipt with
+`audiocode canvas <file> --session <uuid> --ack --json`. Only update the
+score when requested. Reconcile `kept` against the current score, preserve
+unrelated edits and listen again. The temporary listening mix stays separate.

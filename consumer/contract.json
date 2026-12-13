@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "exportDeclarations": "sha256:7ee1e118e293e7ffb80bc073ab23604d6ad047f5c30bd93a82d7377f1181aa0c",
+  "review": "AuditionCanvas adds a type-only project export for the optional dev preview callback, bounded controls independent of mix targets, optional composable layout with value patches, and an optional one-based bar range. No score or IR changes. Registry 3 integrates the listener-accepted hat synthesis without new public declarations: closed 17ms/.85 tone, open 180ms/.55, one-shot filtered six-clock body, spectral tone and explicit choke. Public-model parity, native trust boundaries and installed-consumer checks accompany the synthesis guidance; kick808 declarations and accepted sound remain unchanged."
+}

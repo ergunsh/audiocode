@@ -1,0 +1,22 @@
+node_modules/
+dist/
+dist-tests/
+engine/target/
+# Includes verification run reports, logs, diagnostic audio and reusable receipts.
+.audio/
+.audio-test/
+*.log
+.scratch
+# Reproducible sample-instrument example sources (prepare:sample-example).
+examples/sample-example-*.wav
+
+# Reproducible native-rendered slicing example inputs.
+examples/sample-slicing-*.wav
+.DS_Store
+*.tgz
+.env
+.env.*
+!.env.example
+
+# Release binaries assembled by the native-host workflow.
+/native/

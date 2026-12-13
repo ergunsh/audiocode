@@ -1,0 +1,139 @@
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {keysFor, validSnapshot, type Control, type Passage, type Values} from '../../../../sdk/src/canvas';
+import type {DevState} from '@/data/contract';
+
+export function partValues(control:Control, values:Values): Values {
+  return Object.fromEntries(keysFor(control).map(k => [k,values[k]!]));
+}
+
+export function same(a:Values,b:Values) {
+  return Object.keys(a).every(k=>a[k]===b[k]);
+}
+
+type Listen = {number:number; values:Values; group?:string};
+type History = {past:Values[]; draft:Values; future:Values[]; listen?:Listen; gesture?:symbol};
+const remember = (items:Values[], values:Values) => [...items.slice(-31),values];
+
+// Comparing never overwrites the draft. Editing a comparison forks the sound
+// on screen, with one Undo back to the untouched draft.
+export function useVariations(initial: Values) {
+  const [book,set] = useState<History>(()=>({past:[],future:[],draft:initial}));
+  const pointer=useRef<{id:number;token:symbol}|null>(null);
+  const change=useCallback((patch:Values)=>{
+    const gesture=pointer.current?.token;
+    set(old=>{
+      const current=old.listen?.values??old.draft;
+      if(same(patch,current))return old;
+      const continuing=gesture!==undefined && gesture===old.gesture;
+      return {draft:{...current,...patch},past:continuing?old.past:remember(old.past,old.draft),future:[],gesture};
+    });
+  },[]);
+  const end=(id:number)=>{if(pointer.current?.id===id)pointer.current=null;};
+  return {
+    ...book, target:book.listen?.values??book.draft, change,
+    begin:(id:number)=>{pointer.current={id,token:Symbol()};},end,
+    undo:()=>set(b=>!b.past.length?b:{
+      past:b.past.slice(0,-1),draft:b.past.at(-1)!,future:remember(b.future,b.draft)}),
+    redo:()=>set(b=>!b.future.length?b:{
+      future:b.future.slice(0,-1),draft:b.future.at(-1)!,past:remember(b.past,b.draft)}),
+    compare:(listen?:Listen)=>set(b=>({...b,listen})),
+  };
+}
+
+async function submit(base:string, action:'keep'|'preview'|'take', body:unknown) {
+  const response = await fetch(base+'/api/canvas/'+action, {
+    method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok || action!=='take' && !validSnapshot(result.canvas)) throw Error(result.error?.message ?? 'Could not update Canvas');
+  return result;
+}
+
+// A gesture while an evaluation runs replaces only the local destination.
+// Wait for the server event and transport before saving exactly what is heard.
+export function useAudition(base:string, source:DevState, active:boolean) {
+  const {canvas:snapshot,generation,buildStatus,comparing,incoming}=source;
+  const [controls] = useState(snapshot?.controls??[]);
+  const history=useVariations(snapshot?.values??{});
+  const [busy,setBusy] = useState(false);
+  const [actionError,setActionError] = useState('');
+  const [previewError,setPreviewError] = useState<{target:Values;generation:number;message:string}>();
+  const [acceptedGeneration,setAcceptedGeneration] = useState(generation);
+  const [message,setMessage] = useState('');
+  const [received,setReceived] = useState('');
+  const session=snapshot?.session;
+  const frozen=comparing||incoming!==undefined;
+  const target=frozen&&snapshot?snapshot.values:history.target;
+  const failure=actionError || (previewError?.target===target && previewError.generation===generation ? previewError.message : '');
+  useEffect(()=>{if(frozen){setActionError('');setPreviewError(undefined);}},[frozen]);
+  const dirty = snapshot && !same(target,snapshot.values);
+  // The HTTP response and the authored event travel independently. Until
+  // both arrive even Undo back to the old values is a pending edit.
+  const submitting = busy || generation<acceptedGeneration;
+  const synchronized = active && !submitting && buildStatus==='ready';
+  const ready = synchronized && !dirty;
+  const latest=snapshot?.variations?.at(-1);
+  const receipt=latest?.receipt;
+  const versions=useMemo(()=>snapshot?[{number:0,values:snapshot.initial},...snapshot.variations??[]]:[],[snapshot]);
+
+  useEffect(()=>{
+    if (!synchronized || !dirty || failure) return;
+    // Dispatch the leading gesture immediately. While it is in flight,
+    // React keeps only the newest destination, including the final release.
+    const timer = setTimeout(()=>{
+      setBusy(true);
+      void submit(base,'preview',{session,generation,values:target})
+        .then(result=>{
+          if(!Number.isSafeInteger(result.generation)||result.generation<=generation)throw Error('Invalid preview generation');
+          setAcceptedGeneration(result.generation);
+        })
+        .catch(error=>setPreviewError({target,generation,message:error.message})).finally(()=>setBusy(false));
+    },0);
+    return ()=>clearTimeout(timer);
+  },[synchronized,dirty,failure,base,session,generation,target]);
+
+  useEffect(()=>{
+    if(!receipt||received===receipt)return;
+    const abort=new AbortController();
+    const poll=async()=>{
+      try {
+        const response=await fetch(base+'/api/canvas/ack?session='+receipt,{signal:abort.signal,cache:'no-store'});
+        if(response.ok && (await response.json()).received===true&&!abort.signal.aborted)setReceived(receipt);
+      } catch { /* Offline is not a delivery confirmation. */ }
+    };
+    void poll();
+    const timer=setInterval(poll,2500);
+    return ()=>{clearInterval(timer);abort.abort();};
+  },[base,receipt,received]);
+
+  const reset=useCallback(()=>{setActionError('');setPreviewError(undefined);setMessage('');},[]);
+  const change = useCallback((patch:Values)=>{reset();history.change(patch);},[reset,history.change]);
+  function compare(number?:number,control?:Control) {
+    reset();
+    const version=versions.find(v=>v.number===number);
+    if(!version){history.compare();return;}
+    if(!control){history.compare(version);return;}
+    history.compare({number:version.number,group:control.id,values:{
+      ...history.draft,...partValues(control,version.values),
+    }});
+  }
+  async function save(passage?:Passage) {
+    if (!ready || !snapshot || comparing || failure) return;
+    setBusy(true);
+    try {
+      const result = await submit(base,'keep',{session,generation,action:'capture',passage});
+      setMessage('Variation '+result.canvas.variations.at(-1).number+' saved locally');
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {setBusy(false);}
+  }
+  async function take(action:'open'|'previous'|'current') {
+    setBusy(true);
+    try {await submit(base,'take',{generation,action});reset();}
+    catch(error){setActionError(error instanceof Error?error.message:String(error));}
+    finally{setBusy(false);}
+  }
+  return {...history,controls,change,compare,versions,target,ready,save,take,received:!!receipt&&received===receipt,
+    message,failure,submitting,retry:reset,undo:()=>{reset();history.undo();},redo:()=>{reset();history.redo();}};
+}
+export type Audition=ReturnType<typeof useAudition>;

@@ -1,0 +1,224 @@
+// Shared data contract. The score's preview function never crosses this boundary.
+export type Values = Readonly<Record<string, number | string>>;
+interface Axis {
+  readonly key: string;
+  readonly low: string;
+  readonly high: string;
+  readonly unit: string;
+  readonly values: readonly number[];
+}
+export type SoloTarget = { readonly kind: "pattern" | "bus" | "clip" | "graph"; readonly id: string };
+export type Control = {
+  readonly id: string;
+  /** Optional association for a human-readable name in the listening mix. */
+  readonly kind?: SoloTarget["kind"];
+  /** Listening targets for this control. Defaults to its own kind and ID when linked. */
+  readonly solo?: readonly SoloTarget[];
+  readonly label: string;
+  readonly title: string;
+} & (
+  | { readonly type: "Pad"; readonly x: Axis; readonly y: Axis }
+  | { readonly type: "Knobs"; readonly knobs: readonly (Axis & { readonly label: string })[] }
+  | { readonly type: "Decay" | "Slider" | "Knob"; readonly axis: Axis }
+  | { readonly type: "Choice"; readonly key: string; readonly options: readonly string[] }
+  | { readonly type: "MultiSelect"; readonly options: readonly { readonly key: string; readonly label: string; readonly solo?: readonly SoloTarget[] }[] }
+  | { readonly type: "PianoRoll" | "Curve"; readonly keys: readonly string[]; readonly levels: readonly string[] }
+  | { readonly type: "Steps"; readonly key: string; readonly presets: Readonly<Record<string, string>> }
+);
+
+/** A string mounts a control by ID. Actions can only write declared values. */
+export type CanvasLayout = string
+  | { readonly type: "Row" | "Stack"; readonly children: readonly CanvasLayout[]; readonly title?: string }
+  | { readonly type: "Text"; readonly text: string }
+  | { readonly type: "Button"; readonly label: string; readonly patch: Values };
+
+export interface CanvasSpec {
+  readonly loopBars?: readonly [number, number];
+  readonly controls: readonly Control[];
+  readonly layout?: CanvasLayout;
+  readonly initial: Values;
+}
+export interface Passage {
+  readonly startFrame: number;
+  readonly endFrame: number;
+  readonly sampleRate: number;
+}
+export interface Variation {
+  readonly number: number;
+  readonly receipt: string;
+  readonly values: Values;
+}
+export interface CanvasSnapshot extends CanvasSpec {
+  readonly phase?: "draft" | "finished";
+  readonly passages?: Readonly<Record<string, Passage>>;
+  readonly session: string;
+  readonly sourceHash: string;
+  readonly values: Values;
+  readonly kept: Values;
+  readonly variations?: readonly Variation[];
+}
+
+export function keysFor(control: Control): string[] {
+  switch (control.type) {
+    case "Pad": return [control.x.key, control.y.key];
+    case "Knobs": return control.knobs.map(knob => knob.key);
+    case "Knob":
+    case "Slider":
+    case "Decay": return [control.axis.key];
+    case "MultiSelect": return control.options.map(option => option.key);
+    case "Curve":
+    case "PianoRoll": return [...control.keys];
+    case "Choice":
+    case "Steps": return [control.key];
+  }
+}
+
+const object = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value) &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+const label = (v: unknown, limit = 48): v is string =>
+  typeof v === "string" && !!v.trim() && v.length <= limit && !/[\x00-\x1f]/.test(v);
+const id = (v: unknown) => label(v, 128) && /^[A-Za-z][A-Za-z0-9_.-]*$/.test(v) && !(v in Object.prototype);
+const steps = (v: unknown) => typeof v === "string" && /^[012]{16}$/.test(v);
+const fields = (v: Record<string, unknown>, names: string[]) => Object.keys(v).every(key => names.includes(key));
+const list = (v: unknown, min: number, max: number, check: (item: unknown) => boolean): v is unknown[] =>
+  Array.isArray(v) && v.length >= min && v.length <= max && Array.from(v).every(check);
+const labels = (v: unknown, max: number) => list(v, 2, max, s => label(s, 32)) && new Set(v).size === v.length;
+function axis(v: unknown, named = false): boolean {
+  if (!object(v) || !id(v.key) || !label(v.low, 20) || !label(v.high, 20) || !label(v.unit, 12)) return false;
+  if (named && !label(v.label, 20)) return false;
+  const values = v.values;
+  return Array.isArray(values) && values.length >= 2 && values.length <= 64 && Object.keys(v).length === (named ? 6 : 5) &&
+    Array.from(values).every((n, i) => Number.isFinite(n) && Math.abs(n) <= 1e6 && (!i || n > values[i - 1]));
+}
+
+const mixKind = (kind: unknown) => typeof kind === "string" && ["pattern","bus","clip","graph"].includes(kind);
+function validSolo(value: unknown): boolean {
+  const seen = new Set<string>();
+  return list(value, 1, 16, target => {
+    if (!object(target) || !fields(target, ["kind","id"]) || !mixKind(target.kind) || !id(target.id)) return false;
+    const key = JSON.stringify([target.kind, target.id]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function validControl(c: unknown): c is Control {
+  if (!object(c) || !id(c.id) || !label(c.label, 32) || !label(c.title, 96) ||
+      ("kind" in c && !mixKind(c.kind)) || ("solo" in c && !validSolo(c.solo))) return false;
+  const only = (...names: string[]) => fields(c, ["id","kind","solo","label","title","type",...names]);
+  switch (c.type) {
+    case "Pad": return only("x","y") && axis(c.x) && axis(c.y);
+    case "Knobs": return only("knobs") && list(c.knobs, 2, 6, k => axis(k, true));
+    case "Knob":
+    case "Slider":
+    case "Decay": return only("axis") && axis(c.axis);
+    case "Choice": return only("key","options") && id(c.key) && labels(c.options, 12);
+    case "MultiSelect": return only("options") && list(c.options, 1, 12, o =>
+      object(o) && fields(o, ["key","label","solo"]) && id(o.key) && label(o.label, 32) &&
+      (!("solo" in o) || validSolo(o.solo)));
+    case "Curve":
+    case "PianoRoll": return only("keys","levels") && list(c.keys, 2, 16, id) && labels(c.levels, 16);
+    case "Steps": return only("key","presets") && id(c.key) && object(c.presets) && Object.keys(c.presets).length <= 4
+      && Object.entries(c.presets).every(([name, pattern]) => label(name, 16) && steps(pattern));
+    default: return false;
+  }
+}
+
+export function validValues(controls: readonly Control[], value: unknown, partial = false): value is Values {
+  if (!object(value)) return false;
+  let count = 0;
+  const index = (key: string, length: number) =>
+    Number.isInteger(value[key]) && Number(value[key]) >= 0 && Number(value[key]) < length;
+  for (const c of controls) {
+    const keys = keysFor(c);
+    if (partial && keys.every(k => !Object.hasOwn(value, k))) continue;
+    count += keys.length;
+    switch (c.type) {
+      case "Choice": if (!index(c.key, c.options.length)) return false; break;
+      case "MultiSelect": if (!keys.every(k => index(k, 2))) return false; break;
+      case "Curve":
+      case "PianoRoll": if (!keys.every(k => index(k, c.levels.length))) return false; break;
+      case "Steps": if (!steps(value[c.key])) return false; break;
+      default:
+        for (const a of c.type === "Pad" ? [c.x, c.y] : c.type === "Knobs" ? c.knobs : [c.axis]) {
+          if (!a.values.includes(value[a.key] as number)) return false;
+        }
+    }
+  }
+  return count === Object.keys(value).length;
+}
+
+export function validSpec(v: unknown): v is CanvasSpec {
+  if (!object(v) || !Array.isArray(v.controls) || !v.controls.length || v.controls.length > 16) return false;
+  if (v.loopBars !== undefined && (!Array.isArray(v.loopBars) || v.loopBars.length !== 2 ||
+      !Array.from(v.loopBars).every(n => Number.isSafeInteger(n) && n > 0) || v.loopBars[1] < v.loopBars[0])) return false;
+  const ids = new Set<string>(), keys = new Set<string>();
+  const controls: Control[] = [];
+  for (const c of v.controls) {
+    if (!validControl(c) || ids.has(c.id)) return false;
+    ids.add(c.id);
+    controls.push(c);
+    for (const key of keysFor(c)) {
+      if (keys.has(key)) return false;
+      keys.add(key);
+    }
+  }
+  const initial = v.initial;
+  if (keys.size > 32 || !validValues(controls, initial)) return false;
+  let budget = 64;
+  function visit(node: unknown, depth: number): boolean {
+    if (--budget < 0 || depth > 6) return false;
+    if (typeof node === "string") return ids.delete(node);
+    if (!object(node)) return false;
+    switch (node.type) {
+      case "Text": return fields(node, ["type","text"]) && label(node.text, 256);
+      case "Button": return fields(node, ["type","label","patch"]) && label(node.label, 32) &&
+        object(node.patch) && Object.keys(node.patch).length > 0 && validValues(controls, {...initial as Values, ...node.patch});
+      case "Row":
+      case "Stack": return fields(node, ["type","title","children"]) &&
+        (node.title === undefined || label(node.title, 96)) && list(node.children, 1, 32, child => visit(child, depth + 1));
+      default: return false;
+    }
+  }
+  return v.layout === undefined || (visit(v.layout, 0) && ids.size === 0);
+}
+
+export function validPassage(v: unknown): v is Passage {
+  return object(v) && Object.keys(v).length === 3 && Number.isSafeInteger(v.startFrame) &&
+    Number.isSafeInteger(v.endFrame) && Number(v.startFrame) >= 0 && Number(v.endFrame) > Number(v.startFrame)
+    && [44100,48000,96000].includes(v.sampleRate as number);
+}
+function feedback(v: Record<string, unknown>) {
+  return (v.phase === "draft" || v.phase === "finished") && object(v.passages) &&
+    Object.keys(v.passages).length <= 16 && Object.entries(v.passages).every(([key,p])=>id(key) && validPassage(p));
+}
+const uuid = (v: unknown) => typeof v === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+const ordinal = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
+
+export function validSnapshot(v: unknown): v is CanvasSnapshot {
+  if (!object(v) || !(v.phase === undefined && v.passages === undefined || feedback(v)) ||
+      !validSpec(v) || !label(v.session) || !label(v.sourceHash, 80)) return false;
+  return validValues(v.controls, v.values) && validValues(v.controls, v.kept, true) &&
+    (v.variations === undefined || list(v.variations, 0, 12, item => object(item) && ordinal(item.number)
+      && uuid(item.receipt) && validValues(v.controls, item.values)));
+}
+
+// Reading a receipt must not import or execute the score. Validate its shape
+// here, then let the agent check source identity and the current control ranges.
+export function validReceipt(v: unknown, project: string): boolean {
+  if (!object(v) || !(v.version === 1 && Object.keys(v).length === 6 ||
+      v.version === 2 && Object.keys(v).length === 8 && feedback(v) ||
+      v.version === 3 && Object.keys(v).length === 9 && feedback(v) && v.phase === "finished" &&
+        object(v.variation) && fields(v.variation, ["number","canvas","previous"]) && ordinal(v.variation.number) &&
+        uuid(v.variation.canvas) && (v.variation.previous === undefined || uuid(v.variation.previous))) || v.project !== project ||
+      typeof v.sourceHash !== "string" || !/^sha256:[a-f0-9]{64}$/.test(v.sourceHash) ||
+      typeof v.updatedAt !== "string" || !Number.isFinite(Date.parse(v.updatedAt)) ||
+      new Date(v.updatedAt).toISOString() !== v.updatedAt || !object(v.initial) || !object(v.kept)) return false;
+  const {initial, kept} = v;
+  const value = (x: unknown) => steps(x) || (typeof x === "number" && Number.isFinite(x) && Math.abs(x) <= 1e6);
+  return Object.keys(initial).length <= 32 && (v.phase === "draft" || Object.keys(kept).length > 0) &&
+    (v.version !== 3 || Object.keys(initial).length === Object.keys(kept).length) &&
+    Object.entries(initial).every(([key, x]) => id(key) && value(x)) &&
+    Object.entries(kept).every(([key, x]) => Object.hasOwn(initial, key) && typeof x === typeof initial[key] && value(x));
+}

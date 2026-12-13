@@ -1,0 +1,148 @@
+[
+  {
+    "id": "foundations",
+    "summary": "Typed units, immutable values, IDs and explicit project context",
+    "modules": [
+      "units",
+      "project",
+      "rational"
+    ],
+    "examples": [
+      "recipes/groove.ts",
+      "recipes/canvas.ts",
+      "recipes/knobs.ts",
+      "recipes/variations.ts"
+    ],
+    "topic": "topics/foundations.md"
+  },
+  {
+    "id": "authoring",
+    "summary": "Create a track: form, sound palette, chord timing, rests, routing and bounded export inspection",
+    "modules": [],
+    "examples": [
+      "recipes/progression.ts"
+    ],
+    "topic": "topics/authoring.md"
+  },
+  {
+    "id": "sound-design",
+    "summary": "Layer ingredients for hard techno and gabber kicks or percussion, compare bars and isolate instruments",
+    "modules": [],
+    "examples": [
+      "recipes/passage.mjs",
+      "recipes/hard-techno.ts",
+      "recipes/gabber.ts",
+      "recipes/percussion.ts",
+      "recipes/palette.ts",
+      "recipes/audition.mjs"
+    ],
+    "topic": "topics/sound-design.md"
+  },
+  {
+    "id": "synthesis",
+    "summary": "Signals, custom instruments, subtractive and percussion",
+    "modules": [
+      "graph",
+      "instruments"
+    ],
+    "examples": [
+      "recipes/sound.ts",
+      "recipes/groove.ts"
+    ],
+    "topic": "topics/synthesis.md"
+  },
+  {
+    "id": "controls",
+    "summary": "Voice/project envelopes, LFOs and explicit mappings",
+    "modules": [
+      "controls"
+    ],
+    "examples": [
+      "recipes/groove.ts"
+    ],
+    "topic": "topics/controls.md"
+  },
+  {
+    "id": "patterns",
+    "summary": "Rhythm, note patterns, harmony, banks and deterministic groove",
+    "modules": [
+      "pattern",
+      "playable",
+      "source-bank",
+      "notes",
+      "harmony",
+      "chords",
+      "mininotation"
+    ],
+    "examples": [
+      "recipes/groove.ts"
+    ],
+    "topic": "topics/patterns.md"
+  },
+  {
+    "id": "arrangement",
+    "summary": "Sections, transitions and step tempo/meter maps",
+    "modules": [
+      "arrangement",
+      "transitions",
+      "musical-time"
+    ],
+    "examples": [
+      "recipes/groove.ts"
+    ],
+    "topic": "topics/arrangement.md"
+  },
+  {
+    "id": "samples",
+    "summary": "Offline stock sounds, WAV import, sample voices, source queries and clips",
+    "modules": [
+      "assets",
+      "registry"
+    ],
+    "examples": [
+      "recipes/stock.ts",
+      "recipes/tide.ts",
+      "recipes/samples.ts",
+      "recipes/prepare-sample.mjs"
+    ],
+    "topic": "topics/samples.md"
+  },
+  {
+    "id": "mixing",
+    "summary": "Routed buses, sends, ducking and authored effect automation",
+    "modules": [
+      "mix"
+    ],
+    "examples": [
+      "recipes/groove.ts"
+    ],
+    "topic": "topics/mixing.md"
+  },
+  {
+    "id": "execution",
+    "summary": "Build, native export, cache, measurements and factual analysis",
+    "modules": [
+      "runtime"
+    ],
+    "examples": [
+      "recipes/analyze.mjs"
+    ],
+    "topic": "topics/execution.md"
+  },
+  {
+    "id": "dev",
+    "summary": "Installed companion, code watching and explicit export",
+    "modules": [],
+    "examples": [
+      "recipes/groove.ts"
+    ],
+    "topic": "topics/dev.md"
+  },
+  {
+    "id": "limitations",
+    "summary": "Unavailable features and diagnostic recovery",
+    "modules": [],
+    "examples": [],
+    "topic": "topics/limitations.md"
+  }
+]

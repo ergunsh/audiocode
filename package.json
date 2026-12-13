@@ -1,0 +1,100 @@
+{
+  "name": "audiocode",
+  "version": "0.1.0",
+  "description": "Make music with a coding agent, a TypeScript score and a local audio engine.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "audiocode": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "consumer",
+    "stock",
+    "engine/target/release/audio-engine",
+    "native"
+  ],
+  "scripts": {
+    "build": "npm run build:engine && npm run build:sdk",
+    "build:engine": "cargo build --release --manifest-path engine/Cargo.toml --offline",
+    "build:sdk": "tsc -p tsconfig.build.json && npm run build:companion && node scripts/build-stock.mjs && node scripts/build-agent-docs.mjs && node scripts/build-third-party-notices.mjs",
+    "build:companion": "node scripts/build-companion.mjs",
+    "build:web": "tsc -p web/tsconfig.json && node web/build.mjs",
+    "preview:web": "vite preview web --host 127.0.0.1",
+    "test:web": "node web/test.mjs",
+    "build:launch": "npm run build:web && node web/launch/build.mjs",
+    "preview:launch": "vite preview web/launch --host 127.0.0.1",
+    "fixtures": "node scripts/generate-fixtures.mjs",
+    "check:fixtures": "node scripts/generate-fixtures.mjs --check",
+    "check:sdk": "tsc -p tsconfig.json --noEmit",
+    "check:engine": "cargo check --manifest-path engine/Cargo.toml --all-targets --offline",
+    "check:companion": "npm run typecheck --workspace @audiocode/companion",
+    "test:companion": "npm run test --workspace @audiocode/companion",
+    "test:compile": "tsc -p tsconfig.tests.json",
+    "test:sdk": "node --test dist-tests/tests/sdk.test.js dist-tests/tests/canonical.test.js dist-tests/tests/milestone3.test.js dist-tests/tests/pattern.test.js dist-tests/tests/pattern-property.test.js dist-tests/tests/mininotation.test.js dist-tests/tests/harmony.test.js dist-tests/tests/arrangement.test.js dist-tests/tests/sample-player.test.js dist-tests/tests/pattern-control.test.js dist-tests/tests/effect-control.test.js",
+    "test:engine": "cargo test --manifest-path engine/Cargo.toml --offline",
+    "test:e2e": "node --test dist-tests/tests/e2e.test.js dist-tests/tests/dev.test.js dist-tests/tests/dev-player.test.js dist-tests/tests/dev-watch.test.js dist-tests/tests/audio-smoke.test.js",
+    "test:musical-time": "node --test dist-tests/tests/musical-time.test.js",
+    "test:clips": "node --test dist-tests/tests/clip-adaptation.test.js",
+    "prepare:sample-example": "npm run build && node scripts/prepare-sample-example.mjs",
+    "prepare:sample-slicing-example": "npm run build && node scripts/prepare-sample-slicing-example.mjs",
+    "check:package": "node scripts/check-package.mjs",
+    "prepack": "node scripts/check-package.mjs",
+    "prepublishOnly": "node scripts/check-package.mjs --all && npm run check:docs",
+    "check:docs": "node scripts/check-public-docs.mjs",
+    "check": "npm run check:docs && npm run check:sdk && npm run check:companion && npm run check:fixtures && npm run check:engine",
+    "test": "npm run build && npm run check:docs && npm run test:compile && npm run test:sdk && node --test dist-tests/tests/audio-smoke.test.js && npm run test:companion",
+    "test:package": "npm run check:package && node scripts/verify-agent-capabilities.mjs && node scripts/verify-agent-init.mjs && node scripts/verify-agent-skills.mjs",
+    "test:launch": "npm run build:launch && npm run test:web -- --launch"
+  },
+  "workspaces": [
+    "packages/companion"
+  ],
+  "dependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "24.10.1",
+    "undici-types": "7.16.0"
+  },
+  "bundleDependencies": [
+    "typescript",
+    "@types/node",
+    "undici-types"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "license": "MIT",
+  "author": "ergunsh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ergunsh/audiocode.git"
+  },
+  "homepage": "https://github.com/ergunsh/audiocode#readme",
+  "bugs": {
+    "url": "https://github.com/ergunsh/audiocode/issues"
+  },
+  "keywords": [
+    "audio",
+    "music",
+    "synthesis",
+    "typescript",
+    "agents"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

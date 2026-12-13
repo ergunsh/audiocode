@@ -1,0 +1,78 @@
+@import '../../packages/companion/src/styles.css';
+@source '../../packages/companion/src';
+@import '../../packages/companion/src/app/arrangement.css';
+.studio a.brand,.back {color:var(--foreground);text-decoration:none}
+.studio .studio-actions {margin-left:auto}
+.back {font-size:13px;font-weight:500;white-space:nowrap;margin-right:8px}
+.back:hover {text-decoration:underline}
+.studio { min-height: 610px }
+.studio .app-chrome { height: 58px; padding: 0 22px; justify-content: space-between }
+.studio .brand { white-space: nowrap; color: var(--foreground) }
+.studio .brand strong { font-size: 18px }
+.studio-actions,.editor-head,.editor-bottom>div,.score-head,.score-choice,.render-line { display:flex; align-items:center; gap:10px }
+.studio-actions button,.score-panel button,.studio .reset,.render-line button {
+  display:inline-flex; align-items:center; gap:6px; min-height:32px; border:1px solid var(--border);
+  padding:0 12px; color:var(--foreground); font-size:12px; font-weight:500; border-radius:5px;
+}
+.studio-actions button:hover,.score-panel button:hover,.studio-actions [aria-pressed=true],.studio .reset:hover {background:var(--accent)}
+.studio .export { background:var(--foreground);color:var(--card);font-weight:550;border-color:transparent }
+.studio .export:hover {opacity:.84}
+.studio .export:disabled {opacity:.55}
+.web-workspace {display:flex;flex:1;min-height:0}
+.studio .companion-main {margin:0;min-width:0}
+.score-head {padding:18px 22px 4px;justify-content:space-between}
+.score-choice {position:relative;min-width:0}
+.score-choice h1 {font-size:clamp(20px,2.4vw,30px);letter-spacing:-.04em;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.score-choice svg {color:var(--muted-foreground);width:18px;flex-shrink:0}
+.score-choice select {position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.score-choice:focus-within {outline:1px solid var(--primary)}
+.studio .song-facts {display:flex; flex-shrink:0;gap:14px;font:500 12px var(--mono);color:var(--muted-foreground)}
+.render-line {padding:0 22px;color:var(--muted-foreground);font-size:12px;min-height:20px;gap:7px}
+.render-line i {background:var(--primary);width:6px;height:6px;border-radius:50%}
+.render-line button {padding:0;min-height:0;border:0;color:var(--primary)}
+.spinner {width:14px;height:14px;animation:rotate 1s linear infinite}
+@keyframes rotate {to {transform:rotate(360deg)}}
+.studio .transport {padding:14px 22px 20px}
+.studio .transport-row {gap:12px}
+.studio .transport-row #play {width:42px;height:42px;border-radius:50%;background:var(--foreground);color:var(--card)}
+.studio #play svg {fill:currentColor}
+.studio .transport-position {min-width:64px}
+.studio .transport-row .reset,.studio .transport-row .loop-button {width:auto;white-space:nowrap}
+.overview {height:50px;min-width:70px;flex:1;position:relative;overflow:hidden;margin:0 8px}
+.overview canvas,.overview input,.overview i {position:absolute;inset:0;height:100%;width:100%;color:var(--muted-foreground)}
+.overview input {opacity:0;cursor:pointer}
+.overview:focus-within {outline:1px solid var(--primary)}
+.overview i {background:color-mix(in srgb,var(--primary) 12%,transparent);border-right:2px solid var(--primary)}
+.studio .companion-footer {padding:9px 16px}
+.companion-footer a {text-decoration:underline;margin-left:8px}
+.master-only .lane-mix,.master-only .lane-caption span {display:none}
+.master-only .lane-caption::after {content:"PART ID"}
+.web-empty {flex:1;display:grid;place-items:center;color:var(--muted-foreground)}
+.diagnostic {margin:8px 20px;color:var(--destructive);max-height:72px;overflow:auto;overflow-wrap:anywhere}
+.score-panel {width:clamp(360px,37vw,720px);background:var(--card);border-left:1px solid var(--border);display:flex;flex-direction:column}
+.editor-head,.editor-bottom {padding:12px 14px}
+.editor-head strong {font-size:14px;margin-right:auto}
+.score-panel svg {width:15px;height:15px}
+.score-panel textarea {font:13px/1.65 var(--mono);flex:1;width:100%;resize:none;tab-size:2;background:var(--background);color:var(--foreground);padding:18px;white-space:pre;overflow:auto}
+.score-panel textarea:focus {outline:1px solid var(--primary);outline-offset:-1px}
+.editor-bottom {color:var(--muted-foreground);font-size:12px}
+.editor-bottom>div {margin-top:12px;justify-content:space-between}
+@media(max-width:980px){
+  .score-panel {position:fixed;inset:0 0 0 auto;z-index:60;width:min(100%,570px);box-shadow:-18px 0 45px #0005}
+  .studio .song-facts {font-size:10px;gap:8px}
+}
+@media(max-width:650px){
+  .studio .app-chrome {padding:0 10px;gap:5px}
+  .studio .brand {gap:4px}
+  .studio .brand strong {font-size:15px}
+  .studio .brand span,.studio-actions span {display:none}
+  .studio-actions {gap:5px}
+  .studio-actions button {padding:0 7px;gap:4px;font-size:11px}
+  .score-head {padding:12px 12px 3px;flex-wrap:wrap}
+  .render-line {padding:0 12px;font-size:11px}
+  .studio .transport {padding:8px 10px 12px}
+  .studio .transport-row {gap:5px}
+  .overview {margin:0 3px}
+  .studio .companion-footer {font-size:10px;padding:8px;gap:4px;flex-wrap:wrap}
+  .studio .part-detail {max-height:30dvh}
+}

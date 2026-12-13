@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+
+// Include the complete production dependency closure, including dependencies
+// whose code is bundled into the companion and whose package is not shipped.
+const root = resolve('.'), sections = [], seen = new Set();
+async function notices(directory, label) {
+  const names = (await readdir(directory)).filter(name => /^(licen[cs]e|copying|notice|copyright|ofl)([._-]|$)/i.test(name)).sort();
+  assert(names.length, `missing license text for ${label}`);
+  for (const name of names) {
+    sections.push(`## ${label} — ${name}\n\n${await readFile(join(directory, name), 'utf8')}`);
+  }
+}
+async function visit(directory) {
+  directory = await realpath(directory);
+  if (seen.has(directory)) return;
+  seen.add(directory);
+  const pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+  if (pkg.name === 'react-remove-scroll-bar') {
+    assert.equal(pkg.version, '2.3.8', 'review the vendored license after upgrading');
+    const license = await readFile('third-party/react-remove-scroll-bar-LICENSE', 'utf8');
+    assert(license.includes('Permission is hereby granted'), 'missing vendored MIT notice');
+    sections.push(`## ${pkg.name}@${pkg.version}\n\n${license}`);
+  } else await notices(directory, `${pkg.name}@${pkg.version}`);
+  await dependencies(directory, pkg);
+}
+async function dependencies(directory, pkg) {
+  const require = createRequire(join(directory, 'package.json'));
+  for (const name of Object.keys(pkg.dependencies ?? {}).sort()) {
+    // Resolve package.json via Node's search paths even when exports hide it.
+    let found;
+    for (const parent of require.resolve.paths(name) ?? []) {
+      const candidate = join(parent, name);
+      try { await readFile(join(candidate, 'package.json')); found = candidate; break; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    assert(found, `missing installed dependency ${name} of ${pkg.name}`);
+    await visit(found);
+  }
+}
+for (const directory of [root, join(root, 'packages/companion')]) {
+  await dependencies(directory, JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')));
+}
+// Tailwind is a build dependency, but its generated stylesheet ships as well.
+await visit(join(root, 'node_modules/tailwindcss'));
+// Cargo's locked offline graph also includes build/proc-macro dependencies.
+// Including their notices is conservative and avoids guessing linker reachability.
+const cargo = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'engine/Cargo.toml'], { encoding: 'utf8' }));
+for (const pkg of cargo.packages.filter(pkg => pkg.source).sort((a, b) => a.id.localeCompare(b.id))) {
+  await notices(dirname(pkg.manifest_path), `${pkg.name}@${pkg.version} (Rust)`);
+}
+for (const [label, file] of [
+  ['Versilian Community Sample Library (see stock/README.md)', 'stock/CC0.txt'],
+  ['Signalsmith Stretch', 'engine/crates/stretch/native/vendor/LICENSE-stretch.txt'],
+  ['Signalsmith Linear', 'engine/crates/stretch/native/vendor/signalsmith-linear/LICENSE.txt'],
+]) sections.push(`## ${label}\n\n${await readFile(file, 'utf8')}`);
+await writeFile(process.argv.includes('--web') ? 'web/dist/THIRD_PARTY_NOTICES.txt' : 'dist/THIRD_PARTY_NOTICES.txt', 'AudioCode bundled third-party notices\n\nDependency licenses apply to their respective components.\n\n' + sections.join('\n\n---\n\n') + '\n');
+console.log(JSON.stringify({ ok: true, notices: sections.length }));

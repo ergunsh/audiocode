@@ -1,0 +1,110 @@
+name: Native host packages
+on:
+  workflow_dispatch:
+    inputs:
+      archive_run:
+        description: 'Optional prior run whose assembled archive should be rechecked without rebuilding'
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: ${{ inputs.archive_run == '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-x64
+          - runner: ubuntu-22.04
+            target: linux-x64
+          - runner: ubuntu-22.04-arm
+            target: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - run: rustup default 1.91.1
+      - run: npm ci
+      - run: cargo fetch --locked --manifest-path engine/Cargo.toml
+      - run: npm run build
+      - name: Stage host binary
+        run: |
+          mkdir -p native/${{ matrix.target }}
+          cp engine/target/release/audio-engine native/${{ matrix.target }}/audio-engine
+      - run: npm run check:docs && npm run test:compile
+      - run: cargo test --manifest-path engine/crates/stretch/Cargo.toml --offline
+      - run: node --test dist-tests/tests/audio-smoke.test.js
+      - run: npm run check:package
+      - run: node scripts/verify-agent-capabilities.mjs
+      - run: node scripts/verify-agent-init.mjs
+      - run: node --test --test-name-pattern='packed audiocode executable' dist-tests/tests/dev.test.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: native/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.target }}
+          path: .audio/verification/agent-experience/*.json
+          include-hidden-files: true
+  assemble:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - run: rustup default 1.91.1
+      - run: cargo fetch --locked --manifest-path engine/Cargo.toml
+      - run: npm ci && npm run build:sdk
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native
+          merge-multiple: true
+      - run: chmod +x native/*/audio-engine
+      - run: node scripts/check-package.mjs --all
+      - run: mkdir -p .audio/releases && npm pack --pack-destination .audio/releases
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audiocode-universal
+          path: .audio/releases/*.tgz
+          include-hidden-files: true
+          if-no-files-found: error
+  installed:
+    needs: assemble
+    if: ${{ always() && !cancelled() && (needs.assemble.result == 'success' || inputs.archive_run != '') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: audiocode-universal
+          path: release
+          run-id: ${{ inputs.archive_run || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: node scripts/verify-host-archive.mjs release/audiocode-0.1.0.tgz

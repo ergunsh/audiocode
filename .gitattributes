@@ -1,0 +1,2 @@
+# Keep audited third-party headers byte-identical to their pinned upstream.
+engine/crates/stretch/native/vendor/** -whitespace

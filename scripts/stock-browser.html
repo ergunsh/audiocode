@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sample library · AudioCode</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#22231f;--muted:#65665f;--line:#d5d5cc;--fire:#e34c25;--paper:#f3f2eb;--mono:ui-monospace,"SFMono-Regular",Menlo,monospace}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.35 "Avenir Next","Helvetica Neue",sans-serif}
+button,input{font:inherit;color:inherit}button{border:none;background:none;cursor:pointer;padding:0}button:focus-visible,input:focus-visible{outline:3px solid #1867b1;outline-offset:3px}
+main,header,.dock{width:min(1160px,91%);margin:auto}main{padding-bottom:130px}
+header,.heading,.filters,.card-head,.dock,label,button,.brand{display:flex;align-items:center}
+header,.heading,.card-head,.dock{justify-content:space-between}
+header{height:68px;border-bottom:1px solid var(--line)}
+.brand{gap:9px;font-size:21px;font-weight:800;letter-spacing:-1px}
+svg{display:block;flex:none}.brand svg{color:var(--fire)}
+label{gap:10px;font-size:14px}input[type=range]{width:90px;accent-color:var(--ink)}
+.heading{padding:38px 0 25px;gap:18px}
+h1{font-size:clamp(34px,4.7vw,60px);letter-spacing:-.065em;line-height:1;margin:0;font-weight:650}
+#count{font:14px var(--mono);letter-spacing:0;vertical-align:top;display:inline-block;margin:5px 0 0 10px;color:var(--muted)}
+.search{background:#fffefa;border:1px solid #cbccc3;border-radius:8px;padding:12px 15px;width:min(34%,350px)}
+input[type=search]{border:0;background:transparent;min-width:0;width:100%;font-size:16px}
+.filters{gap:6px;flex-wrap:wrap;margin-bottom:20px}
+.filters button{padding:7px 16px;font-weight:550;font-size:14px;border:1px solid var(--line);border-radius:25px;text-transform:capitalize}
+.filters button:hover{border-color:var(--ink)}.filters [aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+#scores:not(:empty){display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 18px;font-size:14px;margin:0 0 20px}
+#scores a{color:var(--ink);text-underline-offset:3px;text-decoration-color:#999990}
+#scores a:hover{color:#aa3717}#scores strong{color:var(--muted);font-weight:500}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}
+article{background:#fffefa;border:1px solid var(--line);border-radius:12px;position:relative;padding:16px 18px;min-width:0}
+article:has(.play:hover),article:has(.play[aria-pressed=true]){border-color:var(--ink)}
+.card-head{font:12px var(--mono);color:var(--muted);gap:10px}
+.id{display:flex;gap:8px;align-items:center;color:var(--ink)}
+.id:before{content:"";width:9px;height:9px;background:var(--color);border-radius:50%}
+.play{gap:14px;width:100%;text-align:left;margin:16px 0 13px}
+.play:after{content:"";position:absolute;inset:0;border-radius:12px}
+.icon{display:grid;place-items:center;min-width:43px;height:43px;border-radius:50%;background:var(--ink);color:white}
+.icon:before{content:"";border:7px solid transparent;border-left:11px solid;border-right:0;margin-left:3px}
+.play:is(:hover,[aria-pressed=true]) .icon{background:var(--fire)}
+.play[aria-pressed=true] .icon:before{width:12px;height:12px;border:0;margin:0;background:white}
+.wave{width:100%;height:44px;color:#474944;flex:1;min-width:0}
+h2{font-size:18px;letter-spacing:-.03em;margin:0;line-height:1.35}
+p{margin:2px 0;color:var(--muted);font-size:14px}
+.pick{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);justify-content:center;position:absolute;bottom:18px;right:16px;background:#fffefa;font-size:23px}
+.pick:hover{border-color:var(--ink)}.pick[aria-pressed=true]{background:var(--ink);color:white}
+.detail{margin-right:43px}
+html{scroll-padding-bottom:100px}footer{position:fixed;inset:auto 0 0;background:#22231f;color:#fafaf5}
+.dock{min-height:74px;padding:10px 0;gap:16px}.dock div{min-width:0;flex:1}
+#list{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:13px var(--mono);color:#e2e2da;margin-top:3px}
+#copy{border-radius:7px;background:#ff7046;color:#231f1c;padding:12px 18px;font-size:15px;font-weight:bold}
+#clear{font-size:14px;color:#eee}button:disabled{opacity:.52;cursor:default}
+#request{width:100%;font:13px var(--mono);color:var(--ink)}#empty{text-align:center;padding:44px}#notice{color:#ffb6a2}
+@media(min-width:1180px){#grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:890px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}.filters button{padding:6px 12px}}
+@media(max-width:630px){.heading{align-items:flex-start;flex-direction:column;padding:23px 0 14px}.search{width:100%}#grid{grid-template-columns:1fr;gap:9px}header{height:54px}.filters{margin-bottom:13px}.filters button{font-size:13px;padding:6px 11px}.dock{gap:10px;font-size:14px}#copy{font-size:14px;padding:11px}article{padding:13px 15px}.play{margin:10px 0}.pick{bottom:15px}.dock strong{font-size:13px}#list{font-size:11px}}
+</style>
+<header>
+  <div class="brand"><svg width="26" height="28" viewBox="0 0 26 28" stroke="currentColor" stroke-width="3"><path d="M3 11v6m5-12v18m5-22v26m5-20v14m5-10v6"/></svg>audiocode</div>
+  <label><svg width="20" height="18" viewBox="0 0 20 18" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 6h3l5-4v14l-5-4H2zM13 5q4 4 0 8m3-11q6 7 0 14"/></svg><input aria-label="Preview volume" id="volume" type="range" min="0" max="1" value=".7" step=".01"></label>
+</header>
+<main>
+  <div class="heading"><h1>Sample library<span id="count"></span></h1>
+    <label class="search"><svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="8" r="6"/><path d="m13 13 5 5"/></svg><input type="search" aria-label="Search sounds" placeholder="Style, sound or note"></label>
+  </div>
+  <nav aria-label="Sound groups" class="filters"></nav>
+  <div id="scores"></div>
+  <div id="grid"></div>
+  <p id="empty" hidden>No sounds match. Try a different group or a shorter search.</p>
+</main>
+<footer><div class="dock"><div><strong id="summary">Press + to pick sounds</strong><div id="list">Copy your picks into a music request.</div><input id="request" aria-label="Music request" readonly hidden><span id="notice" role="status"></span></div>
+<button id="clear" disabled>Clear</button><button id="copy" disabled>Copy for agent</button></div></footer>
+<template id="tile"><article>
+  <div class="card-head"><span class="id"></span><span class="meta"></span></div>
+  <button class="play" aria-pressed="false"><span class="icon"></span>
+    <svg class="wave" viewBox="0 0 240 44" preserveAspectRatio="none" aria-hidden="true"><path stroke="currentColor" stroke-width="2"/><path class="progress" stroke="#e34c25" stroke-width="2" style="clip-path:inset(0 100% 0 0)"/></svg>
+  </button>
+  <div class="detail"><h2></h2><p></p></div>
+  <button class="pick" aria-pressed="false">+</button>
+</article></template>
+<script>
+const { catalog, recipes } = /* CATALOG */;
+const $ = selector => document.querySelector(selector);
+const chosen = new Set(), audio = new Audio();
+const colors = {club:'#e34c25',dust:'#aa7939',room:'#78889f',hands:'#239477',bass:'#6c56a0',keys:'#ba5468',tone:'#0089a1',air:'#4f7ace',ingredients:'#b14a18'};
+let group = 'all', current, animation;
+function stop() {
+  cancelAnimationFrame(animation);
+  audio.pause();
+  if (current) {
+    current.setAttribute('aria-pressed', 'false');
+    current.querySelector('.progress').style.clipPath = 'inset(0 100% 0 0)';
+    current = undefined;
+  }
+}
+function draw() {
+  if (!current) return;
+  const progress = audio.duration ? audio.currentTime / audio.duration : 0;
+  current.querySelector('.progress').style.clipPath = 'inset(0 '+(100-100*progress)+'% 0 0)';
+  animation = requestAnimationFrame(draw);
+}
+function play(button, name) {
+  const again = current === button;
+  stop();
+  if (again) return;
+  $('#notice').textContent = '';
+  current = button;
+  button.setAttribute('aria-pressed','true');
+  audio.src = '../stock/' + name + '.wav';
+  audio.play().catch(error => {
+    if (current === button && error.name !== 'AbortError') {
+      stop();
+      $('#notice').textContent = 'Could not play ' + name;
+    }
+  });
+  draw();
+}
+audio.onended = stop;
+$('#volume').oninput = () => { audio.volume = +$('#volume').value; };
+$('#volume').oninput();
+function summary() {
+  $('#request').hidden = true;
+  $('#copy').disabled = $('#clear').disabled = chosen.size === 0;
+  $('#summary').textContent = chosen.size ? chosen.size + (chosen.size === 1 ? ' sound' : ' sounds') + ' selected' : 'Press + to pick sounds';
+  $('#list').textContent = chosen.size ? [...chosen].join(' · ') : 'Copy your picks into a music request.';
+  $('#notice').textContent = '';
+}
+function render() {
+  stop();
+  const words = $('input[type=search]').value.toLowerCase().split(/[\s-]+/);
+  const matches = text => words.every(w => text.toLowerCase().includes(w));
+  const scores = $('#scores');
+  scores.replaceChildren();
+  for (const { title, file, tags, href } of recipes) {
+    if (group !== 'all' && !tags.split(' ').includes(group)) continue;
+    if (!matches(title + ' ' + tags)) continue;
+    if (!scores.childElementCount) {
+      const label = document.createElement('strong');
+      label.textContent = 'Download editable scores';
+      scores.append(label);
+    }
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = file;
+    link.textContent = title;
+    scores.append(link);
+  }
+  const grid = $('#grid');
+  grid.replaceChildren();
+  for (const {name,description,rootNote,tags = [],seconds,wave} of catalog) {
+    const pack = name.split('/')[0];
+    if ((group !== 'all' && group !== pack) || !matches([name,description,rootNote,...tags].join(' '))) continue;
+    const card = $('#tile').content.firstElementChild.cloneNode(true);
+    card.style.setProperty('--color',colors[pack]);
+    card.querySelector('.id').textContent = name;
+    card.querySelector('.meta').textContent = [rootNote,seconds.toFixed(2)+'s'].filter(Boolean).join(' · ');
+    const [title,subtitle] = description.split(' · ');
+    card.querySelector('h2').textContent = title;
+    card.querySelector('p').textContent = subtitle;
+    for (const path of card.querySelectorAll('path')) path.setAttribute('d',wave.map((height,i) => 'M'+(3*i+1)+' '+(22-height/2)+'v'+height).join(''));
+    const button = card.querySelector('.play');
+    button.setAttribute('aria-label','Play ' + name);
+    button.onclick = () => play(button,name);
+    const pick = card.querySelector('.pick');
+    pick.setAttribute('aria-label','Select ' + name);
+    function refresh() {
+      pick.setAttribute('aria-pressed',chosen.has(name));
+      pick.textContent = chosen.has(name) ? '✓' : '+';
+    }
+    pick.onclick = () => {
+      if (chosen.has(name)) chosen.delete(name); else chosen.add(name);
+      refresh();
+      summary();
+    };
+    refresh();
+    grid.append(card);
+  }
+  $('#count').textContent = grid.childElementCount;
+  $('#empty').hidden = grid.childElementCount > 0;
+}
+for (const pack of ['all',...new Set(catalog.map(s => s.name.split('/')[0]))]) {
+  const b = document.createElement('button');
+  b.textContent = pack;
+  b.setAttribute('aria-pressed',pack === group);
+  b.onclick = () => {
+    group = pack;
+    for (const other of $('.filters').children) other.setAttribute('aria-pressed',other === b);
+    render();
+  };
+  $('.filters').append(b);
+}
+$('input[type=search]').oninput = render;
+$('#clear').onclick = () => { chosen.clear(); summary(); render(); };
+$('#copy').onclick = async () => {
+  $('#request').hidden = true;
+  const names = [...chosen].join(' ');
+  const request = 'Use these AudioCode sounds in the track — ' + names + '. Run npx --no-install audiocode samples add ' + names + ' in the project.';
+  try {
+    await navigator.clipboard.writeText(request);
+    $('#notice').textContent = 'Copied';
+  } catch {
+    const field = $('#request');
+    field.hidden = false;
+    field.value = request;
+    field.select();
+    $('#notice').textContent = 'Copy the selected text';
+  }
+};
+document.addEventListener('keydown', e => { if (e.key === 'Escape') stop(); });
+render();
+</script>
+</html>

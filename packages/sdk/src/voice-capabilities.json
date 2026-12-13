@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "maxGraphDepth": 256,
+  "nodes": {
+    "oscillator": {
+      "minInputs": 0,
+      "maxInputs": 0,
+      "parameters": [
+        "wave",
+        "frequency",
+        "antialias",
+        "width",
+        "voicePitchEnvelope"
+      ]
+    },
+    "noise": {
+      "minInputs": 0,
+      "maxInputs": 0,
+      "parameters": [
+        "kind"
+      ]
+    },
+    "impulse": {
+      "minInputs": 0,
+      "maxInputs": 0,
+      "parameters": []
+    },
+    "mix": {
+      "minInputs": 1,
+      "maxInputs": null,
+      "parameters": []
+    },
+    "multiply": {
+      "minInputs": 2,
+      "maxInputs": 2,
+      "parameters": []
+    },
+    "multiply-scalar": {
+      "minInputs": 1,
+      "maxInputs": 1,
+      "parameters": [
+        "value"
+      ]
+    },
+    "multiply-control": {
+      "minInputs": 1,
+      "maxInputs": 1,
+      "parameters": [
+        "control"
+      ]
+    },
+    "gain": {
+      "minInputs": 1,
+      "maxInputs": 1,
+      "parameters": [
+        "amount"
+      ]
+    },
+    "pan": {
+      "minInputs": 1,
+      "maxInputs": 1,
+      "parameters": [
+        "position",
+        "law"
+      ]
+    },
+    "svf12": {
+      "minInputs": 1,
+      "maxInputs": 1,
+      "parameters": [
+        "mode",
+        "cutoff",
+        "q"
+      ]
+    },
+    "voice-envelope": {
+      "minInputs": 1,
+      "maxInputs": 1,
+      "parameters": [
+        "decay"
+      ]
+    }
+  },
+  "specializedOnly": [
+    "voice-gate",
+    "voice-sample-player",
+    "saturate"
+  ]
+}

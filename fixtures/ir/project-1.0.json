@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "1.0",
+  "engineProfile": {
+    "engineVersion": "0.1.0",
+    "compilerVersion": "0.1.0",
+    "sampleFormat": "f32",
+    "defaultBlockSize": 512,
+    "nativeChannelLayout": "stereo",
+    "dspPrimitiveVersions": {
+      "oscillator": "1",
+      "noise": "1",
+      "gain": "1",
+      "mix": "1",
+      "pan": "1",
+      "svf12": "1",
+      "delay": "1",
+      "saturate": "1",
+      "clip": "1",
+      "samplePlayer": "1"
+    }
+  },
+  "assets": {},
+  "dspGraphs": {
+    "main": {
+      "id": "main",
+      "root": "node-57c48c81eb4535afd4879272",
+      "nodes": {
+        "node-57c48c81eb4535afd4879272": {
+          "id": "node-57c48c81eb4535afd4879272",
+          "type": "dc",
+          "parameters": { "value": 0.25 },
+          "inputs": [],
+          "structuralHash": "sha256:45cf0e5d2fdbfccdaf9ea30157d89f024c81dbc766d72122796e36c85360cfe2",
+          "purity": "pure"
+        }
+      },
+      "aliases": {}
+    }
+  },
+  "instruments": {},
+  "patterns": {},
+  "clips": { "overlay": { "id": "overlay" } },
+  "sections": {
+    "verse": { "id": "verse" },
+    "verse-variation": { "id": "verse-variation" }
+  },
+  "arrangements": {
+    "song": {
+      "id": "song",
+      "items": [
+        { "kind": "section", "instanceId": "section-0", "section": "verse", "repeatIndex": 0, "localOverrides": [] },
+        { "kind": "section", "instanceId": "section-1", "section": "verse", "repeatIndex": 1, "localOverrides": [{ "replacementSection": "verse-variation" }] },
+        { "kind": "clip", "instanceId": "clip-2", "clip": "overlay" }
+      ]
+    }
+  },
+  "buses": { "main": { "id": "main", "graph": "main", "root": "node-57c48c81eb4535afd4879272" } },
+  "masters": { "master": { "id": "master", "input": "main" } },
+  "tempoMap": { "points": [{ "atBeats": 0, "bpm": { "unit": "bpm", "value": 120 }, "curve": "step" }] },
+  "meterMap": { "points": [{ "atBeats": 0, "numerator": 4, "denominator": 4 }] },
+  "roots": { "arrangement": "song", "master": "master" },
+  "aliases": {},
+  "standalone": { "sourceKind": "signal", "durationSeconds": 1 }
+}

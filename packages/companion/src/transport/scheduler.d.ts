@@ -1,0 +1,53 @@
+import type {MixAdjustment,MixReply} from '../data/mix';
+import type { DevState } from '../data/contract';
+export type ListeningPolicy = 'responsive' | 'stable';
+export type PlaybackMode = 'exact' | 'fast' | 'interactive';
+export interface LoopRange { readonly start: number; readonly end: number }
+export interface TransportSnapshot {
+  readonly status: Readonly<{ kind: string; label: string; detail: string }>;
+  readonly playing: boolean;
+  readonly position: number;
+  readonly duration: number;
+  readonly revision: string | null;
+  readonly requestedRevision: string | null;
+  readonly projectPath: string;
+  readonly buildStatus: string;
+  readonly mode: PlaybackMode;
+  readonly requestedMode: PlaybackMode;
+  readonly listeningPolicy?: ListeningPolicy;
+  readonly loop: LoopRange | null;
+  readonly ready: boolean;
+  readonly sampleRate: number;
+  readonly clientId: string;
+  readonly transportEpoch: number;
+  readonly takeId: string | null;
+}
+export interface Transport {
+  readonly ready: Promise<void>;
+  getSnapshot(): TransportSnapshot;
+  subscribe(listener: () => void): () => void;
+  currentTime(): number;
+  peaks?(end: number): Float32Array;
+  play(): Promise<void>;
+  pause(): void;
+  seek(position: number): Promise<void>;
+  replay(): Promise<void>;
+  selectMode(mode: PlaybackMode): void;
+  selectListeningPolicy?(policy: ListeningPolicy): boolean;
+  setLoop(range: LoopRange | null): void;
+  setMix?(target:Pick<MixAdjustment,'kind'|'id'>,patch:Partial<Pick<MixAdjustment,'trimDb'|'mute'|'solo'>>):void;
+  setSolos?(targets:readonly Pick<MixAdjustment,'kind'|'id'>[]):void;
+  resetMix?():void;
+  refreshMix?():void;
+  readMix?():Promise<MixReply>;
+  applyMix?(expectedGeneration:number,adjustments:readonly MixAdjustment[]):Promise<MixReply>;
+  rebuild(): Promise<void>;
+  destroy(): Promise<void>;
+}
+export function createTransport(options?: {
+  initialMode?: PlaybackMode;
+  listeningPolicyForProject?: (path: string) => ListeningPolicy;
+  basePath?: string;
+  validateState?: (value: unknown) => DevState;
+  validateMix?: (value:unknown,expected:{revision:string;projectHash:string})=>MixReply;
+}): Transport;

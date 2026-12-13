@@ -1,0 +1,168 @@
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeAll, expect, test, vi } from 'vitest';
+import { formatTime } from '../features/transport/TransportControls';
+import { App } from './App';
+import { createDomains } from '../state/domains';
+import { validateState } from '../data/contract';
+import type { Transport, TransportSnapshot } from '../transport/scheduler.js';
+const authored = validateState({protocol:'excerpt-player-v22',projectPath:'/workspace/song.ts',projectHash:'hash',revision:'revision-1',generation:1,durationSeconds:12,sampleRate:48000,channels:2,initialPlaybackMode:'exact',buildStatus:'ready',renderStatus:'idle',semanticNoop:false,buildError:null});
+beforeAll(() => {
+  window.matchMedia = vi.fn().mockImplementation(() => ({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
+  window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  window.HTMLElement.prototype.hasPointerCapture = () => false;
+  window.HTMLElement.prototype.setPointerCapture = vi.fn();
+  window.HTMLElement.prototype.releasePointerCapture = vi.fn();
+  globalThis.ResizeObserver = class {observe() {} unobserve() {} disconnect() {}};
+});
+function fixture() {
+  const domains = createDomains(); domains.acceptAuthored(authored);
+  domains.acknowledgeListening({session:'s',project:authored.projectPath,listener:'l',generation:2,adjustments:{piano:{trimDb:-3,mute:false,solo:true}}});
+  const listeners = new Set<() => void>();
+  let snapshot: TransportSnapshot = {status:{kind:'ready',label:'Playing',detail:'Native audio'},playing:true,position:3,duration:12,revision:'revision-1',requestedRevision:'revision-1',projectPath:authored.projectPath,buildStatus:'ready',mode:'interactive',requestedMode:'interactive',loop:null,ready:true,sampleRate:48000,clientId:'l',transportEpoch:3,takeId:'take'};
+  const transport: Transport = {ready:Promise.resolve(),getSnapshot:()=>snapshot,subscribe:listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};},currentTime:()=>snapshot.position,play:vi.fn(async()=>{}),pause:vi.fn(),seek:vi.fn(async()=>{}),replay:vi.fn(async()=>{}),selectMode:vi.fn(),setLoop:vi.fn(),rebuild:vi.fn(async()=>{}),destroy:vi.fn(async()=>{})};
+  return {domains,transport,listeners,update:(patch:Partial<TransportSnapshot>)=>{snapshot={...snapshot,...patch};for(const listener of listeners)listener();}};
+}
+test('Strict Mode presentation remount and sidebar preferences preserve listening and transport ownership',async()=>{
+  const f=fixture(), user=userEvent.setup();
+  const mix=f.domains.listening.getSnapshot(), composition=f.domains.authored.getSnapshot();
+  const view=render(<StrictMode><App domains={f.domains} transport={f.transport}/></StrictMode>);
+  expect(f.listeners.size).toBe(1);
+  await user.click(screen.getByRole('button',{name:'Collapse sidebar'}));
+  expect(screen.getByRole('button',{name:'Expand sidebar'})).toBeVisible();
+  expect(screen.queryByRole('combobox',{name:'Color theme'})).toBeNull();
+  expect(f.domains.authored.getSnapshot()).toBe(composition);
+  expect(f.domains.listening.getSnapshot()).toBe(mix);
+  expect(f.transport.play).not.toHaveBeenCalled(); expect(f.transport.seek).not.toHaveBeenCalled();
+  expect(f.transport.destroy).not.toHaveBeenCalled();
+  view.unmount(); expect(f.listeners.size).toBe(0);
+  render(<StrictMode><App domains={f.domains} transport={f.transport}/></StrictMode>);
+  expect(f.listeners.size).toBe(1); expect(screen.getByRole('button',{name:'Pause'})).toBeVisible();
+  expect(screen.getByText('00:03.00')).toBeVisible();
+  expect(f.transport.destroy).not.toHaveBeenCalled();
+});
+test('keyboard activates pause and retry; loading disables playback and errors remain visible',async()=>{
+  const f=fixture(),user=userEvent.setup();
+  f.update({ready:false,status:{kind:'busy',label:'Connecting',detail:'Opening project'}});
+  const view=render(<App domains={f.domains} transport={f.transport}/>);
+  expect(screen.getByRole('button',{name:'Pause'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'Replay audition'})).toBeDisabled();
+  view.unmount();
+  f.update({ready:true,status:{kind:'error',label:'Build failed',detail:'Syntax error · revision-1 remains playable'}});
+  render(<App domains={f.domains} transport={f.transport}/>);
+  expect(screen.getByRole('status')).toHaveTextContent('Syntax error');
+  screen.getByRole('button',{name:'Pause'}).focus();await user.keyboard('{Enter}');expect(f.transport.pause).toHaveBeenCalledOnce();
+  await user.click(screen.getByLabelText('Playback options'));
+  screen.getByRole('button',{name:'Replay audition'}).focus();await user.keyboard('{Enter}');expect(f.transport.replay).toHaveBeenCalledOnce();expect(f.transport.seek).not.toHaveBeenCalled();
+  screen.getByRole('button',{name:'Rebuild project'}).focus();await user.keyboard('{Enter}');expect(f.transport.rebuild).toHaveBeenCalledOnce();
+});
+test('acknowledged reset and session teardown do not change preferences or authored data',()=>{
+  const f=fixture();f.domains.setPreferences({sidebarOpen:false});
+  const preferences=f.domains.preferences.getSnapshot(), composition=f.domains.authored.getSnapshot();
+  f.domains.acknowledgeListening({session:'s',project:authored.projectPath,listener:'l',generation:3,adjustments:{}});
+  expect(f.domains.listening.getSnapshot()?.adjustments).toEqual({});
+  expect(f.domains.preferences.getSnapshot()).toBe(preferences);expect(f.domains.authored.getSnapshot()).toBe(composition);
+  f.domains.endSession();expect(f.domains.listening.getSnapshot()).toBeNull();expect(f.domains.preferences.getSnapshot()).toBe(preferences);
+});
+test('boundary rejects malformed state and browser storage cannot restore listening experiments',()=>{
+  expect(()=>validateState({...authored,durationSeconds:Infinity})).toThrow();
+  expect(()=>validateState({...authored,buildError:{message:12}})).toThrow();
+  const domains=createDomains({getItem:()=>JSON.stringify({theme:'paper',sidebarOpen:false,listening:{generation:9}}),setItem:vi.fn()});
+  expect(domains.preferences.getSnapshot()).not.toHaveProperty('theme');expect(domains.listening.getSnapshot()).toBeNull();expect(domains.authored.getSnapshot()).toBeNull();
+});
+
+test('workspace sidebar exposes actual relative filenames and keyboard selection independently of playback',async()=>{
+  const f=fixture(),user=userEvent.setup(),selectProject=vi.fn(async()=>{});
+  f.domains.workspace.set({protocol:'workspace-v1',session:'s',root:'/workspace',selected:'a'.repeat(32),generation:1,status:'ready',error:null,catalogError:null,basePath:null,entries:[{id:'a'.repeat(32),path:'first/project.ts',filename:'project.ts',folder:'first',status:'candidate'},{id:'b'.repeat(32),path:'versions/project.ts',filename:'project.ts',folder:'versions',status:'error',error:{code:'INVALID_PROJECT_EXPORT',message:'Broken source'}}]});
+  render(<App domains={f.domains} transport={{...f.transport,selectProject}}/>);
+  const target=screen.getByRole('treeitem',{name:'versions/project.ts'});expect(target).toHaveTextContent('Needs attention');target.focus();await user.keyboard('{Enter}');
+  expect(selectProject).toHaveBeenCalledWith('b'.repeat(32));expect(f.transport.play).not.toHaveBeenCalled();expect(f.domains.listening.getSnapshot()?.generation).toBe(2);
+});
+
+test('listening stability is accessible while paused and cannot interrupt active playback',async()=>{
+ const f=fixture(),user=userEvent.setup(),selectListeningPolicy=vi.fn(()=>true);
+ f.transport.selectListeningPolicy=selectListeningPolicy;
+ const view=render(<App domains={f.domains} transport={f.transport}/>);
+ await user.click(screen.getByLabelText('Playback options'));
+ expect(screen.getByRole('combobox',{name:'Listening stability'})).toBeDisabled();
+ view.unmount();f.update({playing:false});
+ render(<App domains={f.domains} transport={f.transport}/>);
+ await user.click(screen.getByLabelText('Playback options'));
+ const control=screen.getByRole('combobox',{name:'Listening stability'});
+ control.focus();await user.keyboard('{Enter}');
+ await user.click(screen.getByRole('option',{name:'Stable (350 ms)'}));
+ expect(selectListeningPolicy).toHaveBeenCalledWith('stable');
+ expect(f.transport.play).not.toHaveBeenCalled();expect(f.transport.seek).not.toHaveBeenCalled();
+ expect(f.domains.authored.getSnapshot()).toBe(authored);
+});
+
+test('folder tree supports collapse, arrow navigation and keyboard sidebar resizing',async()=>{
+ const f=fixture(),user=userEvent.setup(),selectProject=vi.fn(async()=>{});
+ f.domains.workspace.set({protocol:'workspace-v1',session:'s',root:'/workspace',selected:'a',generation:1,status:'ready',error:null,catalogError:null,basePath:null,entries:[{id:'a',path:'albums/one/song.ts',filename:'song.ts',folder:'albums/one',status:'candidate'},{id:'b',path:'albums/two/song.ts',filename:'song.ts',folder:'albums/two',status:'candidate'}]});
+ render(<App domains={f.domains} transport={{...f.transport,selectProject}}/>);
+ const folder=screen.getByRole('treeitem',{name:'albums'});folder.focus();await user.keyboard('{ArrowLeft}');
+ expect(folder).toHaveAttribute('aria-expanded','false');expect(screen.queryByRole('treeitem',{name:'albums/one/song.ts'})).toBeNull();
+ await user.keyboard('{ArrowRight}{ArrowRight}');expect(screen.getByRole('treeitem',{name:'one'})).toHaveFocus();
+ await user.keyboard('{ArrowRight}{Enter}');expect(selectProject).toHaveBeenCalledWith('a');
+ const resize=screen.getByRole('separator',{name:'Resize projects sidebar'});resize.focus();await user.keyboard('{ArrowRight}');
+ expect(f.domains.preferences.getSnapshot().sidebarWidth).toBe(236);
+ await user.keyboard('{End}');expect(resize).toHaveAttribute('aria-valuenow','480');
+ expect(f.transport.play).not.toHaveBeenCalled();
+});
+
+test('Space toggles transport once, ignores repeat/editors and leaves button activation native',async()=>{
+ const f=fixture(),user=userEvent.setup();const view=render(<StrictMode><App domains={f.domains} transport={f.transport}/></StrictMode>);
+ expect(fireEvent.keyDown(document.body,{key:' ',code:'Space'})).toBe(false);expect(f.transport.pause).toHaveBeenCalledTimes(1);
+ fireEvent.keyDown(document.body,{key:' ',code:'Space',repeat:true});expect(f.transport.pause).toHaveBeenCalledTimes(1);
+ act(()=>f.update({playing:false}));fireEvent.keyDown(document.body,{key:' ',code:'Space'});expect(f.transport.play).toHaveBeenCalledTimes(1);
+ const input=document.createElement('input');document.body.append(input);expect(fireEvent.keyDown(input,{key:' ',code:'Space'})).toBe(true);input.remove();
+ fireEvent.keyDown(document.body,{key:' ',code:'Space',ctrlKey:true});expect(f.transport.play).toHaveBeenCalledTimes(1);
+ screen.getByRole('button',{name:'Play'}).focus();await user.keyboard(' ');expect(f.transport.play).toHaveBeenCalledTimes(2);
+ act(()=>f.update({ready:false}));fireEvent.keyDown(document.body,{key:' ',code:'Space'});expect(f.transport.play).toHaveBeenCalledTimes(2);
+ view.unmount();expect(fireEvent.keyDown(document.body,{key:' ',code:'Space'})).toBe(true);
+});
+
+test('Playback options close on Escape and outside interaction without resuming audio',async()=>{
+  const f=fixture(), user=userEvent.setup();
+  render(<App domains={f.domains} transport={f.transport}/>);
+  const toggle=screen.getByLabelText('Playback options');
+  await user.click(toggle);
+  expect(toggle.parentElement).toHaveAttribute('open');
+  await user.keyboard('{Escape}');
+  expect(toggle.parentElement).not.toHaveAttribute('open');
+  expect(toggle).toHaveFocus();
+  await user.click(toggle);
+  await user.click(screen.getByRole('heading',{level:1}));
+  expect(toggle.parentElement).not.toHaveAttribute('open');
+  expect(f.transport.play).not.toHaveBeenCalled();
+});
+test('transport time carries a rounded second across the minute',()=>{
+  expect(formatTime(59.999)).toEqual('01:00.00');
+});
+
+test('switching song views closes Preview and preserves the player and current controls',async()=>{
+  const f=fixture(), user=userEvent.setup();
+  const initial={tone:1};
+  f.domains.acceptAuthored({...authored,songTitle:'Night Shift',canvas:{
+    session:'session-1',sourceHash:'hash',initial,values:initial,kept:{},
+    controls:[{type:'Choice',kind:'bus',id:'keys',label:'Keys',title:'Choose the keys',key:'tone',options:['Soft','Bright']}]
+  }});
+  const view=render(<App domains={f.domains} transport={f.transport}/>);
+  const question={name:'Choose the keys'};
+  expect(await screen.findByRole('heading',question)).toBeVisible();
+  const player=screen.getByRole('button',{name:'Pause'});
+  const parts=screen.getByRole('button',{name:'Preview'});
+  expect(parts).toHaveAttribute('aria-expanded','false');
+  await user.keyboard('c');
+  expect(parts).toHaveAttribute('aria-expanded','true');
+  await user.click(screen.getByRole('button',{name:'Arrangement'}));
+  expect(parts).toHaveAttribute('aria-expanded','false');
+  expect(screen.getByRole('button',{name:'Pause'})).toBe(player);
+  await user.click(screen.getByRole('button',{name:'Canvas'}));
+  expect(screen.getByRole('heading',question)).toBeVisible();
+  expect(screen.getByRole('button',{name:'Pause'})).toBe(player);
+  expect(f.transport.pause).not.toHaveBeenCalled();
+  expect(f.transport.seek).not.toHaveBeenCalled();
+  view.unmount();
+});

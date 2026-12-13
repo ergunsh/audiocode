@@ -1,0 +1,181 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeAll, expect, test, vi } from 'vitest';
+import { ArrangementView } from './ArrangementView';
+import { createDomains } from '../../state/domains';
+import { arrangementGeometry, hitRow, visibleRows, laneNoteGeometry, lanePitchGuides, laneActivityGeometry, rowLayout, rowBounds } from '../../music/arrangement';
+import type { Arrangement } from '../../data/arrangement';
+import type { Transport } from '../../transport/scheduler.js';
+
+const key=(id:string)=>JSON.stringify(['pattern',id]);
+function fixture():Arrangement {
+  const nodes=Array.from({length:40},(_,index)=>({key:key(`p${index}`),kind:'pattern' as const,id:`p${index}`,origins:[{kind:'authored' as const,authoredId:`p${index}`}],audiblePath:true,directToMaster:true}));
+  return {projectPath:'/song.ts',projectHash:'h',revision:'r',generation:1,sampleRate:48000,durationFrames:480000,graphExtentFromPreparedPlan:false,parts:{nodes,edges:[],lanes:nodes.map(node=>({key:node.key,role:'part',sources:[node.key],noteData:'available'}))},spans:[{ordinal:0,kind:'pattern',id:'p0',startFrame:48000,endFrame:96000,startBars:{numerator:'0',denominator:'1'},endBars:{numerator:'1',denominator:'1'}},{ordinal:1,kind:'pattern',id:'p0',startFrame:72000,endFrame:144000,startBars:{numerator:'0',denominator:'1'},endBars:{numerator:'1',denominator:'1'}}]};
+}
+beforeAll(()=>{
+  window.matchMedia=vi.fn().mockImplementation(()=>({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
+  globalThis.ResizeObserver=class {observe(){} unobserve(){} disconnect(){}};
+  vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(null);
+});
+test('native regions merge coverage without inventing extents for inactive parts',()=>{
+  const rows=arrangementGeometry(fixture());
+  expect(rows[0]!.regions).toEqual([{start:48000,end:144000}]);
+  expect(rows[1]!.regions).toEqual([]);
+  expect(visibleRows(440,352,40)).toEqual({first:9,last:19});
+  expect(hitRow(43,440,40)).toBe(10);expect(hitRow(2000,440,40)).toBeNull();
+});
+test('touch-height lanes keep hit testing and virtualization aligned after scrolling',()=>{
+  expect(visibleRows(1120,352,40,112)).toEqual({first:9,last:15});
+  expect(hitRow(111,1120,40,112)).toBe(10);
+  expect(hitRow(112,1120,40,112)).toBe(11);
+  expect(hitRow(352,39*112,40,112)).toBeNull();
+});
+test('shared-source fan-out fails visibly at the geometry reservation limit',()=>{
+  const model=fixture();
+  const dense={...model,parts:{...model.parts,lanes:model.parts.lanes.map(lane=>({...lane,sources:[key('p0')]}))},spans:Array.from({length:6554},(_,ordinal)=>({...model.spans[0]!,ordinal}))};
+  expect(()=>arrangementGeometry(dense)).toThrow('262144-region view limit');
+});
+test('virtual lanes support keyboard end/home and remain keyboard reachable after scrolling',async()=>{
+  const domains=createDomains();domains.arrangement.set({status:'ready',value:fixture()});
+  const transport={getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport;
+  const user=userEvent.setup();render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+  expect(screen.getAllByRole('button',{name:/Select p/}).length).toBeLessThan(12);
+  screen.getByRole('button',{name:'Select p0'}).focus();await user.keyboard('{End}');
+  await vi.waitFor(()=>expect(screen.getByRole('button',{name:'Select p39'})).toHaveFocus());
+  expect(domains.preferences.getSnapshot().projects['/song.ts']?.selection).toBe(key('p39'));
+  await user.keyboard('{Home}');await vi.waitFor(()=>expect(screen.getByRole('button',{name:'Select p0'})).toHaveFocus());
+  const viewport=document.querySelector('.arrangement-viewport')!;fireEvent.scroll(viewport,{target:{scrollTop:440}});
+  expect(screen.queryByRole('button',{name:'Select p0'})).toBeNull();
+  expect(screen.getByRole('button',{name:'Select p10'})).toHaveAttribute('tabindex','0');
+  expect(domains.listening.getSnapshot()).toBeNull();
+});
+test('metadata errors expose an explicit retry without fabricated lanes',async()=>{
+  const domains=createDomains();domains.arrangement.set({status:'error',message:'Native metadata limit exceeded'});
+  const retry=vi.fn();render(<ArrangementView domains={domains} transport={{} as Transport} retry={retry}/>);
+  expect(screen.getByText('Native metadata limit exceeded')).toBeVisible();
+  await userEvent.setup().click(screen.getByRole('button',{name:'Retry arrangement'}));expect(retry).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('button',{name:/Select p/})).toBeNull();
+});
+test('standalone graph details preserve the authored root separately from its generated graph ID',async()=>{
+  const domains=createDomains(),model=fixture(),key='["graph","g"]';
+  domains.arrangement.set({status:'ready',value:{...model,graphExtentFromPreparedPlan:true,spans:[],parts:{nodes:[{key,kind:'graph',id:'g',origins:[{kind:'generated'}],rootId:'lead-tone',rootOrigins:[{kind:'authored',authoredId:'lead-tone'}],audiblePath:true,directToMaster:true}],edges:[],lanes:[{key,role:'part',sources:[key],noteData:'unavailable'}]}}});
+  render(<ArrangementView domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+  expect(screen.getByRole('button',{name:'Select lead-tone'})).toBeVisible();
+  await userEvent.setup().click(screen.getByRole('tab',{name:'Routing'}));
+  expect(screen.getByText('Root lead-tone · Authored ID')).toBeVisible();
+  expect(screen.getByText('Audio source · note data unavailable')).toBeVisible();
+});
+test('a metadata remount restores the selected lane into the virtual viewport',()=>{
+  const domains=createDomains();domains.setPreferences({projects:{'/song.ts':{selection:key('p39'),start:0,end:480000}}});
+  domains.arrangement.set({status:'ready',value:fixture()});
+  render(<ArrangementView domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+  expect(screen.getByRole('button',{name:'Select p39'})).toHaveAttribute('tabindex','0');
+  expect(document.querySelector('.arrangement-viewport')!.scrollTop).toBe(1408);
+});
+test('selected lane restoration uses the measured short viewport after a metadata remount',()=>{
+ const height=vi.spyOn(HTMLElement.prototype,'clientHeight','get').mockReturnValue(100);
+ try{
+  const domains=createDomains();domains.setPreferences({projects:{'/song.ts':{selection:key('p39'),start:0,end:480000}}});
+  domains.arrangement.set({status:'ready',value:fixture()});
+  render(<ArrangementView domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+  expect(screen.getByRole('button',{name:'Select p39'})).toHaveAttribute('tabindex','0');
+  expect(document.querySelector('.arrangement-viewport')!.scrollTop).toBe(1660);
+ }finally{height.mockRestore();}
+});
+
+test('lane preview clips the same native onset and section cut as detail without drawing offscreen notes',()=>{
+ const base={sourceId:'p',occurrenceId:'p@0',instrumentId:'voice',midi:60,frequencyHz:261,velocity:1,onsetFrame:0,gateEndFrame:96000,sectionCutFrame:48000,onsetBeats:{numerator:'0',denominator:'1'},gateEndBeats:{numerator:'4',denominator:'1'},onsetBars:{numerator:'0',denominator:'1'}};
+ const view={projectPath:'p',revision:'r',generation:1,lane:'p',start:24000,end:72000,sampleRate:48000,unavailableSources:[],notes:[base,{...base,occurrenceId:'p@1',onsetFrame:96000,gateEndFrame:120000,sectionCutFrame:null}]};
+ expect(laneNoteGeometry(view,200)).toEqual([{start:24000,end:48000,x:0,y:23,width:100}]);
+});
+
+test('removed selection is announced and a shortened viewport is reconciled in preferences',async()=>{
+ const domains=createDomains();domains.setPreferences({projects:{'/song.ts':{selection:key('gone'),start:1440000,end:2880000}}});
+ domains.arrangement.set({status:'ready',value:fixture()});
+ render(<ArrangementView domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+ expect(screen.getByText('Previously selected part gone is no longer present in this revision. Showing p0.')).toBeVisible();
+ expect(domains.preferences.getSnapshot().projects['/song.ts']).toEqual({selection:key('p0'),start:0,end:480000});
+ await userEvent.setup().click(screen.getByRole('button',{name:'Select p1'}));
+ expect(screen.queryByText(/Previously selected part/)).toBeNull();expect(domains.preferences.getSnapshot().projects['/song.ts']!.selection).toBe(key('p1'));
+});
+
+test('expanded rows preserve canvas hit testing and virtual row bounds',()=>{
+ const layout=rowLayout(40,44,new Set([1,3]));
+ expect(rowBounds(1,44,layout)).toEqual({top:44,height:132});
+ expect(hitRow(175,0,40,44,layout)).toBe(1);expect(hitRow(176,0,40,44,layout)).toBe(2);
+ expect(rowBounds(4,44,layout).top).toBe(352);
+ expect(visibleRows(352,352,40,44,layout)).toEqual({first:3,last:13});
+});
+test('lane expansion and horizontal scrolling change presentation without transport commands',async()=>{
+ const domains=createDomains();domains.arrangement.set({status:'ready',value:fixture()});
+ domains.setPreferences({projects:{'/song.ts':{selection:key('p0'),start:0,end:240000}}});
+ const transport={getSnapshot:()=>({revision:'r',playing:true}),currentTime:()=>1,seek:vi.fn(),pause:vi.fn()} as unknown as Transport;
+ const {container}=render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+ const user=userEvent.setup();await user.click(screen.getByRole('button',{name:'Expand lane p0'}));
+ expect(screen.getByRole('button',{name:'Collapse lane p0'})).toHaveAttribute('aria-expanded','true');
+ expect(screen.getByRole('button',{name:'Select p0'}).parentElement?.style.height).toBe('132px');
+ const grid=container.querySelector('.arrangement-graphics')!;
+ vi.spyOn(grid,'getBoundingClientRect').mockReturnValue({width:600} as DOMRect);
+ fireEvent.wheel(grid,{deltaX:150,deltaY:0});
+ await vi.waitFor(()=>expect(domains.preferences.getSnapshot().projects['/song.ts']?.start).toBe(60000));
+ fireEvent.wheel(grid,{deltaX:0,deltaY:150});
+ expect(domains.preferences.getSnapshot().projects['/song.ts']?.start).toBe(60000);
+ fireEvent.wheel(grid,{deltaX:0,deltaY:-150,shiftKey:true});
+ await vi.waitFor(()=>expect(domains.preferences.getSnapshot().projects['/song.ts']?.start).toBe(0));
+ expect(transport.seek).not.toHaveBeenCalled();expect(transport.pause).not.toHaveBeenCalled();
+});
+test('trackpad pinch anchors musical time, batches gestures, clamps zoom and leaves transport alone',async()=>{
+ const domains=createDomains();domains.arrangement.set({status:'ready',value:fixture()});
+ domains.setPreferences({projects:{'/song.ts':{selection:key('p0'),start:0,end:480000}}});
+ const transport={getSnapshot:()=>({revision:'r',playing:true}),currentTime:()=>1,seek:vi.fn(),pause:vi.fn()} as unknown as Transport;
+ const {container}=render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+ const grid=container.querySelector('.arrangement-graphics')!;
+ vi.spyOn(grid,'getBoundingClientRect').mockReturnValue({left:100,width:600} as DOMRect);
+ const pinch=(deltaY:number)=>fireEvent.wheel(grid,{ctrlKey:true,deltaY,clientX:250});
+ // Two events before a frame must compose; quarter-width anchor remains at 120000.
+ expect(pinch(-Math.log(2)*100)).toBe(false);pinch(-Math.log(2)*100);
+ await vi.waitFor(()=>expect(domains.preferences.getSnapshot().projects['/song.ts']).toEqual({selection:key('p0'),start:90000,end:210000}));
+ pinch(-10000);
+ await vi.waitFor(()=>expect(domains.preferences.getSnapshot().projects['/song.ts']).toEqual({selection:key('p0'),start:108000,end:156000}));
+ pinch(10000);
+ await vi.waitFor(()=>expect(domains.preferences.getSnapshot().projects['/song.ts']).toEqual({selection:key('p0'),start:0,end:480000}));
+ expect(fireEvent.wheel(screen.getByRole('button',{name:'Select p0'}),{ctrlKey:true,deltaY:-50})).toBe(true);
+ expect(transport.seek).not.toHaveBeenCalled();expect(transport.pause).not.toHaveBeenCalled();
+});
+
+test('detail panel toggles by button or Escape and restores focus without losing selection',async()=>{
+ const domains=createDomains();domains.arrangement.set({status:'ready',value:fixture()});
+ const transport={getSnapshot:()=>({revision:'r'}),currentTime:()=>0,seek:vi.fn()} as unknown as Transport;
+ render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+ const user=userEvent.setup();
+ await user.click(screen.getByRole('tab',{name:'Routing'}));
+ await user.keyboard('{Escape}');
+ expect(screen.getByRole('button',{name:'Expand detail panel'})).toHaveAttribute('aria-expanded','false');
+ expect(screen.queryByRole('tab',{name:'Routing'})).toBeNull();
+ await user.keyboard('{Escape}');
+ expect(screen.getByRole('button',{name:'Collapse detail panel'})).toHaveAttribute('aria-expanded','true');
+ fireEvent.keyDown(document,{key:'Escape',repeat:true});
+ expect(screen.getByRole('button',{name:'Collapse detail panel'})).toBeVisible();
+ expect(screen.getByRole('tab',{name:'Routing'})).toHaveAttribute('aria-selected','true');
+ const body=document.getElementById(screen.getByRole('button',{name:'Collapse detail panel'}).getAttribute('aria-controls')!)!;
+ body.tabIndex=-1;body.focus();await user.keyboard('{Escape}');
+ expect(screen.getByRole('button',{name:'Expand detail panel'})).toHaveFocus();
+ await user.click(screen.getByRole('button',{name:'Expand detail panel'}));
+ await user.click(screen.getByRole('button',{name:'Collapse detail panel'}));
+ expect(body).not.toBeVisible();expect(transport.seek).not.toHaveBeenCalled();
+});
+
+test('expanded MIDI pitch guides align with note rows and stay bounded at compact heights',()=>{
+ const view={projectPath:'/song.ts',revision:'r',generation:1,lane:'p',start:0,end:48000,sampleRate:48000,unavailableSources:[],notes:[{midi:60,onsetFrame:0,gateEndFrame:48000,sectionCutFrame:null}]} as unknown as import('../../data/notes').NoteView;
+ const guide=lanePitchGuides(view,132).find(line=>line.midi===60)!;
+ expect(guide.y).toBe(laneNoteGeometry(view,600,132)[0]!.y);
+ expect(lanePitchGuides(view,132)).toHaveLength(13);
+ expect(lanePitchGuides(view,44).length).toBeLessThan(13);
+});
+
+test('tall timeline activity includes rows below the former fixed viewport',()=>{
+ const rows=arrangementGeometry(fixture());
+ const view={projectPath:'/song.ts',revision:'r',generation:1,lane:key('p12'),start:0,end:48000,sampleRate:48000,unavailableSources:[],notes:[{midi:60,onsetFrame:0,gateEndFrame:48000,sectionCutFrame:null}]} as unknown as import('../../data/notes').NoteView;
+ expect(laneActivityGeometry(rows,[view],600,0)).toHaveLength(0);
+ expect(laneActivityGeometry(rows,[view],600,0,44,undefined,700)).toHaveLength(1);
+});

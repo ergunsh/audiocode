@@ -1,0 +1,1222 @@
+import {validateMixReply} from '../packages/companion/src/data/mix.js';
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+
+// Run the shipped transport with controllable browser boundaries. These tests
+// exercise event ordering and audio-clock decisions, not a simulated DSP engine.
+type GainEvent = { method: string; value?: number; curve?: number[]; duration?: number; at: number };
+type TestGain = { events: GainEvent[]; connect(): void; gain: { value: number; cancelAndHoldAtTime(at:number):void; setValueCurveAtTime(curve:Float32Array,at:number,duration:number):void; cancelScheduledValues(at: number): void; setValueAtTime(value: number, at: number): void; linearRampToValueAtTime(value: number, at: number): void } };
+
+class Element {
+  value = "0";
+  checked = false;
+  disabled = false;
+  textContent = "";
+  className = "";
+  style = {};
+  classList = { add() {}, remove() {} };
+  listeners = new Map<string, (() => unknown)[]>();
+  addEventListener(name: string, callback: () => unknown) {
+    this.listeners.set(name, [...this.listeners.get(name) ?? [], callback]);
+  }
+  setAttribute() {}
+  replaceChildren() {}
+  fire(name: string) { for (const callback of this.listeners.get(name) ?? []) callback(); }
+}
+const settle = async () => { for (let i = 0; i < 8; i += 1) await new Promise<void>((resolve) => setImmediate(resolve)); };
+
+async function player(options: { duration?: number; nativeSampleRate?: number; deviceSampleRate?: number; decodedFrameAdjustment?: number; loopBuffers?: boolean } = {}) {
+  const scheduler = await readFile("packages/companion/src/transport/scheduler.js", "utf8");
+  const adapter = await readFile("tests/support/player-dom-adapter.js", "utf8");
+  const code = scheduler.replace("export function createTransport", "function createTransport") + adapter;
+  const protocol = code.match(/update\.protocol !== "([^"]+)"/)![1]!;
+  const elements = new Map<string, Element>();
+  const element = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id)!;
+  };
+  const requests: { body: Record<string, any>; aborted: boolean; resolve(value: unknown): void; reject(error: Error): void }[] = [];
+  const audioDurations = new Map<number, number>();
+  const failedAudio = new Set<number>();
+  const mixes:{body:Record<string,any>;resolve(value:unknown):void;reject(error:Error):void}[]=[];
+  const candidates: {body: Record<string, any>; resolve(value: unknown): void}[] = [];
+  const starts: { when: number; offset: number; duration: number; source: { onended: (() => void) | null; loop?:boolean; loopStart?:number; loopEnd?:number; stop(): void; gain: TestGain | null } }[] = [];
+  const stops: number[] = [];
+  const contextOptions: {sampleRate?: number}[] = [];
+  function testBuffer(channels: number, length: number, sampleRate: number) {
+    const data = Array.from({length: channels}, () => new Float32Array(length));
+    return {
+      length, numberOfChannels: channels, sampleRate,
+      getChannelData: (channel: number) => data[channel]!,
+      copyToChannel: (samples: Float32Array, channel: number, offset: number) => data[channel]!.set(samples, offset),
+    };
+  }
+  const context = {
+    currentTime: 0,
+    sampleRate: options.deviceSampleRate ?? options.nativeSampleRate ?? 48_000,
+    state: "running",
+    destination: {},
+    async resume() {},
+    async close() { context.state = "closed"; },
+    addEventListener(name: string, callback: () => void) {
+      if (name === "statechange") contextStateListener = callback;
+    },
+    ...(options.loopBuffers ? {createBuffer: testBuffer} : {}),
+    async decodeAudioData(bytes: ArrayBuffer) {
+      const length = Math.round((bytes.byteLength === 8 ? new Float64Array(bytes)[0]! : 2) * context.sampleRate) + (options.decodedFrameAdjustment ?? 0);
+      if (options.loopBuffers) return testBuffer(2, length, context.sampleRate);
+      return {
+        length,
+        numberOfChannels: 2,
+        sampleRate: context.sampleRate,
+      };
+    },
+    createGain() {
+      const events: GainEvent[] = [];
+      return { events, connect() {}, gain: { value:1,
+        cancelAndHoldAtTime(at:number) { events.push({method:"hold",at}); },
+        setValueCurveAtTime(curve:Float32Array,at:number,duration:number) { events.push({method:"curve",curve:Array.from(curve),at,duration}); },
+        cancelScheduledValues(at: number) { events.push({method:"cancel",at}); },
+        setValueAtTime(value: number,at: number) { events.push({method:"set",value,at}); },
+        linearRampToValueAtTime(value: number,at: number) { events.push({method:"ramp",value,at}); },
+      }};
+    },
+    createBufferSource() {
+      const sourceId = starts.length;
+      const source = {
+        buffer: undefined,
+        onended: null as (() => void) | null,
+        gain: null as TestGain | null,
+        connect(target: TestGain) { source.gain=target; }, stop() { stops.push(sourceId); },
+        start(when: number, offset: number, duration: number) { starts.push({ when, offset, duration, source }); },
+      };
+      return source;
+    },
+  };
+  let tick = () => {};
+  let contextStateListener = () => {};
+  let stateListener = (_update: unknown) => {};
+  const nativeSampleRate = options.nativeSampleRate ?? 48_000;
+  const duration = options.duration ?? 10;
+  const state = { protocol,projectHash:`sha256:${"d".repeat(64)}`, initialPlaybackMode: "exact", revision: "revision-1", durationSeconds: duration, sampleRate: nativeSampleRate, channels: 2, buildStatus: "ready", renderStatus: "idle", limitation: "test" };
+  const exactMode = new Element();
+  exactMode.value = "exact";
+  exactMode.checked = true;
+  const fastMode = new Element();
+  fastMode.value = "fast";
+  const interactiveMode = new Element();
+  interactiveMode.value = "interactive";
+  const browserWindow = { addEventListener() {}, __audioCodePlaybackDebug: undefined as any };
+  let uuid = 0;
+  let transport: any;
+  let released = 0;
+  let eventsClosed = 0;
+  let timerCleared = false;
+  runInNewContext(code, {
+    validateMixResponse:validateMixReply,
+    exposeTransport: (value: unknown) => { transport = value; },
+    window: browserWindow,
+    document: { getElementById: element, querySelectorAll: () => [exactMode, fastMode, interactiveMode], createElement: () => new Element(), addEventListener() {} },
+    HTMLInputElement: Element,
+    AudioContext: function (options: {sampleRate?: number} = {}) { contextOptions.push(options); return context; },
+    AbortController,
+    EventSource: class { addEventListener(_name: string, callback: (event: { data: string }) => void) {
+      stateListener = (update) => callback({ data: JSON.stringify(update) });
+    } close() { eventsClosed += 1; } },
+    location: { hash: "" },
+    URLSearchParams,
+    crypto: { randomUUID: () => `id-${uuid++}` },
+    setInterval: (callback: () => void) => { tick = callback; },
+    clearInterval: () => { timerCleared = true; },
+    setTimeout,
+    fetch: async (url: string, options?: { body: string; signal?: AbortSignal }) => {
+      if (url === "/api/release") { released += 1; return { ok: true, json: async () => ({ok:true}) }; }
+      if (url === "/api/state") return { ok: true, json: async () => ({ state }) };
+      if (url === "/api/cancel") return { ok: true, json: async () => ({ ok: true }) };
+      if(url==='/api/mix')return await new Promise((resolve,reject)=>{mixes.push({body:JSON.parse(options!.body),resolve,reject});});
+      if (url === "/api/candidate") {
+        const body = JSON.parse(options!.body);
+        return await new Promise(resolve => { candidates.push({body, resolve}); });
+      }
+      if (url.startsWith("/audio/")) {
+        if (failedAudio.delete(Number(url.slice(7)))) throw new Error("Audio transfer failed");
+        const body = requests[Number(url.slice(7))]!.body;
+        const seconds = audioDurations.get(Number(url.slice(7))) ?? (body.playbackMode === "interactive" ? (body.startSeconds === 0 ? 0.075 : 0.1) : 2);
+        return { ok: true, arrayBuffer: async () => new Float64Array([seconds]).buffer };
+      }
+      assert.equal(url, "/api/excerpts");
+      const body = JSON.parse(options!.body);
+      return await new Promise((resolve, reject) => {
+        const request = { body, aborted: false, resolve, reject };
+        requests.push(request);
+        options?.signal?.addEventListener("abort", () => {
+          request.aborted = true;
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        }, { once: true });
+      });
+    },
+  });
+  await settle();
+  const complete = (index: number, take = "a", applicationFrame?: number) => {
+    const request = requests[index]!;
+    const body = request.body;
+    const start = applicationFrame === undefined ? body.startSeconds : applicationFrame / nativeSampleRate;
+    const end = applicationFrame === undefined ? Math.min(body.endSeconds ?? start + (body.playbackMode === "interactive" ? (start === 0 ? .075 : .1) : 2), duration)
+      : Math.min(start + (start === 0 ? .075 : .1), duration);
+    audioDurations.set(index, (Math.round(end * nativeSampleRate) - Math.round(start * nativeSampleRate)) / nativeSampleRate);
+    request.resolve({ ok: true, json: async () => ({
+      ok: true, revision: body.revision, transportEpoch: body.transportEpoch,
+      ...(applicationFrame === undefined ? {} : {revisionApplication: {
+        generation:body.applyGeneration, applicationFrame, classification:"fader",
+        session:{takeId:`sha256:${take.repeat(64)}`},
+      }}),
+      excerpt: { revision: body.revision, playbackMode: body.playbackMode, playbackProfile: body.playbackProfile,
+        accuracy: body.playbackMode === "exact" ? "exact" : "approximate", url: `/audio/${index}`, startFrame: Math.round(start * nativeSampleRate),
+        takeId: body.playbackMode === "interactive" ? `sha256:${take.repeat(64)}` : null,
+        transportPolicy: body.playbackMode === "interactive" ? "interactive-reset-v3" : null,
+        endFrame: Math.round(end * nativeSampleRate), sampleRate: nativeSampleRate, channels: 2, playbackDurationFrames: duration * nativeSampleRate },
+    }) });
+  };
+  return {
+    element, requests, candidates, mixes, starts, stops, context, contextOptions, complete, failedAudio, transport,
+    completeMix:(index:number,frame=0,take='b',generation?:number)=>{
+      const request=mixes[index]!,body=request.body;
+      const mixGeneration=generation??(body.expectedGeneration??0)+1,mixHash=`sha256:${'e'.repeat(64)}`,takeId=`sha256:${take.repeat(64)}`;
+      request.resolve({ok:true,json:async()=>({ok:true,revision:body.revision,projectHash:body.projectHash,takeId,
+        mixState:{generation:mixGeneration,hash:mixHash,graphIdentity:null,adjustments:body.adjustments??[]},removedMixTargets:[],
+        applied:body.action==='state'?null:{projectHash:body.projectHash,mixGeneration,mixHash,takeId,applicationFrame:frame,processingFrame:frame,transitionFrames:frame?144:0,downstreamLatencyFrames:0}})});
+    },
+    cleanup: () => ({ released, eventsClosed, timerCleared }),
+    candidateApplied: (index: number, generation: number) => {
+      const request = candidates[index]!;
+      request.resolve({ok:true, json:async () => ({ok:true, revision:request.body.revision, generation,
+        status:{state:"applied", application:{generation, session:{takeId:`sha256:${"b".repeat(64)}`,
+          sampleRate:nativeSampleRate, durationFrames:duration*nativeSampleRate}}}})});
+    },
+    candidateReady: (index: number, generation: number) => {
+      const request = candidates[index]!;
+      request.resolve({ok:true, json:async () => ({ok:true, revision:request.body.revision, generation, status:{state:"ready"}})});
+    },
+    tick: () => tick(),
+    debug: () => browserWindow.__audioCodePlaybackDebug,
+    sendState: (update: Record<string, unknown>) => stateListener({ ...state, ...update }),
+    setContextState: (next: string) => { context.state = next; contextStateListener(); },
+    modes: { exact: exactMode, fast: fastMode, interactive: interactiveMode },
+  };
+}
+
+test("player holds the playhead while an excerpt is buffering", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.context.currentTime = 3;
+  ui.tick();
+  assert.equal(ui.element("elapsed").textContent, "00:00.000");
+  ui.complete(0);
+  await settle();
+  assert.equal(ui.starts.length, 1);
+  ui.context.currentTime = 3.25;
+  ui.tick();
+  assert.equal(ui.element("elapsed").textContent, "00:00.250");
+});
+
+test("seek during a pending excerpt replaces the obsolete epoch and starts newest audio", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.element("scrubber").value = "0.25";
+  ui.element("scrubber").fire("input");
+  await settle();
+  assert.equal(ui.requests.length, 2, "a new transport epoch cannot reuse the old pending promise");
+  ui.complete(0);
+  ui.complete(1);
+  await settle();
+  assert.equal(ui.starts.length, 1, "only newest requested audio starts");
+  assert.equal(ui.element("status-label").textContent, "Playing");
+  assert.equal(ui.starts[0]!.duration, 2);
+});
+
+test("an obsolete request failure cannot stop a newer playing source", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.element("scrubber").value = "4";
+  ui.element("scrubber").fire("input");
+  await settle();
+  ui.complete(1);
+  await settle();
+  ui.requests[0]!.reject(new Error("old request failed"));
+  await settle();
+  assert.equal(ui.element("status-label").textContent, "Playing");
+  ui.context.currentTime = 0.5;
+  ui.tick();
+  assert.equal(ui.element("elapsed").textContent, "00:04.500");
+});
+
+test("player schedules six seconds ahead on the audio clock without onended production", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  assert.equal(ui.requests.length, 2, "first decoded source starts the next demand before ending");
+  ui.complete(1);
+  await settle();
+  assert.equal(ui.requests.length, 3);
+  ui.complete(2);
+  await settle();
+  assert.deepEqual(
+    ui.starts.map(({ when, offset, duration }) => ({ when, offset, duration })),
+    [
+      { when: 0, offset: 0, duration: 2 },
+      { when: 2, offset: 0, duration: 2 },
+      { when: 4, offset: 0, duration: 2 },
+    ],
+  );
+  assert(ui.starts.every((entry) => entry.source.onended !== null));
+});
+
+test("audio-clock underflow freezes project time and resumes from the exact next frame", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  assert.equal(ui.requests[1]!.body.startSeconds, 2);
+  ui.context.currentTime = 2.5;
+  ui.tick();
+  await settle();
+  assert.equal(ui.element("elapsed").textContent, "00:02.000");
+  assert.equal(ui.element("status-label").textContent, "Buffering");
+  ui.complete(1);
+  await settle();
+  assert.equal(ui.starts[1]!.when, 2.5, "recovery reanchors to the current audio clock");
+  assert.equal(ui.starts[1]!.offset, 0, "recovery begins at the next excerpt frame");
+  ui.context.currentTime = 2.75;
+  ui.tick();
+  assert.equal(ui.element("elapsed").textContent, "00:02.250");
+  assert.equal(ui.element("status-label").textContent, "Playing");
+});
+
+test("seek cancels every ahead-scheduled source before requesting the new epoch", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  ui.complete(1);
+  await settle();
+  assert.equal(ui.starts.length, 2);
+  ui.element("scrubber").value = "7";
+  ui.element("scrubber").fire("input");
+  await settle();
+  assert.equal(ui.stops.length, 2);
+  assert.equal(ui.requests.at(-1)!.body.startSeconds, 7);
+  assert(ui.requests.at(-1)!.body.transportEpoch > ui.requests[1]!.body.transportEpoch);
+});
+
+test("loop coverage wraps on one contiguous audio clock without fades or onended production", async () => {
+  const ui = await player();
+  ui.element("loop-start").value = "1";
+  ui.element("loop-end").value = "3";
+  ui.element("loop-enabled").checked = true;
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  assert.deepEqual(
+    ui.starts.slice(0, 3).map(({ when, offset, duration }) => ({ when, offset, duration })),
+    [
+      { when: 0, offset: 0, duration: 2 },
+      { when: 2, offset: 0, duration: 2 },
+      { when: 4, offset: 0, duration: 2 },
+    ],
+  );
+  assert.equal(ui.requests.length, 1, "resident loop audio fills ahead without new production");
+});
+
+for (const rate of [44_100,48_000,96_000]) test(`playback requests a ${rate} Hz context to avoid independent chunk resampling`, async () => {
+  const ui = await player({nativeSampleRate:rate});
+  ui.element("play").fire("click");await settle();
+  assert.equal(ui.contextOptions.length,1);
+  assert.equal(ui.contextOptions[0]?.sampleRate,rate);
+});
+
+test("device-rate conversion preserves native-frame coverage and decoded-frame adjacency", async () => {
+  const ui = await player({ nativeSampleRate: 44_100, deviceSampleRate: 48_000, decodedFrameAdjustment: -1 });
+  ui.element("play").fire("click");
+  await settle();
+  for (let index = 0; index < 3; index += 1) {
+    ui.complete(index);
+    await settle();
+  }
+  assert.equal(ui.context.sampleRate, 48_000);
+  const decodedDuration = 95_999 / 48_000;
+  assert.deepEqual(ui.starts.map(({ offset, duration }) => ({ offset, duration })), [
+    { offset: 0, duration: decodedDuration },
+    { offset: 0, duration: decodedDuration },
+    { offset: 0, duration: decodedDuration },
+  ]);
+  assert.equal(ui.starts[1]!.when, ui.starts[0]!.when + ui.starts[0]!.duration);
+  assert.equal(ui.starts[2]!.when, ui.starts[1]!.when + ui.starts[1]!.duration);
+  assert.deepEqual(ui.requests.slice(0, 3).map((request) => request.body.startSeconds), [0, 2, 4]);
+});
+
+test("a suspended audio context freezes transport and resumes its existing queue", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  ui.context.currentTime = 0.75;
+  ui.tick();
+  assert.equal(ui.element("elapsed").textContent, "00:00.750");
+  ui.setContextState("suspended");
+  assert.equal(ui.element("status-label").textContent, "Buffering");
+  ui.tick();
+  assert.equal(ui.element("elapsed").textContent, "00:00.750");
+  ui.setContextState("running");
+  ui.context.currentTime = 1;
+  ui.tick();
+  assert.equal(ui.element("elapsed").textContent, "00:01.000");
+  assert.equal(ui.element("status-label").textContent, "Playing");
+});
+
+test("revision activation cancels the complete old ahead queue", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  for (let index = 0; index < 3; index += 1) {
+    ui.complete(index);
+    await settle();
+  }
+  assert.equal(ui.starts.length, 3);
+  ui.sendState({ revision: "revision-2", generation: 2, buildStatus: "ready" });
+  await settle();
+  ui.complete(3);
+  await settle();
+  assert.equal(ui.stops.length, 3);
+  assert.equal(ui.requests[3]!.body.revision, "revision-2");
+  assert.equal(ui.starts[3]!.when, 0);
+});
+
+test("playback maintenance cannot cancel a candidate while a source save is preparing", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  assert.equal(ui.requests.length, 2, "old revision is preparing its next window");
+  ui.sendState({ revision: "revision-2", generation: 2, buildStatus: "ready" });
+  await settle();
+  assert.equal(ui.requests[1]!.aborted, true);
+  const candidate = ui.requests.length - 1;
+  assert.equal(ui.requests[candidate]!.body.revision, "revision-2");
+  for (const time of [0.25, 0.5, 0.75]) {
+    ui.context.currentTime = time;
+    ui.tick();
+    await settle();
+    assert.equal(ui.requests.length, candidate + 1, "old queue cannot supersede candidate demand");
+    assert.equal(ui.requests[candidate]!.aborted, false);
+    assert.equal(ui.element("playing-revision").textContent, "revision-1");
+    assert.equal(ui.stops.length, 0, "already scheduled old audio continues until adoption");
+  }
+  ui.complete(candidate);
+  await settle();
+  assert.equal(ui.element("playing-revision").textContent, "revision-2");
+  assert.equal(ui.element("status-label").textContent, "Playing");
+  assert.equal(ui.stops.length, 1);
+  assert.equal(ui.starts.length, 2);
+  assert.equal(ui.requests.at(-1)!.body.revision, "revision-2", "maintenance resumes for the accepted revision");
+});
+
+test("failed candidate preparation resumes the usable old playback queue", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  ui.sendState({ revision: "revision-2", generation: 2, buildStatus: "ready" });
+  await settle();
+  const candidate = ui.requests.length - 1;
+  ui.tick();
+  await settle();
+  ui.requests[candidate]!.reject(new Error("candidate preparation failed"));
+  await settle();
+  assert.equal(ui.element("playing-revision").textContent, "revision-1");
+  assert.equal(ui.stops.length, 0);
+  assert.equal(ui.requests.at(-1)!.body.revision, "revision-1");
+  ui.complete(ui.requests.length - 1);
+  await settle();
+  assert.equal(ui.element("status-label").textContent, "Playing");
+  assert.equal(ui.starts.length, 2);
+});
+
+test("mode activation cancels the complete old ahead queue", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  for (let index = 0; index < 3; index += 1) {
+    ui.complete(index);
+    await settle();
+  }
+  ui.modes.fast.checked = true;
+  ui.modes.fast.fire("change");
+  await settle();
+  ui.complete(3);
+  await settle();
+  assert.equal(ui.stops.length, 3);
+  assert.equal(ui.requests[3]!.body.playbackMode, "fast");
+  assert.match(ui.element("playing-mode").textContent, /^Fast/);
+});
+
+test("one hundred rapid seeks retain only one cancellable browser demand", async () => {
+  const ui = await player({ duration: 300 });
+  ui.element("play").fire("click");
+  await settle();
+  for (let index = 0; index < 100; index += 1) {
+    ui.element("scrubber").value = String(index + 1);
+    ui.element("scrubber").fire("input");
+  }
+  await settle();
+  assert.equal(ui.requests.length, 101);
+  assert.equal(ui.requests.filter((request) => !request.aborted).length, 1);
+  assert.equal(ui.debug().usage.pendingDemands, 1);
+  assert.equal(ui.debug().highWater.pendingDemands, 1);
+  assert.equal(ui.debug().usage.scheduledSources, 0);
+  assert.equal(ui.requests.at(-1)!.body.clientId, ui.debug().clientId);
+});
+
+test("decoded excerpt and scheduled-source retention stay within declared caps", async () => {
+  const ui = await player({ duration: 300 });
+  ui.element("play").fire("click");
+  await settle();
+  for (let index = 0; index < 40; index += 1) {
+    const requestIndex = ui.requests.length - 1;
+    ui.complete(requestIndex);
+    await settle();
+    ui.element("scrubber").value = String(3 * (index + 1));
+    ui.element("scrubber").fire("input");
+    await settle();
+  }
+  const debug = ui.debug();
+  assert(debug.usage.decodedExcerpts <= debug.caps.decodedExcerpts);
+  assert(debug.usage.decodedBytes <= debug.caps.decodedBytes);
+  assert(debug.highWater.scheduledSources <= debug.caps.scheduledSources);
+  assert(debug.highWater.pendingDemands <= debug.caps.pendingDemands);
+});
+
+test("a backward Interactive seek retains its newly decoded excerpt when the cache is full", async () => {
+  const ui = await player({ duration: 300, deviceSampleRate: 44_100 });
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire("change");
+  await settle();
+  ui.element("play").fire("click");
+  await settle(); ui.complete(0); await settle();
+  ui.element("play").fire("click");
+  ui.context.currentTime = 1;
+  ui.tick(); await settle();
+  for (let index = 0; index < 40; index += 1) {
+    ui.element("scrubber").value = String(120 + index);
+    ui.element("scrubber").fire("input");
+    await settle();
+    ui.complete(ui.requests.length - 1, (index % 16).toString(16));
+    await settle();
+  }
+  assert.equal(ui.debug().usage.decodedExcerpts, 32);
+  ui.element("scrubber").value = "15.93";
+  ui.element("scrubber").fire("input");
+  await settle();
+  const seek = ui.requests.length - 1;
+  ui.complete(seek, "f"); await settle();
+  const starts = ui.starts.length;
+  ui.element("play").fire("click"); await settle();
+  assert(ui.starts.length > starts, "the completed destination schedules without another native response");
+  assert.equal(ui.requests.filter(request => request.body.startSeconds === 15.93).length, 1,
+    "a newly decoded backward destination must not evict itself and run DSP again");
+  assert(ui.debug().highWater.decodedExcerpts <= 32);
+  assert(ui.debug().highWater.scheduledSources <= 4);
+});
+
+test("revision duration metadata remains bounded across repeated activation", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  for (let revision = 2; revision <= 40; revision += 1) {
+    ui.sendState({ revision: `revision-${revision}`, generation: revision, buildStatus: "ready" });
+    await settle();
+    ui.complete(ui.requests.length - 1);
+    await settle();
+  }
+  const debug = ui.debug();
+  assert.equal(debug.usage.playbackDurations, debug.caps.playbackDurations);
+  assert(debug.highWater.playbackDurations <= debug.caps.playbackDurations);
+  assert(debug.usage.decodedExcerpts <= debug.caps.decodedExcerpts);
+});
+
+
+test("Interactive schedules small buffers within 150 ms of the device clock", async () => {
+  for (const deviceSampleRate of [44_100, 48_000, 96_000]) {
+    const ui = await player({ deviceSampleRate });
+    ui.modes.interactive.checked = true;
+    ui.modes.interactive.fire("change");
+    await settle();
+    ui.element("play").fire("click");
+    await settle();
+    let completed = 0;
+    for (let step = 0; step < 80; step += 1) {
+      while (completed < ui.requests.length) {
+        assert.equal(ui.requests[completed]!.body.playbackMode, "interactive");
+        ui.complete(completed++);
+        await settle();
+      }
+      for (const source of ui.starts) {
+        assert(source.duration <= 0.1 + 1 / deviceSampleRate);
+        assert(source.when + source.duration <= ui.context.currentTime + 0.15 + 1e-9);
+      }
+      ui.context.currentTime += 0.025;
+      ui.tick();
+      await settle();
+    }
+    assert(ui.starts.length > 10);
+    assert.equal(ui.element("accuracy").textContent, "Approximate transport state");
+    assert.equal(ui.debug().caps.aheadSeconds, 0.15);
+    assert(ui.debug().highWater.scheduledSources <= 4);
+  }
+});
+
+
+test("Interactive seeks preserve scheduled audio until the latest take is decoded", async () => {
+  const ui = await player();
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire("change");
+  await settle();
+  ui.element("play").fire("click");
+  await settle(); ui.complete(0); await settle();
+  const stops = ui.stops.length;
+  const firstSeek = ui.requests.length;
+  ui.element("scrubber").value = "7";
+  ui.element("scrubber").fire("input");
+  await settle();
+  assert.equal(ui.requests[firstSeek]!.body.startSeconds, 7);
+  assert.equal(ui.stops.length, stops);
+  ui.element("scrubber").value = "5";
+  ui.element("scrubber").fire("input");
+  await settle();
+  const latest = ui.requests.length - 1;
+  assert(ui.requests[firstSeek]!.aborted);
+  ui.complete(firstSeek,"b"); ui.complete(latest,"c"); await settle();
+  assert(ui.stops.length > stops);
+  ui.tick();
+  assert.equal(ui.element("elapsed").textContent,"00:05.000");
+  const beforeReplay = ui.requests.length;
+  ui.element("replay").fire("click"); await settle();
+  assert.equal(ui.requests.length,beforeReplay,"resident replay uses the same take without another native demand");
+  ui.element("scrubber").value = "0";
+  ui.element("scrubber").fire("input"); await settle();
+  assert.equal(ui.requests.at(-1)!.body.startSeconds,0,"ordinary seek cannot use another take's origin PCM");
+  assert.equal(ui.element("accuracy").textContent,"Approximate transport state");
+});
+
+
+test("Interactive resident loops retain adjacency and keep retiring sources inside the cap", async () => {
+  const ui = await player();
+  ui.element("loop-enabled").checked = true;
+  ui.element("loop-start").value = "0";
+  ui.element("loop-end").value = "0.05";
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire("change"); await settle();
+  assert.equal(ui.element("loop-enabled").checked,true);
+  ui.element("play").fire("click"); await settle();
+  ui.complete(0); await settle();
+  assert(ui.starts.length >= 2);
+  for (let i=1;i<ui.starts.length;i++) {
+    assert(Math.abs(ui.starts[i]!.when-ui.starts[i-1]!.when-ui.starts[i-1]!.duration)<1e-9);
+  }
+  assert.equal(ui.requests.length,1,"resident loop reuses the same take without DSP");
+  ui.element("replay").fire("click"); await settle();
+  assert(ui.debug().usage.scheduledSources <= 4);
+  ui.context.currentTime += .004; ui.tick(); await settle();
+  assert(ui.debug().usage.scheduledSources <= 4);
+});
+
+
+test("Interactive candidate preparation keeps old maintenance running and joins the native application frame", async () => {
+  const ui = await player();
+  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change");
+  ui.element("play").fire("click"); await settle();
+  ui.complete(0); await settle(); ui.complete(1); await settle();
+  ui.sendState({revision:"revision-2", generation:2}); await settle();
+  assert.equal(ui.candidates.length, 1);
+  assert.equal(ui.candidates[0]!.body.action, "prepare");
+  ui.context.currentTime = .05; ui.tick(); await settle();
+  assert.equal(ui.requests[2]!.body.revision, "revision-1");
+  assert.equal(ui.requests[2]!.body.startSeconds, .15);
+  ui.complete(2); await settle();
+  const stops = ui.stops.length;
+  ui.candidateReady(0, 2); await settle();
+  const application = ui.requests.length - 1;
+  assert.equal(ui.requests[application]!.body.applyGeneration, 2);
+  assert.equal(ui.requests[application]!.body.revision, "revision-2");
+  ui.complete(application, "b", 9600); await settle();
+  assert.equal(ui.stops.length, stops, "application preserves already scheduled old audio");
+  ui.context.currentTime = .15; ui.tick(); await settle();
+  ui.context.currentTime = .2; ui.tick(); await settle();
+  const newStart = ui.starts.find(start => Math.abs(start.when - .2) < 1e-9);
+  assert(newStart, `replacement joins the old PCM at the native application boundary: ${JSON.stringify({starts:ui.starts, requests:ui.requests.map(request => request.body), status:ui.element("status-detail").textContent})}`);
+  assert.equal(newStart.offset, 0);
+  assert.equal(ui.stops.length, stops);
+  assert(ui.debug().usage.pendingDemands <= 1);
+  assert(ui.debug().usage.scheduledSources <= 4);
+});
+
+test("Interactive commit defers the latest seek until native revision ownership is adopted", async () => {
+  const ui = await player();
+  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change");
+  ui.element("play").fire("click"); await settle();
+  ui.complete(0); await settle(); ui.complete(1); await settle();
+  ui.sendState({revision:"revision-2",generation:2}); await settle();
+  ui.candidateReady(0,2); await settle();
+  const applying = ui.requests.length - 1;
+  assert.equal(ui.requests[applying]!.body.applicationFrame,7200);
+  for (const destination of [1,2]) {
+    ui.element("scrubber").value = String(destination); ui.element("scrubber").fire("input");
+  }
+  await settle();
+  assert.equal(ui.requests.length, applying + 1, "transport cannot race the native commit");
+  assert.equal(ui.requests[applying]!.aborted,false);
+  ui.complete(applying,"b",7200); await settle();
+  const seek = ui.requests.length - 1;
+  assert.equal(ui.requests[seek]!.body.revision,"revision-2");
+  assert.equal(ui.requests[seek]!.body.startSeconds,2);
+  ui.complete(seek,"c"); await settle(); ui.tick();
+  assert.equal(ui.element("elapsed").textContent,"00:02.000");
+  assert.equal(ui.element("playing-revision").textContent,"revision-2");
+});
+
+test("Interactive edits during resident loops apply at an explicit wrap boundary", async () => {
+  const ui = await player();
+  ui.element("loop-enabled").checked = true;
+  ui.element("loop-start").value = "0"; ui.element("loop-end").value = ".05";
+  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change");
+  ui.element("play").fire("click"); await settle(); ui.complete(0); await settle();
+  assert.equal(ui.requests.length,1);
+  ui.sendState({revision:"revision-2",generation:2}); await settle();
+  ui.candidateReady(0,2); await settle();
+  const applying = ui.requests.length - 1;
+  assert.equal(ui.requests[applying]!.body.applyGeneration,2);
+  assert.equal(ui.requests[applying]!.body.applicationFrame,0, "native rebases at the resident loop's next origin");
+  ui.complete(applying,"b",0); await settle();
+  const oldStarts = ui.starts.length;
+  ui.context.currentTime = .025; ui.tick(); await settle();
+  assert.equal(ui.requests.length,applying+1,"loop adoption reuses the accepted new origin payload");
+  assert(ui.starts.length > oldStarts);
+  assert(Math.abs(ui.starts[oldStarts]!.when - .15) < 1e-9);
+  assert.equal(ui.starts[oldStarts]!.offset,0);
+  assert(ui.debug().usage.scheduledSources <= 4);
+});
+
+
+test("Interactive accepted revision survives an audio-transfer failure and recovers on the new owner", async () => {
+  const ui = await player();
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire("change");
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  ui.complete(1);
+  await settle();
+  ui.sendState({revision:"revision-2"});
+  await settle();
+  ui.candidateReady(0, 2);
+  await settle();
+  const commit = ui.requests.length - 1;
+  assert.equal(ui.requests[commit]!.body.applyGeneration, 2);
+  ui.failedAudio.add(commit);
+  ui.complete(commit, "b", 7200);
+  await settle();
+  const recovery = ui.requests.at(-1)!;
+  assert.equal(recovery.body.revision, "revision-2");
+  assert.equal(recovery.body.applyGeneration, undefined);
+  assert.equal(recovery.body.startSeconds, 0);
+  assert.equal(ui.stops.length, 0, "old scheduled audio bridges the recovery");
+  ui.complete(ui.requests.length - 1, "c");
+  await settle();
+  assert.equal(ui.element("playing-revision").textContent, "revision-2");
+  assert.equal(ui.element("status-label").textContent, "Playing");
+});
+
+
+test("Interactive lost application response reconciles its receipt before requesting more audio", async () => {
+  const ui = await player();
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire("change");
+  ui.element("play").fire("click");
+  await settle(); ui.complete(0);
+  await settle(); ui.complete(1);
+  await settle(); ui.sendState({revision:"revision-2"});
+  await settle(); ui.candidateReady(0, 2);
+  await settle();
+  const commit = ui.requests.length - 1;
+  assert.equal(ui.requests[commit]!.body.applyGeneration, 2);
+  ui.requests[commit]!.reject(new Error("Response lost"));
+  await settle();
+  assert.equal(ui.candidates[1]!.body.action, "status");
+  assert.equal(ui.requests.length, commit + 1, "no speculative request against uncertain ownership");
+  ui.candidateApplied(1, 2);
+  await settle();
+  assert.equal(ui.requests.at(-1)!.body.revision, "revision-2");
+  assert.equal(ui.requests.at(-1)!.body.applyGeneration, undefined);
+  ui.complete(ui.requests.length - 1, "c");
+  await settle();
+  assert.equal(ui.element("playing-revision").textContent, "revision-2");
+});
+
+
+test("Interactive device-frame rounding keeps short native buffers advancing without false completion", async () => {
+  const ui = await player({nativeSampleRate:48_000,deviceSampleRate:44_100,decodedFrameAdjustment:-1});
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire("change");
+  ui.element("play").fire("click");
+  await settle();
+  let completed = 0;
+  for (let tick = 0; tick < 90; tick++) {
+    for (let count = 0; count < 4 && completed < ui.requests.length; count++) {
+      ui.complete(completed++);
+      await settle();
+    }
+    ui.context.currentTime += .033;
+    ui.tick();
+    await settle();
+    assert.notEqual(ui.element("status-label").textContent,"Complete");
+  }
+  assert(ui.starts.length > 30);
+  assert(Number(ui.element("scrubber").value) > 2.5);
+  for (let index = 1; index < completed; index++) {
+    const previous = ui.requests[index-1]!.body;
+    assert(Math.abs(ui.requests[index]!.body.startSeconds - Math.round(previous.endSeconds*48000)/48000) < 1/48000);
+  }
+  assert(ui.debug().highWater.scheduledSources <= 4);
+});
+
+
+test("Interactive paused saves prepare the new revision without starting audio", async () => {
+  const ui = await player();
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire("change");
+  ui.element("play").fire("click");
+  await settle(); ui.complete(0);
+  await settle(); ui.complete(1);
+  await settle(); ui.element("play").fire("click");
+  await settle();
+  const starts = ui.starts.length;
+  ui.sendState({revision:"revision-2"});
+  await settle(); ui.candidateReady(0, 2);
+  await settle();
+  ui.complete(ui.requests.length-1, "b", 0);
+  await settle();
+  assert.equal(ui.starts.length, starts);
+  assert.equal(ui.element("playing-revision").textContent,"revision-2");
+  assert.equal(ui.element("status-label").textContent,"Paused");
+  ui.element("play").fire("click");
+  await settle();
+  assert(ui.starts.length > starts);
+});
+
+
+test("Interactive fractional loop endpoints consume their final device frame", async () => {
+  const ui = await player({nativeSampleRate:48_000,deviceSampleRate:44_100,decodedFrameAdjustment:-1});
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire("change");
+  ui.element("loop-start").value="0";
+  ui.element("loop-end").value="0.05001";
+  ui.element("loop-enabled").checked=true;
+  ui.element("play").fire("click");
+  await settle(); ui.complete(0);
+  await settle();
+  for(let tick=0;tick<15;tick++) {
+    ui.context.currentTime+=.025;ui.tick();await settle();
+  }
+  assert.equal(ui.element("status-label").textContent,"Playing");
+  assert(ui.starts.length>8);
+  assert.equal(ui.requests.length,1,"resident fractional loops require no new native work");
+  assert(ui.debug().highWater.scheduledSources<=4);
+});
+
+test("Interactive loop rounding never replays an extra device frame at its endpoint", async () => {
+  const ui = await player({nativeSampleRate:48_000,deviceSampleRate:44_100,decodedFrameAdjustment:-1});
+  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");
+  ui.element("loop-start").value="0";ui.element("loop-end").value="0.05001";
+  ui.element("loop-enabled").checked=true;ui.element("play").fire("click");
+  await settle();ui.complete(0);await settle();
+  const decodedFrames=Math.round(.075*44_100)-1;
+  const loopEndFrame=Math.round(.05001/.075*decodedFrames);
+  for(let i=0;i<20;i++){ui.context.currentTime+=.017;ui.tick();await settle();}
+  assert(ui.starts.filter(s=>s.offset===0).length>=5,"several complete resident wraps are exercised");
+  for(const s of ui.starts)assert(Math.round((s.offset+s.duration)*44_100)<=loopEndFrame,
+    "rounding consumed the endpoint; an additional one-sample source must not replay it");
+  for(let i=1;i<ui.starts.length;i++)assert(Math.abs(ui.starts[i]!.when-ui.starts[i-1]!.when-ui.starts[i-1]!.duration)<1e-9,
+    "fractional loop wraps retain a contiguous audio clock");
+});
+
+
+test("Interactive loop de-click envelopes span scheduling fragments", async () => {
+  const ui=await player();
+  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");
+  ui.element("loop-start").value="0";ui.element("loop-end").value="0.0505";
+  ui.element("loop-enabled").checked=true;ui.element("play").fire("click");
+  await settle();ui.complete(0);await settle();
+  ui.context.currentTime=.01;ui.tick();await settle();
+  const wrap=.1515,fadeStart=wrap-.003;
+  const lastFull=ui.starts.find(s=>s.when<fadeStart&&s.when+s.duration>fadeStart)!;
+  assert(lastFull,"the lead cap splits the last three milliseconds before the wrap");
+  const ramps=lastFull.source.gain!.events;
+  assert(ramps.some(e=>(e.method==="set"||e.method==="ramp")&&Math.abs(e.at-fadeStart)<1e-9&&e.value===1),
+    "fade-out begins three milliseconds before the loop boundary, in the preceding fragment");
+  const last=ramps.find(e=>e.method==="ramp"&&Math.abs(e.at-(lastFull.when+lastFull.duration))<1e-9);
+  assert(last&&Math.abs(last.value!-.5)<1e-8,"fade reaches half gain at the split without jumping to zero");
+  const remainder=ui.starts.find(s=>Math.abs(s.when-.15)<1e-9)!;
+  assert(remainder.source.gain!.events.some(e=>e.method==="set"&&Math.abs(e.at-.15)<1e-9&&Math.abs(e.value!-.5)<1e-8),
+    "the final fragment continues the same envelope instead of restarting at full gain");
+  assert(remainder.source.gain!.events.some(e=>e.method==="ramp"&&Math.abs(e.at-wrap)<1e-9&&e.value===0));
+});
+
+
+test("transport destruction cancels audio demand and rejects late state without reactivation", async () => {
+  const ui = await player();
+  ui.element("play").fire("click");
+  await settle();
+  ui.complete(0);
+  await settle();
+  ui.context.currentTime = 1.9;
+  ui.tick();
+  await settle();
+  const starts = ui.starts.length;
+  await ui.transport.destroy();
+  assert.equal(ui.context.state, "closed");
+  assert.deepEqual(ui.cleanup(), {released:1, eventsClosed:1, timerCleared:true});
+  assert.ok(ui.stops.length > 0);
+  ui.sendState({revision:"late-revision"});
+  await ui.transport.play();
+  await ui.transport.seek(4);
+  await ui.transport.destroy();
+  ui.tick();
+  await settle();
+  assert.equal(ui.starts.length, starts);
+  assert.equal(ui.cleanup().released, 1);
+  assert.ok(ui.requests.slice(1).every(request => request.aborted));
+});
+
+test('Interactive mix acknowledges before deferred Play and rejects malformed responses until state recovery',async()=>{
+  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  const request=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:-6,mute:false,solo:false}]);await settle();
+  assert.equal(ui.mixes.length,1);assert.equal(ui.requests.length,0);
+  await ui.transport.play();assert.equal(ui.requests.length,0,'Play waits for the accepted mix');
+  ui.completeMix(0);const accepted=await request;await settle();assert.equal(accepted.mixState.generation,1);
+  assert.equal(ui.requests.length,1);ui.complete(0,'b');await settle();
+  ui.transport.pause();await settle();
+  const bad=ui.transport.readMix();const failure=assert.rejects(bad,/identity mismatch/);await settle();
+  ui.mixes[1]!.resolve({ok:true,json:async()=>({ok:true,revision:'wrong'})});await failure;await settle();
+  const count=ui.requests.length;await ui.transport.play();await settle();assert.equal(ui.requests.length,count);
+  const recovery=ui.transport.readMix();await settle();ui.completeMix(2,0,'b',1);await recovery;
+  await ui.transport.play();await settle();assert.ok(ui.transport.getSnapshot().playing);
+  await ui.transport.destroy();
+});
+
+test('Interactive live mix bridges the old take to the exact native cursor without stopping queued audio',async()=>{
+  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  ui.element('play').fire('click');await settle();ui.complete(0);await settle();ui.complete(1);await settle();
+  const stops=ui.stops.length,request=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:-6,mute:false,solo:false}]);await settle();
+  assert.equal(ui.mixes.length,1);const boundary=ui.requests[1]!.body.endSeconds;ui.completeMix(0,Math.round(boundary*48000));await settle();
+  assert.equal(ui.requests[2]!.body.startSeconds,boundary);ui.complete(2,'b');await request;await settle();
+  assert.equal(ui.stops.length,stops);assert.equal(ui.transport.getSnapshot().takeId,'sha256:'+'a'.repeat(64),'audible identity stays old until its boundary');
+  ui.context.currentTime=.13;ui.tick();await settle();ui.context.currentTime=.176;ui.tick();await settle();
+  assert.equal(ui.transport.getSnapshot().takeId,'sha256:'+'b'.repeat(64));
+  assert(ui.debug().usage.scheduledSources<=4);
+  for(let i=1;i<ui.starts.length;i++)assert(Math.abs(ui.starts[i]!.when-ui.starts[i-1]!.when-ui.starts[i-1]!.duration)<1e-9,'mix does not introduce a queue gap');
+  await ui.transport.destroy();
+});
+
+test('Interactive reset leaves room to demand audio before a fragmented take drains',async()=>{
+  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  ui.element('play').fire('click');await settle();ui.complete(0);await settle();ui.complete(1);await settle();
+  const reset=ui.transport.applyMix(0,[]);await settle();ui.completeMix(0,7200);await settle();
+  ui.context.currentTime=.058;ui.complete(2,'b');await reset;await settle();
+  for(const time of [.064,.098,.162]){ui.context.currentTime=time;ui.tick();await settle();}
+  assert.equal(ui.requests.length,4,'next native request starts while 88 ms of old audio remains');
+  // A 70 ms render/transfer still finishes before the scheduled take ends.
+  ui.context.currentTime=.232;ui.complete(3,'b');await settle();
+  for(let i=1;i<ui.starts.length;i++)assert(Math.abs(ui.starts[i]!.when-ui.starts[i-1]!.when-ui.starts[i-1]!.duration)<1e-9,'reset playback remains contiguous');
+  assert(ui.debug().highWater.scheduledSources<=4);
+  await ui.transport.destroy();
+});
+
+test('Interactive mix rebases cached loops under the old mix and adopts at a loop boundary',async()=>{
+ for(const loopEnd of [.05,.01]){
+  const ui=await player();ui.element('loop-enabled').checked=true;ui.element('loop-start').value='0';ui.element('loop-end').value=String(loopEnd);
+  ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();ui.element('play').fire('click');await settle();ui.complete(0);await settle();
+  const request=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:0,mute:true,solo:false}]);await settle();
+  assert.equal(ui.mixes.length,0,'native cursor is rebased before a mix command');assert(Math.abs(ui.requests[1]!.body.endSeconds-loopEnd)<1e-9);
+  ui.complete(1,'c');await settle();assert.equal(ui.mixes.length,1);ui.completeMix(0,Math.round(loopEnd*48000));await settle();
+  assert.equal(ui.requests[2]!.body.startSeconds,0);ui.complete(2,'b');await request;await settle();
+  ui.context.currentTime=.13;ui.tick();await settle();ui.context.currentTime=.151;ui.tick();await settle();
+  assert.equal(ui.transport.getSnapshot().takeId,'sha256:'+'b'.repeat(64));assert(ui.debug().usage.scheduledSources<=4);
+  await ui.transport.destroy();
+ }
+});
+
+test('a newer authored revision does not invalidate an accepted mix on the still-active native owner',async()=>{
+  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  ui.element('play').fire('click');await settle();ui.complete(0);await settle();ui.complete(1);await settle();
+  const stops=ui.stops.length;
+  const request=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:0,mute:true,solo:false}]);await settle();
+  assert.equal(ui.mixes.length,1);
+  ui.sendState({revision:'revision-2',generation:2});await settle();
+  assert.equal(ui.candidates.length,0,'candidate waits for the in-flight mix');
+  const boundary=ui.requests[1]!.body.endSeconds;
+  ui.completeMix(0,Math.round(boundary*48000));await settle();
+  assert.equal(ui.requests[2]!.body.revision,'revision-1','accepted mix completes on its active native owner');
+  ui.complete(2,'b');const accepted=await request;await settle();
+  assert.equal(accepted.revision,'revision-1');assert.equal(ui.transport.getSnapshot().playing,true);
+  assert.equal(ui.stops.length,stops,'a newer source snapshot is not an uncertain native acknowledgement');
+  ui.context.currentTime=.13;ui.tick();await settle();ui.context.currentTime=.176;ui.tick();await settle();
+  assert.equal(ui.transport.getSnapshot().takeId,'sha256:'+'b'.repeat(64));
+  await new Promise(resolve=>setTimeout(resolve,5));await settle();
+  assert.equal(ui.candidates[0]!.body.revision,'revision-2','latest authored revision still proceeds after the mix handoff');
+  await ui.transport.destroy();
+});
+
+
+for (const listeningPolicy of ["responsive", "stable"] as const) test(`${listeningPolicy} sub-tick loops batch native PCM within queue bounds at all rates`,async()=>{
+ for(const nativeSampleRate of [44100,48000,96000])for(const duration of [.01,1/nativeSampleRate]){
+  const ui=await player({nativeSampleRate,deviceSampleRate:44100});
+  assert.equal(ui.transport.selectListeningPolicy(listeningPolicy),true);
+  ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');
+  ui.element('loop-start').value='0';ui.element('loop-end').value=String(duration);ui.element('loop-enabled').checked=true;
+  ui.element('play').fire('click');await settle();ui.complete(0);await settle();
+  for(let i=0;i<20;i++){ui.context.currentTime+=.033;ui.tick();await settle();
+   assert(ui.transport.currentTime()>=0&&ui.transport.currentTime()<=duration);
+  }
+  assert(ui.starts.length>5);assert(ui.starts.some(row=>row.source.loop));
+  for(let i=1;i<ui.starts.length;i++)assert(Math.abs(ui.starts[i]!.when-ui.starts[i-1]!.when-ui.starts[i-1]!.duration)<1e-9,'short loops have contiguous scheduling');
+  for(const row of ui.starts.filter(row=>row.source.loop)){
+   const period=row.source.loopEnd!-row.source.loopStart!;
+   assert(Math.abs(row.duration/period-Math.round(row.duration/period))<1e-7);
+   assert(row.duration<=.1+1e-9);
+   const envelope=row.source.gain!.events.find(e=>e.method==='curve')!;
+   assert(envelope.curve!.length<=4411);assert.equal(envelope.curve![0],0);assert.equal(envelope.curve!.at(-1),0);
+   for(let frame=0;frame<envelope.curve!.length;frame++){
+    const phase=(frame%Math.round(period*44100))/44100;
+    assert(Math.abs(envelope.curve![frame]!-Math.max(0,Math.min(1,phase/.003,(period-phase)/.003)))<1e-7);
+   }
+  }
+  assert.equal(ui.requests.length,1);assert(ui.debug().highWater.scheduledSources<=4);
+  ui.transport.pause();assert(ui.stops.length>0);
+  assert(ui.starts.some(row=>row.source.gain?.events.some(event=>event.method==='hold')),'pause preserves the current repeated envelope value before fading');
+ }
+});
+
+test("Interactive lost application and receipt remain visibly uncertain until explicit reconnect", async () => {
+  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");ui.element("play").fire("click");
+  await settle();ui.complete(0);await settle();ui.complete(1);await settle();ui.sendState({revision:"revision-2"});
+  await settle();ui.candidateReady(0,2);await settle();const application=ui.requests.length-1;
+  ui.requests[application]!.reject(Error("Response lost"));await settle();
+  ui.candidates[1]!.resolve({ok:false,json:async()=>({error:{message:"Receipt unavailable"}})});await settle();
+  assert.equal(ui.element("status-label").textContent,"Connection interrupted");
+  assert.match(ui.element("status-detail").textContent,/could not be confirmed/);
+  assert.equal(ui.requests.length,application+1,"uncertain native ownership does not issue speculative audio");
+  ui.element("play").fire("click");await settle();assert.equal(ui.candidates[2]!.body.action,"status");
+  ui.candidateApplied(2,2);await settle();assert.equal(ui.requests.at(-1)!.body.revision,"revision-2");
+  ui.complete(ui.requests.length-1,"b");await settle();assert.equal(ui.element("playing-revision").textContent,"revision-2");
+});
+
+test('a preview arriving while the mix read waits on PCM keeps the old audio playing',async()=>{
+  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  ui.element('play').fire('click');await settle();ui.complete(0);await settle();
+  assert.equal(ui.requests.length,2);
+  const stops=ui.stops.length;
+  const rejected=assert.rejects(ui.transport.readMix(),/mix project was replaced/);
+  ui.sendState({revision:'revision-2',generation:2});await settle();
+  assert.equal(ui.candidates.length,0);
+  ui.complete(1);await rejected;
+  await new Promise(resolve=>setTimeout(resolve,5));await settle();
+  assert.equal(ui.mixes.length,0,'no native mix command was sent');
+  assert.equal(ui.stops.length,stops);
+  assert.equal(ui.transport.getSnapshot().playing,true);
+  assert.equal(ui.candidates[0]!.body.revision,'revision-2');
+  await ui.transport.destroy();
+});
+
+test('a refused stale mix snapshot read cannot pause otherwise valid native playback',async()=>{
+  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  ui.element('play').fire('click');await settle();ui.complete(0);await settle();ui.complete(1);await settle();
+  const before=ui.transport.getSnapshot(),stops=ui.stops.length;
+  const read=ui.transport.readMix(),rejected=assert.rejects(read,{code:'STALE_MIX'});await settle();
+  ui.mixes[0]!.resolve({ok:false,status:400,json:async()=>({ok:false,error:{code:'STALE_MIX',message:'mix must address the current ready revision'}})});
+  await rejected;await settle();
+  assert.equal(ui.transport.getSnapshot().playing,true);assert.equal(ui.transport.getSnapshot().transportEpoch,before.transportEpoch);assert.equal(ui.stops.length,stops);
+  const retry=ui.transport.readMix();await settle();ui.completeMix(1,0,'a',0);await retry;assert.equal(ui.transport.getSnapshot().playing,true);
+  await ui.transport.destroy();
+});
+
+
+test("Canvas keeps a discardable reserve and replaces only unplayed frames after decode", async () => {
+  for (const delay of [.04, .09]) {
+    const ui=await player();
+    ui.sendState({canvas:{}});
+    ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
+    ui.element("play").fire("click");await settle();
+    ui.complete(0);await settle();ui.complete(1);await settle();
+    assert.equal(ui.requests.length,3);
+    assert.equal(ui.requests[2]!.body.startSeconds,.175);
+    assert.equal(ui.starts.length,2);
+    assert.ok(ui.starts.at(-1)!.when+ui.starts.at(-1)!.duration<=.15+1e-9);
+    ui.sendState({revision:"revision-2",canvas:{}});
+    await settle();ui.candidateReady(0,2);await settle();
+    ui.complete(2);await settle();
+    const commit=ui.requests.at(-1)!.body;
+    assert.equal(commit.applyGeneration,2);
+    assert.equal(commit.applicationFrame,3120);
+    ui.context.currentTime=delay;ui.tick();await settle();
+    assert.deepEqual(ui.stops,[]);
+    ui.complete(3,"b",commit.applicationFrame);await settle();
+    const first=ui.starts[2]!;
+    assert.ok(first.when>=delay && first.when<.15);
+    assert.ok(Math.abs(first.when-first.offset-.065)<1e-9,"a late replacement skips frames already heard");
+    ui.context.currentTime=first.when+.001;ui.tick();await settle();
+    assert.equal(ui.transport.getSnapshot().revision,"revision-2");
+    assert.ok(ui.debug().highWater.scheduledSources<=4);
+    await ui.transport.destroy();
+  }
+});
+
+test("Stable Canvas keeps playing through a 180 ms stall without replaying a late edit", async () => {
+  const ui=await player();
+  ui.sendState({canvas:{}});
+  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
+  assert.ok(ui.transport.selectListeningPolicy("stable"));
+  ui.transport.setLoop({start:0,end:10});
+  await ui.transport.play();await settle();
+  for(let i=0;i<4;i++){ui.complete(i);await settle();}
+  const last=ui.starts.at(-1)!;
+  const through=last.when+last.duration;
+  assert.ok(through>.25 && through<=.35+1e-9);
+  assert.equal(ui.starts.length,4);
+  assert.equal(ui.requests.length,5);
+  ui.context.currentTime=.01;
+  ui.sendState({revision:"revision-2",canvas:{}});
+  await settle();ui.candidateReady(0,2);await settle();
+  ui.complete(4);await settle();
+  const commit=ui.requests[5]!.body;
+  assert.equal(commit.applyGeneration,2);
+  assert.ok(commit.applicationFrame/48000<.09);
+  ui.context.currentTime=.19;
+  ui.complete(5,"b",commit.applicationFrame);await settle();
+  assert.deepEqual(ui.stops,[]);
+  assert.ok(Math.abs(ui.requests[6]!.body.startSeconds-through)<1e-9);
+  ui.complete(6,"b");await settle();
+  assert.ok(Math.abs(ui.starts[4]!.when-through)<1e-9);
+  await ui.transport.destroy();
+});
+
+test("Interactive ended notification replenishes lead before the next UI tick", async () => {
+  const ui = await player();
+  ui.modes.interactive.checked = true;ui.modes.interactive.fire("change");await settle();
+  ui.element("play").fire("click");await settle();ui.complete(0);await settle();
+  ui.complete(1);await settle();
+  assert.equal(ui.requests.length,2);
+  const first=ui.starts[0]!;ui.context.currentTime=first.when+first.duration;
+  first.source.onended!();await settle();
+  assert.equal(ui.requests.length,3,"a freed source refills without waiting for the 33 ms display tick");
+  ui.complete(2);await settle();
+  assert(ui.debug().highWater.scheduledSources<=4);
+  assert(ui.starts.at(-1)!.when+ui.starts.at(-1)!.duration-ui.context.currentTime<=.15+1e-9);
+  ui.transport.destroy();
+});
+
+
+test("Stable listening keeps the larger lead bounded and cannot change during playback", async () => {
+  for (const nativeSampleRate of [44_100, 48_000, 96_000]) {
+    const ui = await player({nativeSampleRate});
+    assert.equal(ui.transport.selectListeningPolicy('stable'), true);
+    ui.modes.interactive.checked = true; ui.modes.interactive.fire('change'); await settle();
+    ui.element('play').fire('click'); await settle();
+    let completed = 0, maximumLead = 0;
+    for (let step = 0; step < 80; step++) {
+      while (completed < ui.requests.length) {ui.complete(completed++); await settle();}
+      for (const source of ui.starts) {
+        assert(source.duration <= .1 + 1/nativeSampleRate);
+        const lead=source.when + source.duration - ui.context.currentTime;
+        assert(lead <= .35 + 1e-9); maximumLead=Math.max(maximumLead,lead);
+      }
+      assert.equal(ui.transport.selectListeningPolicy('responsive'),false);
+      ui.context.currentTime += .025; ui.tick(); await settle();
+    }
+    assert(maximumLead > .2, 'Stable must actually use the additional lead');
+    assert.equal(ui.debug().caps.aheadSeconds,.35);
+    assert(ui.debug().highWater.scheduledSources<=4);
+    ui.transport.pause();
+    assert.equal(ui.transport.selectListeningPolicy('responsive'),true);
+    assert.equal(ui.debug().caps.aheadSeconds,.15);
+  }
+});
+
+test('Stable live mix joins the fully queued old take at the native cursor',async()=>{
+ const ui=await player();assert.equal(ui.transport.selectListeningPolicy('stable'),true);
+ ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+ ui.element('play').fire('click');await settle();
+ let completed=0;
+ while(completed<ui.requests.length){ui.complete(completed++);await settle();}
+ const boundary=ui.requests[completed-1]!.body.endSeconds;
+ assert(boundary>.2,'exercise a queue beyond the Responsive lead');
+ const stops=ui.stops.length;
+ const change=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:-6,mute:false,solo:false}]);await settle();
+ assert.equal(ui.mixes.length,1);ui.completeMix(0,Math.round(boundary*48000));await settle();
+ assert.equal(ui.requests[completed]!.body.startSeconds,boundary);
+ ui.complete(completed,'b');await change;await settle();
+ assert.equal(ui.stops.length,stops);
+ assert.equal(ui.transport.getSnapshot().takeId,'sha256:'+'a'.repeat(64));
+ ui.context.currentTime=boundary-.001;ui.tick();await settle();
+ assert.equal(ui.transport.getSnapshot().takeId,'sha256:'+'a'.repeat(64));
+ ui.context.currentTime=boundary+.001;ui.tick();await settle();
+ assert.equal(ui.transport.getSnapshot().takeId,'sha256:'+'b'.repeat(64));
+ for(let i=1;i<ui.starts.length;i++)assert(Math.abs(ui.starts[i]!.when-ui.starts[i-1]!.when-ui.starts[i-1]!.duration)<1e-9,'Stable mix adoption remains contiguous');
+ assert.equal(ui.stops.length,stops);assert(ui.debug().highWater.scheduledSources<=4);
+ await ui.transport.destroy();
+});
+
+test('a long Interactive loop replays its native take within the decoded buffer limits', async () => {
+  const ui = await player({loopBuffers: true});
+  ui.modes.interactive.checked = true;
+  ui.modes.interactive.fire('change');
+  await settle();
+  ui.element('loop-start').value = '0';
+  ui.element('loop-end').value = '4';
+  ui.element('loop-enabled').checked = true;
+  ui.element('play').fire('click');
+  await settle();
+  let completed = 0, firstPass = 0;
+  for (let tick = 0; tick < 380; tick++) {
+    while (completed < ui.requests.length) { ui.complete(completed++); await settle(); }
+    if (tick === 165) firstPass = completed;
+    ui.context.currentTime += .025;
+    ui.tick();
+    await settle();
+  }
+  assert(firstPass > 32, 'first pass must exceed the original excerpt count limit');
+  assert.equal(completed, firstPass, 'repeated wraps use decoded PCM without another native demand');
+  for (let i = 1; i < ui.starts.length; i++) {
+    const prior = ui.starts[i - 1]!, current = ui.starts[i]!;
+    assert(Math.abs(current.when - prior.when - prior.duration) <= 1 / 48000);
+  }
+  const {caps, highWater} = ui.debug();
+  for (const key of ['decodedBytes', 'decodedExcerpts', 'scheduledSources', 'pendingDemands']) {
+    assert(highWater[key] <= caps[key]);
+  }
+  await ui.transport.destroy();
+});

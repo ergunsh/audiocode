@@ -1,0 +1,21 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { App } from './app/App';
+import { createDomains } from './state/domains';
+import { startSession } from './transport/controller';
+import '@fontsource/dm-sans/400.css';
+import '@fontsource/dm-sans/500.css';
+import '@fontsource/dm-sans/600.css';
+import '@fontsource/dm-sans/700.css';
+import '@fontsource/ibm-plex-mono/400.css';
+import '@fontsource/ibm-plex-mono/500.css';
+import '@fontsource/ibm-plex-mono/600.css';
+import './styles.css';
+import './app/arrangement.css';
+// Session lifetime is the page, independent of React mount/unmount/Strict Mode.
+const domains = createDomains(localStorage);
+const transport = startSession(domains);
+const root = createRoot(document.getElementById('root')!);
+root.render(<StrictMode><App domains={domains} transport={transport}/></StrictMode>);
+window.addEventListener('pagehide', () => { domains.endSession(); void transport.destroy(); }, {once:true});
+if (import.meta.hot) import.meta.hot.dispose(() => { root.unmount(); void transport.destroy(); });

@@ -1,0 +1,1214 @@
+// The qualified v22 audio-clock scheduler. This module owns the session, never a view.
+// DOM presentation was extracted for DC-0; native scheduling arithmetic is unchanged.
+export function createTransport({ initialMode, listeningPolicyForProject = () => "responsive", basePath = "", validateState = value => value, validateMix = () => {throw new Error("Mix response validator is required");} } = {}) {
+  const EXACT_PROFILE = "exact-playback-v1";
+  const FAST_PROFILE = "limiter-envelope-audition-v1";
+  const INTERACTIVE_PROFILE = "interactive-audition-v3";
+  const INTERACTIVE_POLICY = "interactive-reset-v3";
+  const AHEAD_SECONDS = 6;
+  const MAX_SCHEDULED_SOURCES = 4;
+  const MAX_DECODED_EXCERPTS = 32;
+  const MAX_DECODED_BYTES = 64 * 1024 * 1024;
+  const MAX_PLAYBACK_DURATIONS = 16;
+  const clientId = crypto.randomUUID();
+  const listeners = new Set();
+  let events;
+  let closed = false;
+  let loop = null;
+  let status = { kind: "busy", label: "Connecting", detail: "Opening project…" };
+  let snapshot;
+  let snapshotKey;
+  const profileFor = (mode) => mode === "exact" ? EXACT_PROFILE : mode === "fast" ? FAST_PROFILE : INTERACTIVE_PROFILE;
+  let state;
+  let activeRevision;
+  let activeDuration = 0;
+  let requestedMode = "exact";
+  let listeningPolicy = "responsive";
+  const interactiveAhead = () => listeningPolicy === "stable" ? 0.35 : 0.15;
+  const interactiveCanvas = () => state?.canvas && activeMode === "interactive";
+  const minimumMaintenance = () => listeningPolicy === "stable" && !loopRange() ? interactiveAhead() / (MAX_SCHEDULED_SOURCES - 1) : .02;
+  let activeMode = "exact";
+  let activeProfile = EXACT_PROFILE;
+  let activeAccuracy = "exact";
+  let audioContext;
+  let sourceGeneration = 0;
+  let transportEpoch = 0;
+  let playing = false;
+  let playhead = 0;
+  let pending;
+  let activating = false;
+  let preparingCandidate = false;
+  let pendingAdoption;
+  let failedCandidateRevision;
+  let revisionCommit = false;
+  let mixCommit = false;
+  let unconfirmedMix = false;
+  let nativeCursor = null;
+  let unconfirmedCandidate;
+  let deferredTransport;
+  let commitBridge;
+  let seekingEpoch = null;
+  let auditionStart = 0;
+  const currentTakes = new Map();
+  const targetKey = (revision, mode, profile) => `${revision}\u0000${mode}\u0000${profile}`;
+  const excerpts = [];
+  const scheduled = [];
+  const retiring = [];
+  let transitionPending = false;
+  let fillingGeneration = -1;
+  const playbackDurations = new Map();
+  const highWater = { decodedExcerpts: 0, decodedBytes: 0, scheduledSources: 0, pendingDemands: 0, playbackDurations: 0 };
+
+  class SupersededError extends Error {}
+  const titleMode = (mode) => mode === "interactive" ? "Interactive" : mode === "fast" ? "Fast" : "Exact";
+  const identityMatches = (entry, revision, mode, profile) => entry.revision === revision
+    && entry.playbackMode === mode && entry.playbackProfile === profile;
+  const formatTime = (seconds) => {
+    const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+    const minutes = Math.floor(safe / 60);
+    const remainder = safe - minutes * 60;
+    return `${String(minutes).padStart(2, "0")}:${remainder.toFixed(3).padStart(6, "0")}`;
+  };
+  const setStatus = (kind, label, detail) => {
+    status = { kind, label, detail };
+    publish();
+  };
+  function publish() {
+    if (closed) return;
+    const audible = playing && audioContext ? scheduled.find(item => item.contextStart <= audioContext.currentTime && item.contextEnd > audioContext.currentTime) : undefined;
+    const next = { status, playing, position: currentTime(), duration: activeDuration,
+      revision: audible?.entry.revision ?? activeRevision ?? null, requestedRevision: state?.revision ?? null,
+      projectPath: state?.projectPath ?? '', buildStatus: state?.buildStatus ?? 'building',
+      mode: activeMode, requestedMode, listeningPolicy, loop, ready: !!state,
+      sampleRate: state?.sampleRate ?? 48000, clientId, transportEpoch,
+      takeId: audible?.entry.takeId ?? currentTakes.get(targetKey(activeRevision, activeMode, activeProfile)) ?? null };
+    const key = JSON.stringify(next);
+    if (key === snapshotKey) return;
+    snapshotKey = key;
+    snapshot = Object.freeze(next);
+    for (const listener of listeners) listener();
+  }
+  const errorMessage = async (response) => {
+    try { return (await response.json()).error?.message || `HTTP ${response.status}`; }
+    catch { return `HTTP ${response.status}`; }
+  };
+  const requestJson = async (url, options = {}) => {
+    let response;
+    try {
+      response = await fetch(basePath + url, { credentials: "same-origin", ...options });
+    } catch (error) {
+      if (error?.name === "AbortError") throw new SupersededError("dev request was superseded");
+      throw error;
+    }
+    if (!response.ok) {
+      let failure;try { failure = await response.json(); } catch {}
+      throw Object.assign(new Error(failure?.error?.message || `HTTP ${response.status}`), {code:failure?.error?.code});
+    }
+    const result = await response.json();
+    if (result.ok === false) {
+      if (result.error?.code === "CANCELLED" || result.error?.code === "UNKNOWN_REVISION" || result.error?.code === "STALE_REVISION") {
+        throw new SupersededError(result.error.message);
+      }
+      throw new Error(result.error?.message || "dev request failed");
+    }
+    return result;
+  };
+  const currentTime = () => {
+    if (!playing || !audioContext || scheduled.length === 0) return playhead;
+    const contextNow = audioContext.currentTime;
+    const active = scheduled.find((entry) => contextNow >= entry.contextStart - 1e-9
+      && contextNow < entry.contextEnd - 1e-9);
+    if (active) {
+      const contextDuration = active.contextEnd - active.contextStart;
+      const projectDuration = active.projectEnd - active.projectStart;
+      const progress = active.loopPeriod ? ((contextNow - active.contextStart) % active.loopPeriod) / active.loopPeriod : contextDuration > 0 ? (contextNow - active.contextStart) / contextDuration : 1;
+      return Math.min(activeDuration, active.projectStart + progress * projectDuration);
+    }
+    const first = scheduled[0];
+    if (first && contextNow < first.contextStart) return first.projectStart;
+    return scheduled[scheduled.length - 1]?.projectEnd ?? playhead;
+  };
+  const loopRange = () => loop;
+  const updateModeReadout = () => publish();
+  const updateClock = () => {
+    if (!state) return;
+    const now = currentTime();
+    updateAudibleRevision();
+    if (playing) void maintainPlayback();
+  };
+  function updateAudibleRevision() { publish(); }
+  const publishDebug = () => {
+    updateAudibleRevision();
+    const usage = {
+      decodedExcerpts: excerpts.length,
+      decodedBytes: excerpts.reduce((sum, entry) => sum + entry.decodedBytes, 0),
+      scheduledSources: scheduled.length + retiring.length,
+      pendingDemands: pending ? 1 : 0,
+      playbackDurations: playbackDurations.size,
+    };
+    for (const key of Object.keys(usage)) highWater[key] = Math.max(highWater[key], usage[key]);
+    window.__audioCodePlaybackDebug = Object.freeze({
+      clientId,
+      caps: Object.freeze({
+        decodedExcerpts: MAX_DECODED_EXCERPTS,
+        decodedBytes: MAX_DECODED_BYTES,
+        scheduledSources: MAX_SCHEDULED_SOURCES,
+        pendingDemands: 1,
+        playbackDurations: MAX_PLAYBACK_DURATIONS,
+        aheadSeconds: activeMode === "interactive" ? interactiveAhead() : AHEAD_SECONDS,
+      }),
+      usage: Object.freeze(usage),
+      highWater: Object.freeze({ ...highWater }),
+    });
+  };
+  const renderReadyRegions = () => {
+    publishDebug();
+  };
+  const containing = (position, revision = activeRevision, mode = activeMode, profile = activeProfile) => excerpts.find((entry) =>
+    identityMatches(entry, revision, mode, profile) && (mode !== "interactive" || entry.takeId ===
+      (commitBridge?.mix && revision === commitBridge.revision && position < commitBridge.end - 1e-9
+        ? commitBridge.takeId : currentTakes.get(targetKey(revision, mode, profile)))) && position >= entry.start - 1e-9 && position < entry.end - 1e-9);
+  const enforceDecodedBounds = (entryLimit = MAX_DECODED_EXCERPTS) => {
+    const protectedEntries = new Set([...scheduled, ...retiring].map((entry) => entry.entry));
+    if (pendingAdoption) protectedEntries.add(pendingAdoption.entry);
+    if (commitBridge) for (const entry of excerpts) {
+      if (entry.revision === commitBridge.revision && entry.takeId === commitBridge.takeId
+        && entry.end > commitBridge.start && entry.start < commitBridge.end) protectedEntries.add(entry);
+    }
+    let bytes = excerpts.reduce((sum, entry) => sum + entry.decodedBytes, 0);
+    while (excerpts.length > entryLimit || bytes > MAX_DECODED_BYTES) {
+      const index = excerpts.findIndex((entry) => !protectedEntries.has(entry));
+      if (index < 0) break;
+      const [removed] = excerpts.splice(index, 1);
+      bytes -= removed.decodedBytes;
+    }
+  };
+  // Repeated loops can span more than 32 short advances while using only a
+  // few MiB of PCM. Pack completed contiguous decodes from the active take
+  // into one immutable buffer before eviction. Already scheduled sources,
+  // revision bridges and native command boundaries retain their own entries.
+  function compactLoopEntries() {
+    if (!loop || activeMode !== "interactive" || activating || commitBridge || pendingAdoption
+      || excerpts.length < MAX_DECODED_EXCERPTS - 1 || !audioContext?.createBuffer) return;
+    const protectedEntries = new Set([...scheduled, ...retiring].map(item => item.entry));
+    const take = currentTakes.get(targetKey(activeRevision, activeMode, activeProfile));
+    // Once a seek changes the take, its old loop cannot be replayed. Keeping
+    // unreachable fragments forces the new loop into tiny groups and evicts
+    // its beginning before the first traversal can finish.
+    for (let i = excerpts.length - 1; i >= 0; i--) {
+      const entry = excerpts[i];
+      if (!protectedEntries.has(entry) && identityMatches(entry, activeRevision, activeMode, activeProfile)
+        && entry.takeId !== take) excerpts.splice(i, 1);
+    }
+    if (excerpts.length < MAX_DECODED_EXCERPTS - 1) return;
+    enforceDecodedBounds(MAX_DECODED_EXCERPTS - 1);
+    if (excerpts.length >= MAX_DECODED_EXCERPTS) return;
+    let group = [], frames = 0;
+    for (const entry of excerpts) {
+      const eligible = !entry.packed && !protectedEntries.has(entry) && entry.takeId === take
+        && entry.buffer.numberOfChannels === 2 && entry.buffer.sampleRate === state.sampleRate
+        && entry.buffer.length === Math.round((entry.end - entry.start) * state.sampleRate)
+        && identityMatches(entry, activeRevision, activeMode, activeProfile)
+        && entry.end > loop.start && entry.start < loop.end;
+      if (!eligible || (group.length && group.at(-1).end !== entry.start)) {
+        if (group.length >= 8) break;
+        group = []; frames = 0;
+      }
+      if (!eligible) continue;
+      group.push(entry);
+      frames += entry.buffer.length;
+      if (group.length >= 20) break;
+    }
+    if (group.length < 8) return;
+    const first = group[0], channels = first.buffer.numberOfChannels, rate = first.buffer.sampleRate;
+    const bytes = frames * channels * 4;
+    if (bytes + excerpts.reduce((sum, e) => sum + e.decodedBytes, 0) > MAX_DECODED_BYTES) return;
+    const buffer = audioContext.createBuffer(channels, frames, rate);
+    let offset = 0;
+    for (const entry of group) {
+      for (let channel = 0; channel < channels; channel++) {
+        buffer.copyToChannel(entry.buffer.getChannelData(channel), channel, offset);
+      }
+      offset += entry.buffer.length;
+    }
+    const index = excerpts.indexOf(first);
+    excerpts.splice(index, group.length, {...first, end: group.at(-1).end, decodedBytes: bytes, buffer, packed: true});
+  }
+
+  const cancelPending = () => {
+    const obsolete = pending;
+    pending = undefined;
+    obsolete?.controller.abort();
+    publishDebug();
+  };
+
+  async function demand(position, revision = activeRevision, mode = activeMode, requestedEpoch, forceInitialization = false, applyGeneration, applicationFrame, maintenanceEnd, onApplied) {
+    if (closed) throw new SupersededError("session closed");
+    const profile = profileFor(mode);
+    const resident = containing(position, revision, mode, profile);
+    if (resident && !forceInitialization && applyGeneration === undefined) return resident;
+    const epoch = requestedEpoch ?? ++transportEpoch;
+    if (pending && pending.epoch === epoch && identityMatches(pending, revision, mode, profile)
+      && position >= pending.start && position < pending.end) return pending.promise;
+    cancelPending();
+    const durationKey = `${revision}\u0000${mode}\u0000${profile}`;
+    const revisionState = revision === state.revision ? state : undefined;
+    const duration = playbackDurations.get(durationKey) ?? revisionState?.durationSeconds ?? activeDuration;
+    const start = Math.max(0, Math.min(position, duration - (1 / state.sampleRate)));
+    const end = Math.min(duration, start + (mode === "interactive" ? (start === 0 ? 0.075 : 0.1) : 2), maintenanceEnd ?? Infinity);
+    if (!playing || scheduled.length === 0) {
+      setStatus("busy", "Rendering", `Preparing ${revision} · ${titleMode(mode)} at ${formatTime(start)}…`);
+    }
+    const controller = new AbortController();
+    const promise = (async () => {
+      const result = await requestJson("/api/excerpts", {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          startSeconds: start,
+          endSeconds: end,
+          requestId: crypto.randomUUID(),
+          clientId,
+          revision,
+          transportEpoch: epoch,
+          playbackMode: mode,
+          playbackProfile: profile,
+          ...(applyGeneration === undefined ? {} : {applyGeneration, applicationFrame}),
+        }),
+      });
+      if (result.revision !== revision || result.transportEpoch !== epoch || epoch !== transportEpoch
+        || result.excerpt?.revision !== revision || result.excerpt?.playbackMode !== mode
+        || result.excerpt?.playbackProfile !== profile) throw new SupersededError("stale or mode-mismatched excerpt response");
+      if (applyGeneration !== undefined && (result.revisionApplication?.generation !== applyGeneration
+        || result.revisionApplication.applicationFrame !== result.excerpt.startFrame
+        || result.revisionApplication.session?.takeId !== result.excerpt.takeId)) {
+        throw new Error("Interactive revision lacks its actual application boundary");
+      }
+      if (mode === "interactive" && (result.excerpt.transportPolicy !== INTERACTIVE_POLICY || !/^sha256:[0-9a-f]{64}$/.test(result.excerpt.takeId))) {
+        throw new Error("Interactive response lacks its transport policy and take identity");
+      }
+      if(mode === "interactive") nativeCursor = {revision, frame:result.excerpt.endFrame, takeId:result.excerpt.takeId};
+      if (applyGeneration !== undefined) onApplied?.(result.excerpt);
+      const payload = result.excerpt;
+      if (!Number.isSafeInteger(payload.startFrame) || !Number.isSafeInteger(payload.endFrame)
+        || payload.startFrame < 0 || payload.endFrame <= payload.startFrame
+        || ![44100, 48000, 96000].includes(payload.sampleRate) || payload.channels !== 2
+        || !Number.isSafeInteger(payload.playbackDurationFrames) || payload.playbackDurationFrames < payload.endFrame
+        || payload.endFrame - payload.startFrame > 2 * payload.sampleRate
+        || typeof payload.url !== 'string' || !/^\/(?:api\/audio|audio)\/[A-Za-z0-9_-]+$/.test(payload.url)) {
+        throw new Error('Invalid audio excerpt metadata');
+      }
+      if (closed) throw new SupersededError('session closed');
+      const audioResponse = await fetch(basePath + result.excerpt.url, { credentials: "same-origin", signal: controller.signal });
+      if (!audioResponse.ok) throw new Error(await errorMessage(audioResponse));
+      const bytes = await audioResponse.arrayBuffer();
+      if (epoch !== transportEpoch) throw new SupersededError("stale artifact response");
+      compactLoopEntries();
+      const buffer = await audioContext.decodeAudioData(bytes);
+      if (epoch !== transportEpoch) throw new SupersededError("stale decode response");
+      const decodedFrames = Number.isSafeInteger(buffer.length)
+        ? buffer.length
+        : result.excerpt.endFrame - result.excerpt.startFrame;
+      const decodedChannels = Number.isSafeInteger(buffer.numberOfChannels)
+        ? buffer.numberOfChannels
+        : result.excerpt.channels;
+      const entry = {
+        revision,
+        revisionApplication: result.revisionApplication ?? null,
+        playbackMode: mode,
+        playbackProfile: profile,
+        accuracy: result.excerpt.accuracy,
+        takeId: result.excerpt.takeId ?? null,
+        transportPolicy: result.excerpt.transportPolicy ?? null,
+        start: result.excerpt.startFrame / result.excerpt.sampleRate,
+        end: result.excerpt.endFrame / result.excerpt.sampleRate,
+        duration: result.excerpt.playbackDurationFrames / result.excerpt.sampleRate,
+        decodedBytes: decodedFrames * decodedChannels * 4,
+        buffer,
+      };
+      playbackDurations.delete(durationKey);
+      playbackDurations.set(durationKey, entry.duration);
+      while (playbackDurations.size > MAX_PLAYBACK_DURATIONS) playbackDurations.delete(playbackDurations.keys().next().value);
+      if (mode === "interactive") currentTakes.set(durationKey, entry.takeId);
+      while (currentTakes.size > MAX_PLAYBACK_DURATIONS) currentTakes.delete(currentTakes.keys().next().value);
+      // Retention follows decode arrival, not score position. Sorting here
+      // makes a freshly decoded backward seek the first eviction candidate
+      // before seek() can schedule it, repeating native initialization/DSP.
+      excerpts.push(entry);
+      enforceDecodedBounds();
+      renderReadyRegions();
+      return entry;
+    })().finally(() => {
+      if (pending?.promise === promise) {
+        pending = undefined;
+        publishDebug();
+      }
+    });
+    pending = { revision, playbackMode: mode, playbackProfile: profile, epoch, start, end, promise, controller };
+    publishDebug();
+    return promise;
+  }
+
+  function applyActiveDuration(duration) {
+    activeDuration = duration;
+    playhead = Math.min(playhead, activeDuration);
+    if (loop && (loop.end > activeDuration || loop.start >= activeDuration)) loop = null;
+    publish();
+  }
+
+  function adoptTarget(next, mode, profile, accuracy, duration = next.durationSeconds) {
+    const previousTime = currentTime();
+    activeRevision = next.revision;
+    activeMode = mode;
+
+    activeProfile = profile;
+    activeAccuracy = accuracy;
+    playhead = previousTime;
+    applyActiveDuration(duration);
+    updateModeReadout();
+    updateClock();
+  }
+
+  // Keep the full safety margin while the renderer works. Target an earlier
+  // boundary only on a linear run of same-rate audio, away from loop edges.
+  function replacementBoundary(queuedEnd, duration) {
+    const loop = loopRange();
+    if (!interactiveCanvas() || !playing || !scheduled.length
+        || (loop && (queuedEnd >= loop.end - .003 || currentTime() < loop.start + .003))
+        || retiring.length || duration <= queuedEnd || state.sampleRate !== audioContext.sampleRate
+        || scheduled.some((item,index) => item.loopPeriod || item.entry.revision !== activeRevision
+          || (index && Math.abs(scheduled[index-1].projectEnd - item.projectStart) > 1e-9)
+          || item.entry.takeId !== scheduled.at(-1).entry.takeId)) return queuedEnd;
+    const target = Math.ceil((currentTime() + .065) * state.sampleRate) / state.sampleRate;
+    return queuedEnd - target > .01 ? target : queuedEnd;
+  }
+
+  function queueReplacement(candidate, entry, oldBoundary, mixRebased = false) {
+    pendingAdoption = {candidate, entry, oldBoundary, mixRebased};
+    const tail = scheduled.at(-1);
+    if (!tail || !interactiveCanvas() || deferredTransport
+        || oldBoundary >= tail.projectEnd - 1e-9 || Math.abs(entry.start - oldBoundary) > 1e-9) return;
+    // Nothing is stopped until the replacement has been validated and decoded.
+    // If playback has passed our target, skip the SAME frames of new audio.
+    const start = Math.min(tail.projectEnd, Math.max(entry.start,
+      Math.ceil((currentTime() + .012) * state.sampleRate) / state.sampleRate));
+    const index = scheduled.findIndex(item => item.projectEnd >= start - 1e-9);
+    if (index < 0) return;
+    const last = scheduled[index];
+    // Avoid creating a tiny last fragment with no space for an edge fade.
+    const cut = Math.min(last.projectEnd, Math.max(start, last.projectStart + .006));
+    if (cut >= entry.end - .01) {
+      // A stalled tab can outlive the entire replacement excerpt. Preserve
+      // the old queue and refill from its end rather than replaying the past.
+      pendingAdoption = {candidate, entry, oldBoundary:tail.projectEnd, start:tail.projectEnd, mixRebased:true};
+      return;
+    }
+    pendingAdoption = {candidate, entry, oldBoundary:cut, start:cut, mixRebased:true};
+    for (const item of scheduled.splice(index + 1)) {
+      item.source.onended = null;
+      item.source.stop();
+    }
+    if (last.projectEnd > cut + 1e-9) {
+      last.contextEnd -= last.projectEnd - cut;
+      last.projectEnd = cut;
+      last.source.stop(last.contextEnd);
+    }
+    // This source may have had a neighbour and its safety fade retracted.
+    last.gain.gain.cancelScheduledValues(last.contextEnd - .003);
+    last.safetyFade = undefined;
+  }
+
+  async function changeMix(action, expectedGeneration, adjustments) {
+    if(closed || !state || state.buildStatus !== "ready" || activeRevision !== state.revision
+      || activeMode !== "interactive" || requestedMode !== "interactive") throw new Error("Interactive mix requires the current ready project");
+    if(activating || preparingCandidate || revisionCommit || pendingAdoption || mixCommit || seekingEpoch !== null) throw new Error("Transport change is still pending");
+    const candidate=state;
+    let accepted;
+    let dispatched=false;
+    mixCommit=true;activating=true;revisionCommit=true;
+    try {
+      if(pending) await pending.promise;
+      if(closed || state.revision!==candidate.revision) throw new SupersededError("mix project was replaced");
+      let boundary=null,rebased=false;
+      if(action === "apply" && playing && audioContext){
+        const queuedEnd=scheduled.at(-1)?.projectEnd ?? currentTime();
+        const resident=containing(queuedEnd);
+        boundary=Math.min(resident && !resident.packed && !interactiveCanvas()
+          ? resident.end : replacementBoundary(queuedEnd,activeDuration),loopRange()?.end ?? activeDuration);
+        commitBridge={mix:true,revision:activeRevision,takeId:currentTakes.get(targetKey(activeRevision,activeMode,activeProfile)),start:currentTime(),end:boundary};
+        const frame=Math.round(boundary*state.sampleRate);
+        // Cached replay can be behind the native owner. Rebase under the OLD
+        // mix before accepting a new mix; queued PCM remains the audible bridge.
+        if(frame>0 && (nativeCursor?.revision!==activeRevision || nativeCursor.frame!==frame)){
+          rebased=true;
+          await demand(Math.max(0,boundary-.02),activeRevision,"interactive",++transportEpoch,true,undefined,undefined,boundary);
+        }
+      }
+      dispatched=true;
+      const reply=await requestJson("/api/mix",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({clientId,action,revision:candidate.revision,projectHash:candidate.projectHash,
+          ...(action==='apply'?{expectedGeneration,adjustments}:{replaceUnplayedOwner:!audioContext})})});
+      accepted=validateMix(reply,{revision:candidate.revision,projectHash:candidate.projectHash,...(action==='apply'?{generation:expectedGeneration+1,adjustments}:{})});
+      // A newer authored snapshot may arrive while this valid reply is in flight.
+      // Finish the accepted mix on its still-active native owner; latest-source
+      // adoption follows the take boundary and carries the acknowledged mix.
+      if(closed || activeRevision!==candidate.revision) throw new SupersededError("mix project was replaced");
+      if(action==='apply' && accepted.mixState.generation!==expectedGeneration+1)throw new Error("Mix generation did not advance exactly once");
+      if(boundary!==null && accepted.applied?.applicationFrame!==Math.round(boundary*state.sampleRate))throw new Error("Mix was applied at a different audio boundary");
+      const key=targetKey(activeRevision,activeMode,activeProfile);
+      if(action==='apply' && (!accepted.applied || accepted.takeId===currentTakes.get(key)
+        ||accepted.applied.transitionFrames!==((accepted.applied.applicationFrame===0&&accepted.applied.processingFrame===0)?0:Math.ceil(state.sampleRate*3/1000))))throw new Error("Invalid mix transition acknowledgement");
+      unconfirmedMix=false;
+      const changed=currentTakes.get(key)!==accepted.takeId;
+      currentTakes.set(key,accepted.takeId);
+      if(changed && playing && audioContext){
+        const oldBoundary=boundary??(scheduled.at(-1)?.projectEnd??currentTime());
+        if(!commitBridge)commitBridge={mix:true,revision:activeRevision,takeId:scheduled.at(-1)?.entry.takeId,start:currentTime(),end:oldBoundary};
+        const destination=loopRange() && oldBoundary>=loopRange().end-1e-9?loopRange().start:oldBoundary;
+        if(destination<activeDuration){
+          const entry=await demand(destination,activeRevision,"interactive",++transportEpoch,true);
+          queueReplacement(candidate,entry,oldBoundary,rebased);
+        }
+      }
+      publish();return accepted;
+    } catch(error) {
+      // The next preview may arrive while we drain a previous audio request.
+      // Neither a superseded wait nor a refused read changed native ownership.
+      if(!dispatched && error instanceof SupersededError)throw error;
+      if(action==='state'&&!accepted&&error?.code==='STALE_MIX')throw error;
+      // A missing/invalid reply may hide a committed native change. Do not
+      // request or replay audio until an authenticated state query confirms it.
+      unconfirmedMix=true;
+      deferredTransport={type:"pause"};
+      setStatus("error","Mix needs confirmation",error.message);
+      throw error;
+    } finally {
+      mixCommit=false;activating=false;revisionCommit=false;
+      if(!pendingAdoption)commitBridge=undefined;
+      const intent=deferredTransport;deferredTransport=undefined;
+      if(!closed){
+        if(intent){adoptPendingCandidate();if(intent.type==='seek')void seek(intent.position,intent.replay);else if(intent.type==='pause')pause();else if(intent.type==='play')void play();else selectMode(intent.mode);}
+        else if(playing)maintainPlayback();
+        setTimeout(()=>void maybeActivateLatest(),0);
+      }
+    }
+  }
+
+  async function prepareInteractiveCandidate(candidate) {
+    preparingCandidate = true;
+    let retry = false;
+    let accepted;
+    try {
+      const metadata = (action) => requestJson("/api/candidate", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({clientId, revision:candidate.revision, action}),
+      });
+      let reply = await metadata("prepare");
+      while (reply.status?.state === "preparing") {
+        await new Promise(resolve => setTimeout(resolve, candidate.canvas ? 8 : 25));
+        if (closed || state.revision !== candidate.revision || requestedMode !== "interactive") throw new SupersededError("candidate was superseded");
+        reply = await metadata("status");
+      }
+      if (reply.status?.state !== "ready") throw new Error(reply.status?.error?.message ?? "Candidate preparation failed");
+      if (closed || state.revision !== candidate.revision || requestedMode !== "interactive") throw new SupersededError("candidate was superseded");
+      // Only the short ready/apply exchange excludes old-audio maintenance.
+      // Drain the existing payload so its PCM bridges to the native boundary.
+      activating = true;
+      if (pending) await pending.promise;
+      if (closed || state.revision !== candidate.revision || requestedMode !== "interactive") throw new SupersededError("candidate was superseded");
+      revisionCommit = true;
+      const loop = loopRange();
+      const queuedEnd = scheduled.at(-1)?.projectEnd ?? currentTime();
+      const resident = containing(queuedEnd);
+      // Complete at most the adjacent resident chunk. Cached replay may be
+      // far behind the native cursor, so the native owner explicitly rebases.
+      const nextDuration = reply.status.candidate?.durationFrames / state.sampleRate || candidate.durationSeconds;
+      const oldBoundary = playing ? Math.min(resident && !resident.packed && !interactiveCanvas()
+        ? resident.end : replacementBoundary(queuedEnd,nextDuration), loop?.end ?? activeDuration) : currentTime();
+      const destination = Math.min(loop && oldBoundary >= loop.end - 1e-9 ? loop.start : oldBoundary,
+        nextDuration - 1 / state.sampleRate);
+      const applicationFrame = Math.max(0, Math.round(destination * state.sampleRate));
+      commitBridge = {revision:activeRevision, takeId:currentTakes.get(targetKey(activeRevision, activeMode, activeProfile)),
+        start:currentTime(), end:oldBoundary};
+      const epoch = ++transportEpoch;
+      const entry = await demand(currentTime(), candidate.revision, "interactive", epoch, true, reply.generation, applicationFrame, undefined, excerpt => { accepted = excerpt; });
+      if (epoch !== transportEpoch || requestedMode !== "interactive") throw new SupersededError("candidate transport was superseded");
+      unconfirmedMix=false;
+      if (playing) queueReplacement(candidate, entry, oldBoundary);
+      else {
+        adoptTarget(candidate, "interactive", INTERACTIVE_PROFILE, entry.accuracy, entry.duration);
+        setStatus("ready", "Paused", `${activeRevision} · Interactive ready at ${formatTime(currentTime())}`);
+      }
+      failedCandidateRevision = undefined;
+    } catch (error) {
+      if (!accepted && revisionCommit) {
+        try {
+          const receipt = await requestJson("/api/candidate", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({clientId, revision:candidate.revision, action:"status"}),
+          });
+          if (receipt.status?.state === "applied" && receipt.revision === candidate.revision) {
+            const session = receipt.status.application.session;
+            accepted = {takeId:session.takeId, accuracy:"approximate", sampleRate:session.sampleRate,
+              playbackDurationFrames:session.durationFrames};
+          }
+        } catch {
+          // A missing receipt leaves ownership uncertain. Stop requests until
+          // the user retries; claiming the old native plan would be incorrect.
+          unconfirmedCandidate = candidate;
+          deferredTransport = {type:"pause"};
+          setStatus("error", "Connection interrupted", "Revision application could not be confirmed; retry playback after reconnecting");
+        }
+      }
+      if (accepted) {
+        unconfirmedMix=false;
+        // Native ownership has committed even if transfer/decode failed. Keep
+        // the audible old queue until a bounded seek recovers the accepted plan.
+        const destination = currentTime();
+        currentTakes.set(targetKey(candidate.revision, "interactive", INTERACTIVE_PROFILE), accepted.takeId);
+        adoptTarget(candidate, "interactive", INTERACTIVE_PROFILE, accepted.accuracy,
+          accepted.playbackDurationFrames / accepted.sampleRate);
+        deferredTransport ??= {type:"seek", position:destination, replay:false};
+        failedCandidateRevision = undefined;
+        setStatus("busy", "Recovering audio", `${candidate.revision} was applied; preparing its next playable buffer`);
+      } else if (error instanceof SupersededError) retry = true;
+      else if (!unconfirmedCandidate) {
+        failedCandidateRevision = candidate.revision;
+        setStatus("error", "Revision pending", `${error.message} · ${activeRevision} remains active`);
+      }
+    } finally {
+      preparingCandidate = false;
+      activating = false;
+      revisionCommit = false;
+      if (!pendingAdoption) commitBridge = undefined;
+      const intent = deferredTransport;
+      deferredTransport = undefined;
+      if (closed) return;
+      if (intent) {
+        adoptPendingCandidate();
+        if (intent.type === "seek") void seek(intent.position, intent.replay);
+        else if (intent.type === "pause") pause();
+        else if (intent.type === "play") void play();
+        else selectMode(intent.mode);
+      } else if (playing) maintainPlayback();
+      if (retry && state.buildStatus === "ready") setTimeout(() => void maybeActivateLatest(), 0);
+    }
+  }
+
+  function adoptPendingCandidate() {
+    if (!pendingAdoption) return null;
+    const {candidate, entry, mixRebased, start} = pendingAdoption;
+    pendingAdoption = undefined;
+    commitBridge = undefined;
+    adoptTarget(candidate, "interactive", INTERACTIVE_PROFILE, entry.accuracy, entry.duration);
+    transitionPending = !!mixRebased || entry.revisionApplication?.classification === "initialize-group"
+      || entry.revisionApplication?.retiredVoices > 0;
+    return start ?? entry.start;
+  }
+
+  async function maybeActivateLatest() {
+    if (closed || activating || mixCommit || preparingCandidate || pendingAdoption || unconfirmedCandidate || !state || state.buildStatus !== "ready") return;
+    const candidateMode = requestedMode;
+    const candidateProfile = profileFor(candidateMode);
+    if (state.revision === activeRevision && candidateMode === activeMode && candidateProfile === activeProfile) return;
+    if (!audioContext) {
+      adoptTarget(state, candidateMode, candidateProfile, candidateMode === "exact" ? "exact" : "approximate");
+      setStatus("ready", "Mode selected", `${titleMode(candidateMode)} will render on Play`);
+      return;
+    }
+    if (candidateMode === "interactive" && activeMode === "interactive" && state.revision !== activeRevision) {
+      if (failedCandidateRevision !== state.revision) await prepareInteractiveCandidate(state);
+      return;
+    }
+    activating = true;
+    const candidate = state;
+    let retry = false;
+    try {
+      let position = loopRange()?.start ?? currentTime();
+      let epoch = ++transportEpoch;
+      let entry = await demand(position, candidate.revision, candidateMode, epoch);
+      if (state.revision !== candidate.revision || requestedMode !== candidateMode || epoch !== transportEpoch) {
+        throw new SupersededError("candidate was superseded");
+      }
+      const now = loopRange()?.start ?? currentTime();
+      if (playing && (now < entry.start || now >= entry.end)) {
+        position = now;
+        epoch = ++transportEpoch;
+        entry = await demand(position, candidate.revision, candidateMode, epoch);
+      }
+      if (state.revision !== candidate.revision || requestedMode !== candidateMode || epoch !== transportEpoch) {
+        throw new SupersededError("candidate was superseded");
+      }
+      const wasPlaying = playing;
+      const activationTime = loopRange()?.start ?? currentTime();
+      adoptTarget(candidate, candidateMode, candidateProfile, entry.accuracy, entry.duration);
+      setStatus("ready", "Playback active", `${candidate.revision} · ${titleMode(candidateMode)} replaced the previous audio`);
+      if (wasPlaying) await schedule(Math.min(activationTime, activeDuration));
+    } catch (error) {
+      if (error instanceof SupersededError) retry = true;
+      else setStatus("error", "Mode pending", `${error.message} · ${titleMode(activeMode)} remains active`);
+    } finally {
+      activating = false;
+      if (retry && state.buildStatus === "ready"
+        && (state.revision !== activeRevision || requestedMode !== activeMode)) setTimeout(() => void maybeActivateLatest(), 0);
+      else if (playing) maintainPlayback();
+    }
+  }
+
+  function cancelScheduled() {
+    for (const item of retiring.splice(0)) {
+      try {item.source.stop();} catch {}
+    }
+    const now = audioContext?.currentTime ?? 0;
+    for (const item of scheduled.splice(0)) {
+      item.source.onended = null;
+      if (activeMode === "interactive" && item.gain && item.contextStart <= now && item.contextEnd > now) {
+        if(item.loopPeriod)item.gain.gain.cancelAndHoldAtTime(now);
+        else {
+          item.gain.gain.cancelScheduledValues(now);
+          item.gain.gain.setValueAtTime(item.gain.gain.value, now);
+        }
+        item.gain.gain.linearRampToValueAtTime(0, now + 0.003);
+        item.contextEnd = Math.min(item.contextEnd, now + 0.003);
+        try {item.source.stop(item.contextEnd);} catch {}
+        retiring.push(item);
+      } else {
+        try { item.source.stop(); } catch {}
+      }
+    }
+    transitionPending = activeMode === "interactive";
+    enforceDecodedBounds();
+    publishDebug();
+  }
+
+  function setPlayingStatus() {
+    if (state.buildStatus === "error") {
+      // Loop boundaries refresh playback details but must retain the build alert.
+      setStatus("error", "Build failed", `${state.buildError?.message ?? "Unknown error"} · Still playing ${activeRevision}`);
+    } else if (state.buildStatus === "building") {
+      setStatus("busy", "Playing while building", `${activeRevision} remains active during generation ${state.generation}`);
+    } else {
+      const detail = activeMode === "interactive" ? "approximate transport state · retained audition mastering" : activeMode === "fast" ? "approximate mastering · ceiling not guaranteed" : "ordinary v1 render behavior";
+      setStatus("ready", "Playing", `${activeRevision} · ${titleMode(activeMode)} · ${detail}`);
+    }
+  }
+
+  function pruneScheduled() {
+    if (!audioContext) return;
+    const contextNow = audioContext.currentTime;
+    while (retiring[0] && retiring[0].contextEnd <= contextNow + 1e-9) retiring.shift();
+    while (scheduled[0] && scheduled[0].contextEnd <= contextNow + 1e-9) {
+      const [ended] = scheduled.splice(0, 1);
+      playhead = ended.projectEnd;
+    }
+    enforceDecodedBounds();
+  }
+
+  function nextProjectPosition() {
+    const last = scheduled[scheduled.length - 1];
+    let position = last?.projectEnd ?? playhead;
+    const loop = loopRange();
+    if (loop && position >= loop.end - 1e-9) position = loop.start;
+    return position;
+  }
+
+  function scheduleEntry(entry, projectStart, projectEnd, contextStart, generation) {
+    const nextSource = audioContext.createBufferSource();
+    nextSource.buffer = entry.buffer;
+    const gain = activeMode === "interactive" ? audioContext.createGain() : null;
+    if (gain) {nextSource.connect(gain); gain.connect(audioContext.destination);}
+    else nextSource.connect(audioContext.destination);
+    const projectSpan = entry.end - entry.start;
+    const decodedRate = Number.isFinite(entry.buffer.sampleRate) ? entry.buffer.sampleRate : audioContext.sampleRate;
+    const decodedLength = Number.isSafeInteger(entry.buffer.length)
+      ? entry.buffer.length
+      : Math.round(projectSpan * decodedRate);
+    const startFrame = Math.max(0, Math.min(decodedLength - 1,
+      Math.round(decodedLength * (projectStart - entry.start) / projectSpan)));
+    let endFrame = Math.max(startFrame + 1, Math.min(decodedLength,
+      Math.round(decodedLength * (projectEnd - entry.start) / projectSpan)));
+    if (activeMode === "interactive") {
+      const maximumFrames = Math.floor(Math.max(0, audioContext.currentTime + interactiveAhead() - contextStart) * decodedRate + 1e-7);
+      if (maximumFrames < 1) return null;
+      if (endFrame - startFrame > maximumFrames) {
+        endFrame = startFrame + maximumFrames;
+        projectEnd = entry.start + endFrame / decodedLength * projectSpan;
+      }
+    }
+    // The project boundary follows the decoded frames actually consumed.
+    // Rounding a requested partial end to the final device frame consumes the
+    // complete native excerpt; it must not leave an unplayable fractional tail.
+    projectEnd = endFrame === decodedLength ? entry.end : entry.start + endFrame / decodedLength * projectSpan;
+    const loop = loopRange();
+    // A loop endpoint is rounded once onto this decoded buffer's frame grid.
+    // Consuming that frame boundary completes the loop even when its mapped
+    // project coordinate falls fractionally short. Otherwise the next pass
+    // replays a one-frame remainder and can exhaust the four-source queue.
+    const loopEndFrame = loop ? Math.max(startFrame+1,Math.round(decodedLength * (loop.end - entry.start) / projectSpan)) : null;
+    if (activeMode === "interactive" && loop && loopEndFrame > startFrame && endFrame >= loopEndFrame) projectEnd = loop.end;
+    const period = (endFrame - startFrame) / decodedRate;
+    // Short complete loops share a finite source, so four queue slots do not
+    // drain between maintenance ticks. Reuse the decoded native PCM unchanged.
+    const repeats = activeMode === "interactive" && loop && !pendingAdoption
+      && Math.abs(projectStart-loop.start)<1e-9 && Math.abs(projectEnd-loop.end)<1e-9
+      && entry.start<=loop.start && entry.end>=loop.end && period<.05
+      ? Math.max(1,Math.floor(Math.min(.1,Math.max(0,audioContext.currentTime+interactiveAhead()-contextStart))/period+1e-7)) : 1;
+    const decodedDuration = period * repeats;
+    if(repeats>1){nextSource.loop=true;nextSource.loopStart=startFrame/decodedRate;nextSource.loopEnd=endFrame/decodedRate;}
+    const item = {
+      source: nextSource,
+      gain,
+      entry,
+      projectStart,
+      projectEnd,
+      loopPeriod: repeats>1 ? period : null,
+      contextStart,
+      contextEnd: contextStart + decodedDuration,
+      generation,
+    };
+    nextSource.onended = () => {
+      if (generation !== sourceGeneration) return;
+      // The audio-clock maintenance loop remains authoritative even when
+      // ended notifications are delayed or absent. Reclaiming a slot can also
+      // refill immediately, without spending another UI tick of audio lead.
+      pruneScheduled();
+      if (playing) void fillAhead(generation, transportEpoch);
+    };
+    const previous = scheduled[scheduled.length - 1];
+    const loopBoundary = previous && Math.abs(previous.projectEnd - projectStart) > 1 / state.sampleRate;
+    // Leave a short safety fade on the last scheduled buffer. Retract it as
+    // soon as its neighbour arrives. A late refill then starts from silence
+    // instead of cutting an arbitrary non-zero sample at either edge.
+    if (previous?.safetyFade !== undefined) {
+      if (!transitionPending && audioContext.currentTime + .004 < previous.safetyFade) {
+        previous.gain.gain.cancelScheduledValues(previous.safetyFade);
+      } else transitionPending = true;
+    } else if (!previous && interactiveCanvas()) transitionPending = true;
+    const enteringTransition = transitionPending;
+    if (gain && (transitionPending || (!loop && loopBoundary))) {
+      const fade = Math.min(0.003, decodedDuration);
+      gain.gain.setValueAtTime(0,contextStart);
+      gain.gain.linearRampToValueAtTime(1,contextStart + fade);
+      // A repeated source already fades its final wrap to zero. Do not add
+      // automation inside its active value curve when a new mix takes over.
+      if (previous?.gain && !previous.loopPeriod && previous.safetyFade === undefined) {
+        const fadeStart = Math.max(audioContext.currentTime,previous.contextStart,contextStart-fade);
+        previous.gain.gain.setValueAtTime(1,fadeStart);
+        previous.gain.gain.linearRampToValueAtTime(0,contextStart);
+      }
+      transitionPending = false;
+    }
+    if (gain && loop && repeats>1) {
+      // At most 100 ms of device-frame envelope values per source. The browser
+      // interpolates the same triangular/trapezoidal 3 ms edge fade each wrap.
+      const frames=(endFrame-startFrame)*repeats;
+      const curve=new Float32Array(frames+1);
+      for(let frame=0;frame<=frames;frame++){
+        const phase=(frame%(endFrame-startFrame))/decodedRate;
+        curve[frame]=Math.max(0,Math.min(1,phase/.003,(period-phase)/.003));
+      }
+      gain.gain.cancelScheduledValues(contextStart);
+      gain.gain.setValueCurveAtTime(curve,contextStart,decodedDuration);
+    } else if (gain && loop) {
+      // Fade the loop edge, not just the last queued source. The 150 ms lead
+      // cap may split those three milliseconds across several buffer sources.
+      // Each fragment carries its portion of the same envelope, including a
+      // loop whose complete duration is shorter than the two edge fades.
+      const loopStartFrame = Math.round(decodedLength * (loop.start - entry.start) / projectSpan);
+      const fadeInStart = Math.max(contextStart + (loopStartFrame - startFrame) / decodedRate,
+        enteringTransition ? contextStart : -Infinity);
+      const fadeOutEnd = contextStart + (loopEndFrame - startFrame) / decodedRate;
+      const valueAt = (time) => Math.max(0, Math.min(1, (time - fadeInStart) / 0.003, (fadeOutEnd - time) / 0.003));
+      const points = [contextStart, fadeInStart + 0.003, fadeOutEnd - 0.003,
+        (fadeInStart + fadeOutEnd) / 2, item.contextEnd]
+        .filter(time => time >= contextStart && time <= item.contextEnd)
+        .sort((a, b) => a - b);
+      if (points.some(time => valueAt(time) < 1)) {
+        gain.gain.cancelScheduledValues(contextStart);
+        gain.gain.setValueAtTime(valueAt(contextStart), contextStart);
+        for (const time of points) {
+          if (time > contextStart) gain.gain.linearRampToValueAtTime(valueAt(time), time);
+        }
+      }
+    }
+    if (gain && interactiveCanvas() && !item.loopPeriod && decodedDuration > .009
+        && (!loop || projectEnd < loop.end - .003)) {
+      item.safetyFade = item.contextEnd - .003;
+      gain.gain.setValueAtTime(1,item.safetyFade);
+      gain.gain.linearRampToValueAtTime(0,item.contextEnd);
+    }
+    nextSource.start(contextStart, startFrame / decodedRate, decodedDuration);
+    scheduled.push(item);
+    publishDebug();
+    return item;
+  }
+
+  async function fillAhead(generation, epoch) {
+    // Candidate preparation owns the one cancellable demand. Keep already
+    // scheduled audio playing, but do not let old-revision maintenance replace
+    // that demand and cause an epoch/revision cancellation loop.
+    if (activating || seekingEpoch !== null || fillingGeneration === generation) return;
+    fillingGeneration = generation;
+    try {
+      while (playing && !activating && seekingEpoch === null && generation === sourceGeneration && epoch === transportEpoch) {
+        pruneScheduled();
+        const contextNow = audioContext.currentTime;
+        const queuedThrough = scheduled[scheduled.length - 1]?.contextEnd ?? contextNow;
+        if (scheduled.length + retiring.length >= MAX_SCHEDULED_SOURCES || queuedThrough - contextNow >= (activeMode === "interactive" ? interactiveAhead() : AHEAD_SECONDS) - 1e-9) return;
+        let position = nextProjectPosition();
+        const loop = loopRange();
+        if (loop && position >= loop.end - 1e-9) position = loop.start;
+        if (!loop && position >= activeDuration - 1e-9) {
+          if (scheduled.length === 0) finishPlayback();
+          return;
+        }
+        if (loop && (position < loop.start || position >= loop.end)) position = loop.start;
+        if (pendingAdoption && (scheduled.at(-1)?.projectEnd ?? playhead) >= pendingAdoption.oldBoundary - 1e-9) {
+          position = adoptPendingCandidate();
+          setTimeout(() => void maybeActivateLatest(), 0);
+        }
+        let entry;
+        try {
+          if (pendingAdoption) {
+            entry = containing(position);
+            if (!entry) throw new Error("Old revision PCM does not reach the accepted application boundary");
+          } else {
+            const maintenanceEnd = activeMode === "interactive"
+              ? position + Math.max(0, interactiveAhead() - (queuedThrough - contextNow)) : undefined;
+            if (activeMode === "interactive" && maintenanceEnd - position < minimumMaintenance() && !containing(position)) return;
+            // Fetch complete adjacent chunks. Only the scheduled fraction
+            // counts towards the committed lead. Small UI ticks should not
+            // cause a new engine command, transfer and decode on every tick.
+            entry = await demand(position, activeRevision, activeMode, epoch, false, undefined, undefined,
+              interactiveCanvas() ? Math.min(activeDuration,loop?.end ?? Infinity) : maintenanceEnd);
+          }
+        } catch (error) {
+          if (error instanceof SupersededError || generation !== sourceGeneration
+            || epoch !== transportEpoch || activating || !playing) return;
+          playing = false;
+          cancelScheduled();
+          setStatus("error", "Render failed", error.message);
+          return;
+        }
+        if (!playing || generation !== sourceGeneration || epoch !== transportEpoch
+          || !identityMatches(entry, activeRevision, activeMode, activeProfile)) return;
+        if (entry.duration !== activeDuration) applyActiveDuration(entry.duration);
+        pruneScheduled();
+        const queuedStart = scheduled[scheduled.length - 1]?.contextEnd ?? audioContext.currentTime;
+        const contextStart = activeMode === "interactive" ? Math.max(queuedStart, audioContext.currentTime) : queuedStart;
+        const availableLead = activeMode === "interactive" ? Math.max(0, interactiveAhead() - (contextStart - audioContext.currentTime)) : Infinity;
+        if (availableLead <= 1 / state.sampleRate) return;
+        const stopAt = Math.min(entry.end, loopRange()?.end ?? activeDuration, position + availableLead,
+          pendingAdoption?.oldBoundary ?? Infinity);
+        // Do not fill a newly opened sliver of the lead window with another
+        // source. Tiny interior fragments can occupy all four slots and defer
+        // the next native demand until the queue has almost drained. Genuine
+        // excerpt/loop/take endings still consume their complete final frame.
+        const boundary = Math.min(entry.end, loopRange()?.end ?? activeDuration,
+          pendingAdoption?.oldBoundary ?? Infinity);
+        if (activeMode === "interactive" && stopAt < boundary - 1e-9
+          && stopAt - position < minimumMaintenance()) return;
+        // A positive project remainder may round to one final device frame.
+        // Skipping it can leave a loop at the same position indefinitely.
+        if (stopAt <= position + 1e-9) {
+          if (loopRange()) {
+            playhead = loopRange().start;
+            continue;
+          }
+          if (scheduled.length === 0) finishPlayback();
+          return;
+        }
+        if (!scheduleEntry(entry, position, stopAt, contextStart, generation)) return;
+        setPlayingStatus();
+      }
+    } finally {
+      if (fillingGeneration === generation) {
+        fillingGeneration = -1;
+        reserveAudio(epoch);
+      }
+    }
+  }
+
+  // Keep a small, discardable margin in the normal bounded decoded cache.
+  // Only extend adjacent native playback. Never seek, cross a loop or
+  // schedule a source to build this reserve. A revision can replace it.
+  function reserveAudio(epoch) {
+    if (!interactiveCanvas() || closed || !playing || pending || activating || preparingCandidate
+      || pendingAdoption || seekingEpoch !== null || epoch !== transportEpoch || !scheduled.length
+      || state.revision !== activeRevision || nativeCursor?.revision !== activeRevision) return;
+    const end = loopRange()?.end ?? activeDuration;
+    const tail = scheduled.at(-1);
+    const cursor = nativeCursor.frame / state.sampleRate;
+    if (cursor >= end - 1 / state.sampleRate || cursor < tail.projectEnd - 1e-9
+      || cursor - tail.projectEnd > .15 || tail.contextEnd - audioContext.currentTime < .075
+      || nativeCursor.takeId !== tail.entry.takeId || containing(cursor)) return;
+    void demand(cursor, activeRevision, activeMode, epoch, false, undefined, undefined, end)
+      .catch(() => { /* Demand retries at the required position and reports any playback error. */ });
+  }
+
+  function maintainPlayback() {
+    const generation = sourceGeneration;
+    pruneScheduled();
+    if (!playing) return;
+    if (scheduled.length === 0) {
+      const loop = loopRange();
+      if (!loop && playhead >= activeDuration - 1e-9 && !pending) {
+        finishPlayback();
+        return;
+      }
+      setStatus("busy", "Buffering", `${activeRevision} · ${titleMode(activeMode)} held at ${formatTime(playhead)}`);
+    }
+    void fillAhead(generation, transportEpoch);
+  }
+
+  async function schedule(position, preserveDemand = false) {
+    sourceGeneration += 1;
+    if (!preserveDemand) cancelPending();
+    cancelScheduled();
+    playhead = Math.max(0, Math.min(position, activeDuration));
+    const loop = loopRange();
+    if (loop && playhead >= loop.end) playhead = loop.start;
+    if (!playing) { updateClock(); return; }
+    if (!loop && playhead >= activeDuration) { finishPlayback(); return; }
+    maintainPlayback();
+  }
+
+  async function play() {
+    if(revisionCommit){deferredTransport={type:"play"};return;}
+    // Decode each native PCM excerpt without independent rate conversion at
+    // its edges. The context performs continuous device-rate conversion after
+    // mixing, instead of restarting a resampling filter for every short chunk.
+    if (!audioContext) audioContext = new AudioContext({sampleRate: state.sampleRate});
+    if (audioContext.addEventListener && !audioContext.__audioCodeStateListener) {
+      audioContext.__audioCodeStateListener = true;
+      audioContext.addEventListener("statechange", () => {
+        if (!playing) return;
+        if (audioContext.state === "running") {
+          if (scheduled.length > 0) setPlayingStatus();
+          maintainPlayback();
+        }
+        else setStatus("busy", "Buffering", `${activeRevision} · audio device is ${audioContext.state}`);
+      });
+    }
+    await audioContext.resume();
+    if (closed) return;
+    if(unconfirmedMix){setStatus("error","Mix needs confirmation","Refresh mix state before resuming playback");return;}
+    if (unconfirmedCandidate) {
+      try {
+        const candidate = unconfirmedCandidate;
+        const receipt = await requestJson("/api/candidate", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({clientId, revision:candidate.revision, action:"status"}),
+        });
+        if (receipt.status?.state === "applied") {
+          const session = receipt.status.application.session;
+          currentTakes.set(targetKey(candidate.revision, "interactive", INTERACTIVE_PROFILE), session.takeId);
+          adoptTarget(candidate, "interactive", INTERACTIVE_PROFILE, "approximate", session.durationFrames/session.sampleRate);
+        }
+        unconfirmedCandidate = undefined;
+        failedCandidateRevision = undefined;
+      } catch (error) {
+        setStatus("error", "Connection interrupted", error.message);
+        return;
+      }
+    }
+    if (requestedMode !== activeMode || state.revision !== activeRevision) {
+      await maybeActivateLatest();
+      if (requestedMode !== activeMode || state.revision !== activeRevision) return;
+    }
+    if (playing) return;
+    playing = true;
+    await schedule(playhead >= activeDuration ? 0 : playhead);
+  }
+  function pause() {
+    if (revisionCommit) { deferredTransport = {type:"pause"}; return; }
+    adoptPendingCandidate();
+    if (!playing) return;
+    playhead = currentTime();
+    playing = false;
+    sourceGeneration += 1;
+    transportEpoch += 1;
+    cancelPending();
+    void requestJson("/api/cancel", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clientId, transportEpoch }),
+    }).catch(() => {});
+    cancelScheduled();
+    if(unconfirmedCandidate)setStatus("error", "Connection interrupted", "Revision application could not be confirmed; retry playback after reconnecting");
+    else setStatus("ready", "Paused", `${activeRevision} · ${titleMode(activeMode)} held at ${formatTime(playhead)}`);
+    updateClock();
+  }
+  function finishPlayback() {
+    playing = false;
+    playhead = activeDuration;
+    cancelScheduled();
+    setStatus("ready", "Complete", "Replay uses the decoded resident excerpt for the active mode");
+    updateClock();
+  }
+  async function seek(position, replay = false) {
+    if (revisionCommit) { deferredTransport = {type:"seek", position, replay}; return; }
+    adoptPendingCandidate();
+    const destination = Math.max(0, Math.min(position, activeDuration));
+    const residentReplay = replay && activeMode === "interactive" && containing(destination);
+    const epoch = residentReplay ? transportEpoch : ++transportEpoch;
+    if (activeMode === "interactive" && audioContext && destination < activeDuration) {
+      seekingEpoch = epoch;
+      if (!residentReplay) cancelPending();
+      try {
+        await demand(destination, activeRevision, activeMode, epoch, !replay);
+        if (epoch !== transportEpoch) return;
+        auditionStart = destination;
+        playhead = destination;
+        seekingEpoch = null;
+        if (playing) await schedule(destination, !!residentReplay); else updateClock();
+      } catch (error) {
+        if (!(error instanceof SupersededError) && epoch === transportEpoch) {
+          setStatus("error", "Seek failed", `${error.message} · current playback remains active`);
+          updateClock();
+        }
+      } finally {
+        if (seekingEpoch === epoch) seekingEpoch = null;
+        if (playing) maintainPlayback();
+      }
+      return;
+    }
+    auditionStart = destination;
+    playhead = destination;
+    if (playing) await schedule(playhead); else updateClock();
+  }
+
+  const replay = () => seek(loopRange()?.start ?? (activeMode === "interactive" ? auditionStart : 0), true);
+
+  function receiveState(update) {
+    if (closed) return;
+    if (update.protocol !== "excerpt-player-v22") {
+      setStatus("error", "Protocol mismatch", "Reload the player and dev server together");
+      return;
+    }
+    state = validateState(update);
+    if (update.buildStatus === "building") setStatus("busy", "Building", `Generation ${update.generation} is evaluating…`);
+    else if (update.buildStatus === "error") setStatus("error", "Build failed", `${update.buildError?.message ?? "Unknown error"} · ${activeRevision} remains playable`);
+    else if (update.revision !== activeRevision) void maybeActivateLatest();
+    else if (update.semanticNoop) setStatus("ready", "No audio change", `${activeRevision} remains active`);
+    else if (update.renderStatus === "rendering") setStatus("busy", "Rendering", `${update.renderRevision} native work in progress…`);
+    else if (update.renderStatus === "error" && update.error) setStatus("error", "Render failed", update.error.message);
+  }
+
+  async function initialize() {
+    const capability = new URLSearchParams(location.hash.slice(1)).get("bootstrap");
+    if (capability) {
+      await requestJson("/api/bootstrap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ capability }),
+      });
+      history.replaceState(null, "", `${location.pathname}${location.search}`);
+    }
+    state = validateState((await requestJson("/api/state")).state);
+    if (closed) return;
+    if (state.protocol !== "excerpt-player-v22") throw new Error("dev player protocol mismatch");
+    listeningPolicy = listeningPolicyForProject(state.projectPath) === "stable" ? "stable" : "responsive";
+    requestedMode = initialMode ?? state.initialPlaybackMode;
+    activeMode = requestedMode;
+    activeProfile = profileFor(activeMode);
+    activeAccuracy = activeMode === "exact" ? "exact" : "approximate";
+    activeRevision = state.revision;
+    activeDuration = state.durationSeconds;
+    updateModeReadout();
+    setStatus("ready", "Project ready", `Press Play to listen in ${titleMode(activeMode)} mode`);
+    publishDebug();
+    updateClock();
+    events = new EventSource(basePath + "/api/events");
+    events.addEventListener("state", (event) => {
+      try { receiveState(JSON.parse(event.data)); }
+      catch (error) { setStatus("error", "Invalid server state", error.message); }
+    });
+    events.onerror = () => setStatus("error", "Connection interrupted", "Reconnecting to the dev session…");
+  }
+
+  function selectMode(mode) {
+    if (revisionCommit) { deferredTransport = {type:"mode", mode}; return; }
+    adoptPendingCandidate();
+    requestedMode = mode;
+    transportEpoch += 1;
+    cancelPending();
+    updateModeReadout();
+    void maybeActivateLatest();
+  }
+
+  const timer = setInterval(updateClock, 33);
+  publish();
+  const ready = initialize().catch((error) => setStatus("error", "Connection failed", error.message));
+  const command = (action) => Promise.resolve().then(() => {
+    if (closed || !state) return;
+    return action();
+  }).catch(error => setStatus("error", "Playback failed", error.message));
+  return {
+    ready,
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+    currentTime,
+    // Read only already decoded PCM. Never fetch, retain a buffer or schedule
+    // extra playback to paint a Canvas overview. Blank bins are still unloaded.
+    peaks(end) {
+      const result = new Float32Array(200);
+      if (!snapshot?.takeId || !(end > 0)) return result;
+      for (const entry of excerpts) {
+        if (entry.takeId !== snapshot.takeId || entry.revision !== snapshot.revision || entry.start >= end) continue;
+        const buffer = entry.buffer;
+        for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+          const samples = buffer.getChannelData(channel);
+          const stride = Math.max(1, Math.ceil(samples.length / 24000));
+          for (let i = 0; i < samples.length; i += stride) {
+            const bin = Math.floor((entry.start + i / buffer.sampleRate) / end * result.length);
+            if (bin >= result.length) break;
+            result[bin] = Math.max(result[bin], Math.abs(samples[i]));
+          }
+        }
+      }
+      return result;
+    },
+    selectListeningPolicy: policy => {
+      if (closed || playing || activating || revisionCommit || !state || !["responsive", "stable"].includes(policy)) return false;
+      listeningPolicy = policy;
+      publishDebug(); publish();
+      return true;
+    },
+    play: () => command(play),
+    pause: () => { if (!closed) pause(); },
+    seek: (position) => Number.isFinite(position) ? command(() => seek(position)) : Promise.resolve(),
+    replay: () => command(replay),
+    selectMode: (mode) => { if (['exact','fast','interactive'].includes(mode) && state && !closed) selectMode(mode); },
+    setLoop: (range) => {
+      if (closed || !state) return;
+      if (range && (!Number.isFinite(range.start) || !Number.isFinite(range.end)
+        || range.start < 0 || range.end <= range.start || range.end > activeDuration)) throw new Error('Invalid loop range');
+      loop = range ? Object.freeze({...range}) : null;
+      publish();
+      if (playing) void command(() => seek(currentTime(), true));
+    },
+    readMix: () => changeMix('state'),
+    applyMix: (expectedGeneration,adjustments) => changeMix('apply',expectedGeneration,adjustments),
+    rebuild: () => command(() => requestJson('/api/rebuild', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:'{}',
+    })),
+    destroy: async () => {
+      if (closed) return;
+      closed = true;
+      playing = false;
+      sourceGeneration += 1;
+      transportEpoch += 1;
+      clearInterval(timer);
+      events?.close();
+      cancelPending();
+      cancelScheduled();
+      excerpts.length = 0;
+      currentTakes.clear();
+      playbackDurations.clear();
+      listeners.clear();
+      const release = requestJson('/api/release', {method:'POST', keepalive:true,
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({clientId})}).catch(() => {});
+      await Promise.allSettled([audioContext?.close(), release]);
+    },
+  };
+}
