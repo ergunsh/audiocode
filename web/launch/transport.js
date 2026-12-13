@@ -4,7 +4,7 @@ import { shape } from './sound.js';
 // All sources in a mix share a context and start time.
 export const clock = t => Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
 
-export function transport(button, { display, status }) {
+export function transport(button, { display, status, beforePlay }) {
   let context, duration=0, position=0, region, sources=[], start, frame;
   let revision=0, loading=false, requests=new Map(), abort=new AbortController();
   let levels=[], urls=[], needed=[], featured, song, sound;
@@ -79,6 +79,7 @@ export function transport(button, { display, status }) {
     });
   }
   async function play() {
+    beforePlay?.();
     const token=++revision;
     loading=true;
     button.setAttribute('aria-label','Pause '+button.dataset.song);

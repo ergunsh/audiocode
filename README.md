@@ -4,6 +4,8 @@ Make music with your coding agent. Describe a track, listen in the local
 companion and ask for changes. Your agent writes the music in TypeScript.
 The native engine renders the score and exports a stereo 24-bit WAV on request.
 
+[Try Canvas](https://audiocode.dev/#listen) · [Read the docs](https://audiocode.dev/docs/)
+
 ## Start with your agent
 
 Paste this into your coding agent in an empty folder.
@@ -104,10 +106,15 @@ npm run preview:launch
 ```
 
 Open the printed loopback address. **Docs** opens the guides, recipes and
-searchable TypeScript reference. Each page has a Markdown version. Play
-Night Ferry, Neap Tide or Side Street and try the Canvas controls for each
-song. **Show score** and the WAV follow the selected phrase. Changes to
-the sound controls and listening mix stay in the preview. **Copy prompt** gives your agent the music request and a workspace
+searchable TypeScript reference. Each page has a Markdown version.
+
+Play the full Surge recording, then switch between Tunnel, Steel and Surge
+in the eight-bar Canvas loop. Adjust Grit, Rumble, Pulse and Hats while it
+plays. **Show score** reflects the current balance. **Loop WAV** downloads
+the selected pattern at its starting balance. Night Ferry, Neap Tide and
+Side Street each offer a different set of Canvas controls.
+
+**Copy prompt** gives your agent the music request and a workspace
 skill install command. **Terminal** uses `npx skills use` to launch a single
 session with an installed Codex CLI or Claude Code.
 The first run may ask to install the skills CLI. Your own agent handles

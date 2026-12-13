@@ -6,7 +6,7 @@ import '@/features/canvas/surface.css';
 import { SignalPlot } from '@/features/canvas/Visuals';
 import { WaveformLoop } from '@/features/canvas/WaveformLoop';
 import { playGrid } from './grid.js';
-import { sameSound, shape } from './sound.js';
+import { balanceGain, sameSound, shape } from './sound.js';
 
 const rate=48000;
 const seconds=t=>Number(t.toFixed(2))+' s';
@@ -17,7 +17,7 @@ const scope=createRoot(document.querySelector('#scope'));
 // Keep the original bounds when auditioning a slice inside the waveform.
 function useSignal(track,variant,sound,fetchAudio,from,to){
   const [measured,setMeasured]=useState();
-  const original=sameSound(sound,variant.values);
+  const original=!!track.balance||sameSound(sound,variant.values);
   useEffect(()=>{
     if(original)return;
     let cancelled=false,worker;
@@ -49,6 +49,10 @@ function useSignal(track,variant,sound,fetchAudio,from,to){
     const timer=setTimeout(measure,80);
     return ()=>{cancelled=true;clearTimeout(timer);worker?.terminate();};
   },[track,variant,sound,original,from,to,fetchAudio]);
+  if(track.balance){
+    const gain=balanceGain(track.balance[track.partIndex],sound,variant.values);
+    return {data:Object.fromEntries(Object.entries(variant.signal).map(([key,bins])=>[key,bins.map(v=>v*gain)]))};
+  }
   if(original)return {data:variant.signal};
   if(measured?.variant===variant && sameSound(sound,measured.sound))return measured;
   return {data:measured?.variant===variant && measured.data || variant.signal,pending:true};
@@ -56,7 +60,7 @@ function useSignal(track,variant,sound,fetchAudio,from,to){
 
 function Scope({track,variant,sound,fetchAudio,control}){
   const [type,setType]=useState(track.panel.plots[0]);
-  const {start,end}=track.sections[track.focus];
+  const {start,end}=track.passage??track.sections[track.focus];
   const from=Math.round(start*rate),to=Math.round(end*rate);
   const {data,pending,error}=useSignal(track,variant,sound,fetchAudio,from,to);
   const part=track.lanes[track.partIndex].label;

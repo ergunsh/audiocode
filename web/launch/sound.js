@@ -2,6 +2,13 @@
 // remain the original Canvas takes. Both the player and scope use this graph.
 export const sameSound = (a,b) => Object.keys(a).every(key=>a[key]===b[key]);
 
+// Each lane is rendered at its authored starting balance, including its
+// pattern-specific trim. Apply only the knob delta to that recording.
+export function balanceGain(key,sound,initial){
+  if(!(key in initial))return 1;
+  return sound[key]===-60?0:10**((sound[key]-initial[key])/20);
+}
+
 // A two-bar, eight-beat gain pattern repeats over the horn passage. A mono
 // control buffer shares the stem's audio clock, offset and loop boundaries.
 // Only this control signal changes while drawing. Smooth the steps to avoid clicks.

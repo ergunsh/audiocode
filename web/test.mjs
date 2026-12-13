@@ -10,6 +10,7 @@ import { scratchDirectory } from '../verification/support/workspace.mjs';
 import { addStock } from '../dist/stock.js';
 import { localSkill } from './launch/skill.mjs';
 import { docsPreview } from './launch/vite.config.mjs';
+import { checkSurge } from './launch/surge.test.mjs';
 import { checkDocs } from './launch/docs/test.mjs';
 import { render } from '../dist/index.js';
 import { compileProjectIr } from '../dist/ir.js';
@@ -90,17 +91,21 @@ async function checkLaunch() {
   try {
     const origin = 'http://127.0.0.1:' + site.httpServer.address().port;
     await browser('open', origin + '/');
-    for (const width of [320, 390, 768, 1024, 1440]) {
-      await browser('set', 'viewport', String(width), '850');
-      assert(await evaluate('document.body.scrollWidth <= innerWidth'));
-      assert(await evaluate(`(() => {
-        const knobs=[...document.querySelectorAll('#editor [role=slider]')];
-        const plot=document.querySelector('#scope .visual-plot').getBoundingClientRect();
-        return knobs.length===3 && plot.width>200 && knobs.every(el=>{
-          const r=el.getBoundingClientRect();
-          return r.width>65 && r.right<=innerWidth && (r.left>=plot.right || r.top>=plot.bottom);
-        });
-      })()`),'Canvas controls must fit at '+width);
+    assert.equal(await evaluate("document.querySelector('.songs [aria-pressed=true] b').textContent"),'Surge');
+    for (const count of [4,3]) {
+      if(count===3)await browser('click','.songs button:nth-child(2)');
+      for (const width of [320, 390, 768, 1024, 1440]) {
+        await browser('set', 'viewport', String(width), '850');
+        assert(await evaluate('document.body.scrollWidth <= innerWidth'));
+        assert(await evaluate(`(() => {
+          const knobs=[...document.querySelectorAll('#editor [role=slider]')];
+          const plot=document.querySelector('#scope .visual-plot').getBoundingClientRect();
+          return knobs.length===${count} && plot.width>200 && knobs.every(el=>{
+            const r=el.getBoundingClientRect();
+            return r.width>65 && r.right<=innerWidth && (r.left>=plot.right || r.top>=plot.bottom);
+          });
+        })()`),'Canvas controls must fit at '+width);
+      }
     }
     assert(!hits.some(path => /(?:wav|mp3|flac)$|compiler\.js|engine\.wasm/.test(path)));
     const directory = origin + '/.well-known/agent-skills/';
@@ -139,7 +144,7 @@ async function checkLaunch() {
     await evaluate('navigator.clipboard.writeText=async()=>{throw Error("unavailable")}');
     await browser('click','#copy');
     await wait("getSelection().toString().includes('house track')");
-    assert.equal(await evaluate("document.querySelectorAll('.songs button').length"),3);
+    assert.equal(await evaluate("document.querySelectorAll('.songs button').length"),4);
     assert.equal(await evaluate("document.querySelectorAll('a[href*=blue-hour]').length"),0);
     // Inspect the browser's real scheduled audio and output gains. Preserve
     // the original Web Audio graph, including its native playback calls.
@@ -171,7 +176,7 @@ async function checkLaunch() {
       ],
     ];
     const previews=()=>new Set(hits.filter(path=>path.endsWith('.mp3'))).size;
-    const played="document.querySelector('#play').classList.contains('playing') && Number(document.querySelector('.wave input').value)>.2";
+    const played="document.querySelector('#play').classList.contains('playing') && Number(document.querySelector('.demo > .deck input').value)>.2";
     // Positive-only and negative-only sums bound every mute/solo combination,
     // including intermediate gains during a crossfade. Use decoded samples.
     async function checkMix(masterIndex, partIndices) {
@@ -192,7 +197,7 @@ async function checkLaunch() {
       })()`),'every selectable listening mix needs headroom');
     }
     for (const [index,[file,title,last,count]] of examples.entries()) {
-      await browser('click', '.songs button:nth-child('+(index+1)+')');
+      await browser('click', '.songs button:nth-child('+(index+2)+')');
       const code=await readFile(file,'utf8');
       await addStock(output,code.match(/^\/\/ audiocode samples add (.+)$/m)[1].split(' '));
       assert.equal(await evaluate("document.querySelector('#download').download"),title+'.wav');
@@ -212,8 +217,8 @@ async function checkLaunch() {
       await wait(played);
       assert.equal(previews(),index*6+1);
       await browser('click','#play');
-      await browser('click','.wave input');
-      assert(await evaluate("Number(document.querySelector('.wave input').value)>4"));
+      await browser('click','.demo > .deck input');
+      assert(await evaluate("Number(document.querySelector('.demo > .deck input').value)>4"));
       await browser('click','.ruler button:nth-child(2)');
       const start=await evaluate("Number(document.querySelector('.parts input').value)");
       if(title==='Felt Room')assert(Math.abs(start-480/76)<.01);
@@ -243,7 +248,7 @@ async function checkLaunch() {
     // Choose a phrase in each score. Its actual AuditionCanvas is also the
     // native reference for the web demo, including the selected download.
     for (const [index,[file,title]] of examples.entries()) {
-      await browser('click','.songs button:nth-child('+(index+1)+')');
+      await browser('click','.songs button:nth-child('+(index+2)+')');
       const {auditionCanvas:canvas,patterns}=await import('../'+file);
       const {label}=canvas.controls[0];
       const options=patterns?.map(p=>p.label)??canvas.controls[0].options;
@@ -289,8 +294,8 @@ async function checkLaunch() {
       await wait("starts.length===8 && starts.at(-1).gain.value>.99 && starts["+solo+"].gain.value<.01");
       await checkMix(0,parts.map(i=>i===solo?7:i));
       await browser('click','#play');
-      await browser('click','.songs button:nth-child('+((index+1)%3+1)+')');
-      await browser('click','.songs button:nth-child('+(index+1)+')');
+      await browser('click','.songs button:nth-child('+((index+1)%3+2)+')');
+      await browser('click','.songs button:nth-child('+(index+2)+')');
       assert(await evaluate("document.querySelector('.choices button:last-child').getAttribute('aria-pressed')==='true' && document.querySelector('.save').getAttribute('aria-pressed')==='true'"));
       assert.equal(await evaluate("document.querySelector('#download').download"),title+' - '+options[2]+'.wav');
       await browser('click','.save');
@@ -298,7 +303,7 @@ async function checkLaunch() {
     // Audition controls operate on the selected stem. The original variation's
     // WAV remains native when a listener saves their own settings.
     for (const [index,[file]] of examples.entries()) {
-      await browser('click','.songs button:nth-child('+(index+1)+')');
+      await browser('click','.songs button:nth-child('+(index+2)+')');
       const {auditionCanvas:canvas}=await import('../'+file);
       const part=canvas.controls[0].label;
       const grid=alternate && index>0;
@@ -398,8 +403,8 @@ async function checkLaunch() {
       else assert(await evaluate('starts.slice(0,5).every(s=>s.at===starts[0].at) && starts.slice(5).filter(s=>s.loop).length<=2'));
       assert.equal(await evaluate("document.querySelector('#download').href"),wav);
       await browser('click','.save');
-      await browser('click','.songs button:nth-child('+((index+1)%3+1)+')');
-      await browser('click','.songs button:nth-child('+(index+1)+')');
+      await browser('click','.songs button:nth-child('+((index+1)%3+2)+')');
+      await browser('click','.songs button:nth-child('+(index+2)+')');
       await wait(measured);
       assert.equal(await evaluate(chart),edited,'restore the processed plot with the saved controls');
       await browser('click','.save');
@@ -443,8 +448,9 @@ async function checkLaunch() {
       }
       await browser('click','#play');
     }
+    await checkSurge(outDir,{browser,evaluate,wait});
     const assets=await readdir(outDir);
-    assert.equal(assets.filter(path=>path.endsWith('.wav')).length,9);
+    assert.equal(assets.filter(path=>path.endsWith('.wav')).length,13);
     assert(!assets.some(path=>path.endsWith('.flac')));
     assert(await evaluate("Array.from(document.querySelectorAll('nav a')).every(a=>!a.hash||document.getElementById(a.hash.slice(1)))"));
     assert(!hits.some(path=>path.includes('/api/')||path.endsWith('engine.wasm')));

@@ -1,12 +1,15 @@
 import './prompt.js';
 import { renderCanvas } from './canvas.jsx';
-import { sameSound } from './sound.js';
+import { balanceGain, sameSound } from './sound.js';
 
 const tracks = __TRACKS__;
 const play = document.querySelector('#play');
 const songs = document.querySelector('.songs');
-const seek = document.querySelector('.wave input');
-const time = document.querySelector('output');
+const seek = document.querySelector('.demo > .deck input');
+const time = document.querySelector('.demo > .deck output');
+const recording = document.querySelector('.recording');
+const fullSeek = recording.querySelector('input');
+const fullTime = recording.querySelector('output');
 const message = document.querySelector('#message');
 const expand = document.querySelector('.code-head button');
 const music = document.querySelector('#music code');
@@ -29,18 +32,50 @@ const saved=new Map();
 let selected=0;
 let track, section, region, slice, previous, sound, rows=[], pending='';
 const player=transport(play,{
-  display, status(text) {pending=text; describe();}
+  display, status(text) {pending=text; describe();},
+  beforePlay(){if(track.full)full.stop();}
 });
+const full=transport(document.querySelector('#full-play'),{
+  beforePlay:()=>player.stop(),
+  display(t){
+    if(!track?.full)return;
+    const {duration}=track.full;
+    fullSeek.value=t;
+    fullSeek.setAttribute('aria-valuetext',clock(t)+' of '+clock(duration));
+    recording.querySelector('#full-progress rect').setAttribute('width',960*t/duration);
+    fullTime.textContent=clock(t)+' / '+clock(duration);
+  },
+  status(text){if(text)fullTime.textContent=text;},
+});
+fullSeek.oninput=()=>full.seek(+fullSeek.value);
+function setupRecording(){
+  recording.hidden=!track.full;
+  document.querySelector('#play + .deck-label').hidden=!track.full;
+  if(!track.full)return;
+  recording.querySelector('#opening').textContent=track.full.request;
+  recording.querySelector('#full-signal').setAttribute('d',wavePath(track.full.peaks));
+  const wav=recording.querySelector('#master-wav');
+  wav.href=track.full.name;
+  wav.download=track.title+'.wav';
+  fullSeek.max=track.full.duration;
+  full.load(track.full,[track.full.name],[]);
+  // Match the headroom of the interactive loop without changing the WAV.
+  void full.mix([10**(-6/20)],[0],{});
+}
 
 // Only display tokens from the score. Never insert source as HTML.
 function baseline(){return track.variants[selected].values;}
+function target(){return track.passage??track.sections[track.focus];}
 function showSource(full) {
   expand.textContent = full ? 'Hide score' : 'Show score';
   music.parentElement.hidden = !full;
   expand.setAttribute('aria-expanded',String(full));
   music.replaceChildren();
   if (!full) return;
-  const code = track.bank ? track.code.replace('patterns[0]!.patch','patterns['+selected+']!.patch') : track.code.replace('const initial = { variation: 0 };','const initial = { variation: '+selected+' };');
+  const code = track.balance ? track.code.replace(/const initial = .*?;/,
+    'const initial = { pattern: '+selected+', '+Object.entries(sound).map(([k,v])=>k+': '+v).join(', ')+' };')
+    : track.bank ? track.code.replace('patterns[0]!.patch','patterns['+selected+']!.patch')
+    : track.code.replace('const initial = { variation: 0 };','const initial = { variation: '+selected+' };');
   const tokens = /\/\/[^\n]*|"[^"\n]*"|`[^`]*`|\b(?:const|export|default|import|from)\b|\b\w+(?=\()/g;
   let offset = 0;
   for (const match of code.matchAll(tokens)) {
@@ -73,7 +108,7 @@ function display(t){
   for(const slider of [seek,scrub])slider.setAttribute('aria-valuetext',clock(t)+' of '+clock(track.duration));
   document.querySelector('#progress rect').setAttribute('width',960*t/track.duration);
   cursor.style.left=(100*t/track.duration)+'%';
-  const {start,end}=track.sections[track.focus];
+  const {start,end}=target();
   const progress=t>=start && t<end ? (t-start)/(end-start) : -1;
   scope.style.setProperty('--position',progress<0?'-100%':100*progress+'%');
   const {type}=track.panel.control;
@@ -90,7 +125,7 @@ function display(t){
 function setLoop(next){
   region=next;
   loop.setAttribute('aria-pressed',String(!!region));
-  const range=slice??track.sections[track.focus];
+  const range=slice??target();
   focus.style.left=100*range.start/track.duration+'%';
   focus.style.width=100*(range.end-range.start)/track.duration+'%';
   describe();
@@ -99,13 +134,13 @@ function jump(t){
   const destination=track.sections.find(s=>t<s.end)??track.sections.at(-1);
   const changed=!!slice;
   slice=null;
-  setLoop(region?destination:null);
+  setLoop(region?track.passage??destination:null);
   player.seek(t,region);
   if(changed)updatePanel();
 }
 loop.onclick=()=>{
   slice=null;
-  setLoop(region?null:section);
+  setLoop(region?null:track.passage??section);
   player.seek(player.now(),region);
   updatePanel();
 };
@@ -122,15 +157,19 @@ function mix(audition=null){
     buttons[0].setAttribute('aria-pressed',String(mute));
     buttons[1].setAttribute('aria-pressed',String(selected));
     plot.classList.toggle('quiet',!audible);
-    return Number(changed&&audible);
+    return Number(audible);
   });
   describe();
-  // The masters come first, then the five original parts. Each additional
-  // choice needs just one replacement part when the listener is mixing.
-  const count=track.variants.length;
-  const values=Array(count+rows.length+count-1).fill(0);
+  // A balance panel keeps all patterns on the same clock, including the
+  // currently silent ones. Other songs start with a single native master.
+  const count=track.balance?0:track.variants.length;
+  const values=Array(count+rows.length+track.variants.length-1).fill(0);
   const indices=rows.map((_,i)=>i===track.partIndex && selected
     ? count+rows.length+selected-1 : count+i);
+  if(track.balance){
+    indices.forEach((index,i)=>values[index]=levels[i]*balanceGain(track.balance[i],sound,baseline()));
+    return void player.mix(values,Array.from(values.keys()),sound,audition);
+  }
   if(track.bank && !sameSound(sound,baseline()))indices[track.partIndex]=values.length;
   if(changed)indices.forEach((index,i)=>values[index]=levels[i]);
   else values[selected]=1;
@@ -188,6 +227,7 @@ function updatePanel(){
     el.setAttribute('aria-label','Play '+track.variants[i].label+(i===favorite?.index?', saved':''));
   });
   resetSound.disabled=sameSound(sound,baseline());
+  if(track.balance && !music.parentElement.hidden)showSource(true);
   renderCanvas({track,variant,sound,fetchAudio:player.fetchAudio,adjust,control:{
     selection:slice,
     select(range){
@@ -210,7 +250,8 @@ function updatePanel(){
 function refreshChoice(){
   const variant=track.variants[selected];
   download.href=variant.name;
-  download.download=track.title+(selected?' - '+variant.label:'')+'.wav';
+  download.querySelector('span').textContent=track.full?'Loop WAV':'Source WAV';
+  download.download=track.full?track.title+' - '+variant.label+' loop.wav':track.title+(selected?' - '+variant.label:'')+'.wav';
   download.title='Download '+variant.label+' without listening adjustments';
   download.setAttribute('aria-label','Download '+track.title+' '+variant.label+' WAV without listening adjustments');
   document.querySelector('#signal').setAttribute('d',wavePath(variant.peaks));
@@ -223,11 +264,11 @@ save.onclick=()=>{
   else saved.set(track,{index:selected,sound});
   updatePanel();
 };
-function audition(){
-  const changed=rows[track.partIndex];
+function audition(index=track.partIndex){
+  const changed=rows[index];
   changed.mute=false;
   if(rows.some(row=>row.solo))changed.solo=true;
-  setLoop(slice??track.sections[track.focus]);
+  setLoop(slice??target());
   mix(region);
 }
 function adjust(patch){
@@ -240,7 +281,7 @@ function adjust(patch){
     }else if(Object.keys(patch).length===1)tap=Object.values(patch)[0];
   }
   sound={...sound,...patch};
-  audition();
+  audition(track.balance?.indexOf(Object.keys(patch)[0]));
   if(tap!==undefined)void player.tapNote(tap);
   updatePanel();
 }
@@ -250,15 +291,15 @@ resetSound.onclick=()=>{
   updatePanel();
 };
 function setupCanvas(){
-  selected=saved.get(track)?.index??0;
+  selected=saved.get(track)?.index??track.initialChoice??0;
   sound=saved.get(track)?.sound??baseline();
   slice=previous=null;
-  setLoop(null);
-  const passage=track.sections[track.focus];
+  setLoop(track.passage??null);
+  const passage=target();
   const changed=rows[track.partIndex];
   changed.plot.classList.add("target");
   const part=track.lanes[track.partIndex].label;
-  document.querySelector('#instrument').textContent=part;
+  document.querySelector('#instrument').textContent=track.panel.choice??part;
   soloPart.setAttribute('aria-label','Hear '+part+' alone');
   soloPart.onclick=()=>{
     const active=changed.solo;
@@ -273,7 +314,9 @@ function setupCanvas(){
   focus.style.top=100*track.partIndex/rows.length+'%';
   focus.style.height=100/rows.length+'%';
   channels.children[track.partIndex].classList.add('affected');
-  ruler.children[track.focus].classList.add('affected');
+  track.sections.forEach((s,i)=>{
+    if(s.start>=passage.start && s.end<=passage.end)ruler.children[i].classList.add('affected');
+  });
   choices.replaceChildren();
   for(const [i,v] of track.variants.entries()){
     const option=document.createElement('button');
@@ -290,17 +333,21 @@ function setupCanvas(){
     };
     choices.append(option);
   }
-  const files=[...track.variants.map(v=>v.preview),...track.lanes.map(l=>l.src),
+  const files=[...track.variants.flatMap(v=>v.preview?[v.preview]:[]),...track.lanes.map(l=>l.src),
     ...track.variants.slice(1).map(v=>v.part.src)];
   const first=track.variants.length;
-  player.load(track,files,[first+track.partIndex,...track.variants.slice(1).map((_,i)=>first+rows.length+i)]);
+  player.load(track.full?{...track,title:track.title+' loop'}:track,files,
+    track.balance?[]:[first+track.partIndex,...track.variants.slice(1).map((_,i)=>first+rows.length+i)]);
+  if(region)player.seek(0,region,false);
   mix();
   refreshChoice();
 }
 function select(next){
   if(track===next)return;
   player.stop();
+  if(track?.full)full.stop();
   track=next;
+  setupRecording();
   section=null;
   [...songs.children].forEach((el,i)=>el.setAttribute('aria-pressed',String(tracks[i]===track)));
   seek.max=scrub.max=track.duration;
