@@ -13,6 +13,7 @@ import { resolveProject } from "./project-loader.js";
 import { build, manageCache, render } from "./runtime.js";
 import { addStock, stockLibrary } from "./stock.js";
 import { registry } from "./registry.js";
+import { buildDsp } from "./dsp-build.js";
 import { AudioCodeError, ms, sec } from "./units.js";
 
 let activeDevServer: WorkspaceServer | undefined;
@@ -71,6 +72,7 @@ const commandUsage: Readonly<Record<string, string>> = {
   guidance: "audiocode guidance [plan|apply|rollback] [directory] [--expect planId] [--skill directory] [--json]",
   cache: "audiocode cache [clean [--dry-run]] [--json]",
   check: "audiocode check [tsconfig.json] [--json]",
+  dsp: "audiocode dsp <effect.rs> --params key[,key...] [--pages number] [--json]",
   build: "audiocode build [project.ts] [--json]",
   render: "audiocode render <target> [project.ts] [--intent preview|analysis|inspection|export] [--quality preview|final] [--encoding wav-f32|wav-pcm24] [--sample-rate 44100|48000|96000] [--range all|seconds:start..end] [--tail auto|truncate|ms:duration] [--seed integer] [--summary] [--json]",
   dev: "audiocode dev [file-or-directory] [--reuse] [--no-open] [--port number] [--watch path ...] [--json]",
@@ -84,7 +86,12 @@ function help(command?: string): unknown {
   if (command && !Object.hasOwn(commandUsage, command)) throw new AudioCodeError("INVALID_COMMAND", `unknown command: ${command}; use audiocode --help`);
   return { ok: true, command: command ?? null,
     ...(command ? { usage: commandUsage[command] } : { usage: "audiocode <command> [options]", commands: commandUsage }),
-    guidance: "Use audiocode docs --json for installed topics and recipes. Help never evaluates a project, starts a server or creates files.",
+    ...(command === "dsp" ? {
+      experimental: true,
+      guidance: "Experimental. Compiling a processor requires rustc with the wasm32-unknown-unknown target. Run audiocode docs dsp --json for setup and playable examples.",
+    } : {
+      guidance: "Use audiocode docs --json for installed topics and recipes. Help never evaluates a project, starts a server or creates files.",
+    }),
   };
 }
 function renderSummary(result: Awaited<ReturnType<typeof render>>): unknown {
@@ -112,6 +119,11 @@ async function main(): Promise<unknown> {
   }
   if (args.includes("--help") || args.includes("-h")) return help(command);
   const { positionals, flags } = splitArguments(process.argv.slice(3));
+  if (command === "dsp") {
+    if (positionals.length !== 1 || !flags.has("--params") || [...flags.keys()].some(k => !["--params","--pages","--json"].includes(k))
+      || [...flags.values()].some(v => v.length > 1)) throw new AudioCodeError("INVALID_COMMAND", commandUsage.dsp!);
+    return buildDsp(positionals[0]!, flags.get("--params")![0]!, Number(flags.get("--pages")?.[0] ?? 4));
+  }
   if (command === "guidance") {
     if (positionals.length > 2 || [...flags.keys()].some(flag => !["--json", "--expect", "--skill"].includes(flag)) || [...flags.values()].some(values => values.length > 1)) throw new AudioCodeError("INVALID_COMMAND", "audiocode guidance [plan|apply|rollback] [project-directory] [--expect planId] [--skill directory] [--json]");
     return agentGuidance(positionals[0], positionals[1], { ...(flags.get("--expect")?.[0] ? { expected: flags.get("--expect")![0] } : {}), ...(flags.get("--skill")?.[0] ? { skill: flags.get("--skill")![0] } : {}) });
@@ -218,7 +230,7 @@ async function main(): Promise<unknown> {
     const root = projectPath ? resolve(projectPath, "..") : process.cwd();
     return registry(root).import(source, { as: logicalName });
   }
-  throw new AudioCodeError("INVALID_COMMAND", "supported commands: init, docs, skill, guidance, cache, check, build, render, dev, progress, canvas, dev-status, dev-attach, samples stock/add/import");
+  throw new AudioCodeError("INVALID_COMMAND", "supported commands: init, docs, skill, guidance, cache, check, dsp, build, render, dev, progress, canvas, dev-status, dev-attach, samples stock/add/import");
 }
 
 try {

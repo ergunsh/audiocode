@@ -8,6 +8,15 @@ const root = resolve('.'), output = resolve('dist/agent-docs');
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await cp('consumer', output, { recursive: true });
+// Ship only reviewed source files. A local render or Canvas receipt in the
+// example directory must never become part of a package.
+for (const [recipe,effect] of [['glasshouse','glass'],['double-take','oxide']]) {
+  const folder = resolve(output, 'recipes',recipe);
+  await mkdir(folder, {recursive:true});
+  for (const name of ['song.ts',recipe==='glasshouse'?'panel.ts':'reels.ts',effect+'.rs',effect+'.dsp.ts']) {
+    await cp(resolve('examples',recipe,name),resolve(folder,name));
+  }
+}
 const voiceCapabilities = JSON.parse(await readFile('packages/sdk/src/voice-capabilities.json', 'utf8'));
 const synthesisPath = resolve(output, 'topics/synthesis.md');
 await writeFile(synthesisPath, (await readFile(synthesisPath, 'utf8')) + '\n## Native voice graph node admission\n\n' +
@@ -40,7 +49,7 @@ await writeFile(resolve(output,'index.json'),indexText+'\n');
 await writeFile(resolve(output,'symbols.json'),JSON.stringify(symbols)+'\n');
 const files = {};
 for (const name of (await readdir(output,{recursive:true})).sort()) {
-  if (!/\.(md|json|ts|mjs)$/.test(name)) continue;
+  if (!/\.(md|json|ts|mjs|rs)$/.test(name)) continue;
   files[name] = semanticHash(await readFile(resolve(output,name),'utf8'));
 }
 await writeFile(resolve(output,'manifest.json'), JSON.stringify({schemaVersion:1, packageVersion, buildIdentity, docIdentity:semanticHash(files), files},null,2)+'\n');

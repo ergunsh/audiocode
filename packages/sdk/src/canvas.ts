@@ -8,7 +8,7 @@ interface Axis {
   readonly values: readonly number[];
 }
 export type SoloTarget = { readonly kind: "pattern" | "bus" | "clip" | "graph"; readonly id: string };
-export type Control = {
+export type Control<Key extends string = string> = {
   readonly id: string;
   /** Optional association for a human-readable name in the listening mix. */
   readonly kind?: SoloTarget["kind"];
@@ -17,6 +17,12 @@ export type Control = {
   readonly label: string;
   readonly title: string;
 } & (
+  | (CanvasPanel & {
+      /** @experimental A sandboxed view of values owned by standard controls. */
+      readonly type: "Panel";
+      /** Local names inside the frame mapped to keys owned by native controls. */
+      readonly bind: Readonly<Record<string, Key>>;
+    })
   | { readonly type: "Pad"; readonly x: Axis; readonly y: Axis }
   | { readonly type: "Knobs"; readonly knobs: readonly (Axis & { readonly label: string })[] }
   | { readonly type: "Decay" | "Slider" | "Knob"; readonly axis: Axis }
@@ -48,7 +54,19 @@ export type CanvasLayout = string | CanvasView
   | { readonly type: "Text"; readonly text: string }
   | { readonly type: "Button"; readonly label: string; readonly patch: Values };
 
+/** @experimental Self-contained HTML for the local companion. See audiocode docs dsp. */
+export interface CanvasPanel {
+  readonly title: string;
+  readonly html: string;
+  readonly height: number;
+}
+
+export type NativeControl = Exclude<Control, {type:"Panel"}>;
+/** @experimental Custom panel bindings may change between releases. */
+export type PanelControl = Extract<Control, {type:"Panel"}>;
+
 export interface CanvasSpec {
+  readonly panel?: CanvasPanel;
   readonly loopBars?: readonly [number, number];
   readonly controls: readonly Control[];
   readonly layout?: CanvasLayout;
@@ -113,6 +131,9 @@ export function soundLabel(spec: CanvasSpec, values: Values): string {
 
 export function keysFor(control: Control): string[] {
   switch (control.type) {
+    // Enumerate each score key once across the Canvas. A panel only references
+    // existing keys, even when it shows a subset of a native group.
+    case "Panel": return [];
     case "Pad": return [control.x.key, control.y.key];
     case "Knobs": return control.knobs.map(knob => knob.key);
     case "Knob":
@@ -156,11 +177,22 @@ function validSolo(value: unknown): boolean {
     return true;
   });
 }
+function validPanel(v: Record<string, unknown>) {
+  return label(v.title,64) && typeof v.html === "string" && !!v.html.trim() && v.html.length <= 64_000 &&
+    Number.isInteger(v.height) && Number(v.height) >= 80 && Number(v.height) <= 720;
+}
+
 function validControl(c: unknown): c is Control {
   if (!object(c) || !id(c.id) || !label(c.label, 32) || !label(c.title, 96) ||
       ("kind" in c && !mixKind(c.kind)) || ("solo" in c && !validSolo(c.solo))) return false;
   const only = (...names: string[]) => fields(c, ["id","kind","solo","label","title","type",...names]);
   switch (c.type) {
+    case "Panel": {
+      if (!only("height","html","bind") || !validPanel(c) || !object(c.bind)) return false;
+      const entries = Object.entries(c.bind);
+      return entries.length > 0 && entries.length <= 32 && entries.every(([local,key]) => id(local) && id(key))
+        && new Set(Object.values(c.bind)).size === entries.length;
+    }
     case "Pad": return only("x","y") && axis(c.x) && axis(c.y);
     case "Knobs": return only("knobs") && list(c.knobs, 2, 6, k => axis(k, true));
     case "Knob":
@@ -184,6 +216,8 @@ export function validValues(controls: readonly Control[], value: unknown, partia
   const index = (key: string, length: number) =>
     Number.isInteger(value[key]) && Number(value[key]) >= 0 && Number(value[key]) < length;
   for (const c of controls) {
+    // Panels are additional views. Only the original control owns a value and its domain.
+    if (c.type === "Panel") continue;
     const keys = keysFor(c);
     if (partial && keys.every(k => !Object.hasOwn(value, k))) continue;
     count += keys.length;
@@ -204,6 +238,8 @@ export function validValues(controls: readonly Control[], value: unknown, partia
 
 export function validSpec(v: unknown): v is CanvasSpec {
   if (!object(v) || !Array.isArray(v.controls) || !v.controls.length || v.controls.length > 16) return false;
+  if (v.panel !== undefined && (!object(v.panel) || !fields(v.panel, ["title","html","height"]) ||
+    !validPanel(v.panel))) return false;
   if (v.loopBars !== undefined && (!Array.isArray(v.loopBars) || v.loopBars.length !== 2 ||
       !Array.from(v.loopBars).every(n => Number.isSafeInteger(n) && n > 0) || v.loopBars[1] < v.loopBars[0])) return false;
   const ids = new Set<string>(), keys = new Set<string>();
@@ -216,6 +252,10 @@ export function validSpec(v: unknown): v is CanvasSpec {
       if (keys.has(key)) return false;
       keys.add(key);
     }
+  }
+  // Forward references are legal, including in a different layout branch.
+  for (const c of controls) {
+    if (c.type === "Panel" && Object.values(c.bind).some(key => !keys.has(key))) return false;
   }
   const initial = v.initial;
   if (keys.size > 32 || !validValues(controls, initial)) return false;

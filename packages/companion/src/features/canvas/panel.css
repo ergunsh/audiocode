@@ -1,0 +1,30 @@
+.surface .project-panel { width:100%; display:block; border:0; border-radius:14px }
+.surface .composition > .project-panel { margin-bottom:22px }
+@media (max-height:760px) and (min-width:800px) {
+  .canvas-page .slot:has(.project-panel) { padding-block:14px }
+  .canvas-page .slot .composition > .project-panel { margin-bottom:12px }
+  .canvas-page .slot:has(.project-panel) .dial-wheel { width:min(94%,15dvh) }
+  .canvas-page .slot:has(.project-panel) .module-heading { margin-bottom:0 }
+  .canvas-page .slot:has(.project-panel) .dial-range button.quiet { height:26px }
+}
+
+/* Keep shared sliders in reach below a row of panels and dial banks. */
+@container page (min-width:800px) {
+  .layout-stack:has(.project-panel) > .module[data-control=Slider] {
+    display:grid; grid-template-columns:auto 1fr; gap:24px; align-items:center;
+  }
+  .layout-stack:has(.project-panel) > .module[data-control=Slider] .module-heading { margin:0 }
+  .layout-stack:has(.project-panel) > .module[data-control=Slider] .axis-slider {
+    display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:12px;
+    font:12px var(--mono); color:var(--dim);
+  }
+  .layout-stack:has(.project-panel) > .module[data-control=Slider] .axis-slider > div { display:contents }
+  .layout-stack:has(.project-panel) > .module[data-control=Slider] .axis-slider input { grid-area:1/2 }
+  @media (max-height:820px) {
+    .canvas-page .layout-stack:has(.project-panel) { gap:12px }
+    .canvas-page .layout-stack:has(>.module[data-control=Panel]) .dial-wheel { width:min(94%,14dvh) }
+    .canvas-page .layout-stack:has(>.module[data-control=Panel]) .knobs { gap:4px }
+    .canvas-page .layout-stack:has(>.module[data-control=Panel]) .dial-row { padding-block:0 }
+    .canvas-page .layout-stack:has(>.module[data-control=Panel]) .module-heading { margin-bottom:0 }
+  }
+}

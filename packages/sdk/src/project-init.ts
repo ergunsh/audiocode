@@ -93,7 +93,9 @@ when you want a file.
 AudioCode ${version} is pinned to ${dependency.startsWith("file:") ? "the included .audiocode/audiocode.tgz; keep this archive" : "its exact npm version"}.
 Keep package.json and package-lock.json. Use Node.js 24 or newer on macOS
 (Apple Silicon or Intel) or Linux (x64/arm64, glibc >=2.35 and libstdc++6).
-Windows and Alpine/musl are unsupported. No Rust or frontend build is needed.
+Windows and Alpine/musl are unsupported. Playing and exporting a score needs
+no Rust or frontend build. Writing experimental custom DSP requires Rust
+with the wasm32-unknown-unknown target. See npx --no-install audiocode docs dsp.
 The package bundles TypeScript and Node declarations; npm run check uses them.
 No separate compiler/type dependency download is needed.
 

@@ -24,8 +24,8 @@ export function resolveCanvas(source: ResolvedProject, preview?: Values): {proje
   return {project: {...candidate, executionContext: source.project.executionContext!}, canvas};
 }
 
-export function canvasSpec({controls, initial, layout, loopBars}: CanvasSpec): CanvasSpec {
-  return {controls, initial, ...(layout && {layout}), ...(loopBars && {loopBars})};
+export function canvasSpec({controls, initial, layout, loopBars, panel}: CanvasSpec): CanvasSpec {
+  return {controls, initial, ...(panel && {panel}), ...(layout && {layout}), ...(loopBars && {loopBars})};
 }
 
 export function openCanvas(canvas: CanvasSpec, sourceHash: string): CanvasSnapshot {
@@ -39,6 +39,9 @@ export async function keepChoice(path: string, snapshot: CanvasSnapshot, body: R
   const {id, action = "keep", passage} = body;
   const invalid = () => new AudioCodeError("INVALID_CANVAS", "Choose a valid part or passage in the current round");
   if (snapshot.phase === "finished") throw invalid();
+  // A panel can expose part of a group. Keep and passage receipts are keyed by
+  // the native owners so partial saves always contain complete control groups.
+  const owners = snapshot.controls.filter(c => c.type !== "Panel");
   if (action === "capture") {
     // Every save has its own immutable identity and acknowledgement. Continue
     // previewing in the same live session with no source edit or remount.
@@ -49,7 +52,7 @@ export async function keepChoice(path: string, snapshot: CanvasSnapshot, body: R
     const kept = snapshot.values;
     if (passage !== undefined && (!validPassage(passage) || passage.endFrame > audio.durationFrames ||
         passage.sampleRate !== audio.sampleRate)) throw invalid();
-    const passages = passage === undefined ? {} : Object.fromEntries(snapshot.controls.map(c => [c.id, passage]));
+    const passages = passage === undefined ? {} : Object.fromEntries(owners.map(c => [c.id, passage]));
     await writeReceipt(path, receipt, {version: 3, project: basename(path), sourceHash: snapshot.sourceHash,
       initial: snapshot.initial, kept, phase: "finished", passages, updatedAt: new Date().toISOString(),
       variation: {number, canvas: snapshot.session, previous: previous?.receipt}}, current);
@@ -59,7 +62,7 @@ export async function keepChoice(path: string, snapshot: CanvasSnapshot, body: R
   if (action === "finish") {
     if (!Object.keys(kept).length) throw invalid();
   } else {
-    const control = snapshot.controls.find(c => c.id === id);
+    const control = owners.find(c => c.id === id);
     if (!control || (action !== "remove" && action !== "keep")) throw invalid();
     delete passages[control.id];
     for (const key of keysFor(control)) {
@@ -71,7 +74,7 @@ export async function keepChoice(path: string, snapshot: CanvasSnapshot, body: R
       passages[control.id] = passage;
     }
   }
-  const phase = action === "finish" || action === "keep" && snapshot.controls.length === 1 ? "finished" : "draft";
+  const phase = action === "finish" || action === "keep" && owners.length === 1 ? "finished" : "draft";
   const receipt = {version: 2, project: basename(path), sourceHash: snapshot.sourceHash,
     initial: snapshot.initial, kept, phase, passages, updatedAt: new Date().toISOString()};
   await writeReceipt(path, snapshot.session, receipt, current);

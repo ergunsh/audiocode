@@ -55,6 +55,12 @@ try {
 } finally { await rm(cache, { recursive: true, force: true }); }
 const files = new Set(packed.files.map(file => file.path));
 for (const name of ['LICENSE', ...engines.map(path => path.replace(process.cwd() + '/', '')), 'dist/cli.js', 'dist/dev/companion/index.html', 'dist/THIRD_PARTY_NOTICES.txt', 'consumer/README.md']) assert(files.has(name), `tarball omits ${name}`);
+const dsp = docs.index.families.find(family => family.id === 'dsp');
+assert.equal(dsp?.experimental, true, 'expected experimental DSP guidance');
+for (const name of [dsp.topic, ...dsp.examples]) {
+  assert(files.has('dist/agent-docs/' + name), `tarball omits ${name}`);
+}
+assert(files.has('consumer/topics/dsp.md'), 'tarball omits the public DSP guide');
 const catalog = JSON.parse(await readFile('dist/stock.json','utf8'));
 for (const name of ['dist/stock.html','dist/stock.json','stock/README.md','stock/CC0.txt', ...catalog.map(s => 'stock/'+s.name+'.wav')]) {
   assert(files.has(name), `tarball omits ${name}`);

@@ -37,6 +37,7 @@ pub(crate) mod state_encoding;
 pub(crate) mod stochastic;
 pub(crate) mod stochastic_control;
 pub(crate) mod stochastic_processor;
+pub(crate) mod wasm;
 pub(crate) mod width;
 
 #[cfg(test)]

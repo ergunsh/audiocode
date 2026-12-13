@@ -342,6 +342,8 @@ pub(crate) enum EffectIr {
     Delay(Box<DelayEffectIr>),
     Reverb(Box<ReverbEffectIr>),
     Distortion(Box<DistortionEffectIr>),
+    #[serde(rename = "wasm-v1")]
+    Wasm(Box<WasmEffectIr>),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -407,6 +409,26 @@ pub(crate) struct DistortionEffectIr {
     pub(crate) structural_hash: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WasmEffectIr {
+    pub(crate) id: String,
+    pub(crate) wasm: String,
+    pub(crate) parameters: Vec<WasmParameterIr>,
+    pub(crate) max_tail: Value,
+    pub(crate) structural_hash: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WasmParameterIr {
+    pub(crate) key: String,
+    pub(crate) unit: String,
+    pub(crate) min: Value,
+    pub(crate) max: Value,
+    pub(crate) value: Value,
+}
+
 impl EffectIr {
     pub(crate) fn id(&self) -> &str {
         match self {
@@ -416,6 +438,7 @@ impl EffectIr {
             Self::Delay(effect) => &effect.id,
             Self::Reverb(effect) => &effect.id,
             Self::Distortion(effect) => &effect.id,
+            Self::Wasm(effect) => &effect.id,
         }
     }
 
@@ -429,6 +452,7 @@ impl EffectIr {
             Self::Delay(effect) => &effect.structural_hash,
             Self::Reverb(effect) => &effect.structural_hash,
             Self::Distortion(effect) => &effect.structural_hash,
+            Self::Wasm(effect) => &effect.structural_hash,
         }
     }
 }

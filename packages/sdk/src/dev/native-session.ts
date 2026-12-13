@@ -160,7 +160,7 @@ export interface NativeRevisionApplied {
   readonly mixState:NativeMixState;
   readonly removedMixTargets:readonly RemovedMixTarget[];
   readonly generation: number;
-  readonly classification: "no-op" | "fader" | "notes" | "timeline" | "initialize-group";
+  readonly classification: "no-op" | "parameters" | "fader" | "notes" | "timeline" | "initialize-group";
   readonly applicationFrame: number;
   readonly previousCursorFrame: number;
   readonly transportRebased: boolean;
@@ -494,7 +494,7 @@ export class NativeDevSession {
       if (!applied || applied.generation !== generation || applied.applicationFrame !== (applicationFrame ?? this.opened.cursorFrame)
         || applied.previousCursorFrame !== this.opened.cursorFrame
         || applied.transportRebased !== (applied.applicationFrame !== this.opened.cursorFrame)
-        || !["no-op", "fader", "notes", "timeline", "initialize-group"].includes(applied.classification) || !applied.session
+        || !["no-op", "parameters", "fader", "notes", "timeline", "initialize-group"].includes(applied.classification) || !applied.session
         || !Number.isSafeInteger(applied.retainedVoices) || applied.retainedVoices < 0
         || !Number.isSafeInteger(applied.retiredVoices) || applied.retiredVoices < 0
         || applied.eventPolicy !== "retain-unique-bindings-retire-changed-no-retroactive-noteons-v1") {

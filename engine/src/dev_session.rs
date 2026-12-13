@@ -188,6 +188,7 @@ struct SourceSession {
     source_gains: SourceGains,
     direct_solo: Vec<SourceContribution>,
     project_hash: String,
+    parameter_compatibility_hash: Option<String>,
     fader_compatibility_hash: Option<String>,
     note_compatibility_hash: Option<String>,
     clip_compatibility_hash: Option<String>,
@@ -639,15 +640,16 @@ impl SourceSession {
         };
         // These digests depend only on validated IR. Consume faders and event
         // arrays before compiling the timeline, keeping the original hash order.
-        let (fader_compatibility_hash, note_compatibility_hash) =
+        let (parameter_compatibility_hash, fader_compatibility_hash, note_compatibility_hash) =
             if let Some(reservation) = &mut preparation {
+                let parameter = revision::parameter_compatibility_hash(&mut project_value)?;
                 let fader = revision::fader_compatibility_hash(&mut project_value)?;
                 let note = revision::note_compatibility_hash(&mut project_value)?;
                 reservation.reserve(crate::render::preparation::value_bytes(&project_value)?)?;
                 reservation.reserve(crate::render::preparation::source_event_bytes(&project)?)?;
-                (Some(fader), Some(note))
+                (parameter, Some(fader), Some(note))
             } else {
-                (None, None)
+                (None, None, None)
             };
         let mut cache = CacheContext::new(
             &artifact_root,
@@ -1171,6 +1173,7 @@ impl SourceSession {
             source_gains: SourceGains::default(),
             direct_solo,
             project_hash,
+            parameter_compatibility_hash,
             fader_compatibility_hash,
             note_compatibility_hash,
             clip_compatibility_hash,

@@ -18,6 +18,43 @@ pub(super) fn fader_compatibility_hash(project: &mut Value) -> Result<String> {
     crate::ir::canonical::project_digest(project)
 }
 
+// Compare the entire validated score with only the literal values (and their
+// derived effect hashes) masked. Preserve automation, ranges, bytecode, IDs,
+// faders and topology. Restore the JSON before the other migration checks.
+pub(super) fn parameter_compatibility_hash(project: &mut Value) -> Result<Option<String>> {
+    let Some(effects) = project.get_mut("effects").and_then(Value::as_object_mut) else {
+        return Ok(None);
+    };
+    let mut masked = Vec::new();
+    for (id, effect) in effects {
+        if effect["type"] != "wasm-v1" {
+            continue;
+        }
+        let hash = effect["structuralHash"].take();
+        let mut values = Vec::new();
+        if let Some(params) = effect["parameters"].as_array_mut() {
+            for (i, p) in params.iter_mut().enumerate() {
+                if p["value"]["value"].is_number() && p["value"]["unit"].is_string() {
+                    values.push((i, p["value"]["value"].take()));
+                }
+            }
+        }
+        masked.push((id.clone(), hash, values));
+    }
+    if masked.is_empty() {
+        return Ok(None);
+    }
+    let result = crate::ir::canonical::project_digest(project);
+    for (id, hash, values) in masked {
+        let effect = &mut project["effects"][id];
+        effect["structuralHash"] = hash;
+        for (i, value) in values {
+            effect["parameters"][i]["value"]["value"] = value;
+        }
+    }
+    result.map(Some)
+}
+
 pub(super) fn note_compatibility_hash(project: &mut Value) -> Result<String> {
     if let Some(patterns) = project.get_mut("patterns").and_then(Value::as_object_mut) {
         for pattern in patterns.values_mut() {
@@ -233,6 +270,11 @@ impl SourceSession {
             "initialize-group"
         } else if self.project_hash == candidate.project_hash {
             "no-op"
+        } else if self.parameter_compatibility_hash.is_some()
+            && self.parameter_compatibility_hash == candidate.parameter_compatibility_hash
+            && self.route_latency_frames() == candidate.route_latency_frames()
+        {
+            "parameters"
         } else if self.fader_compatibility_hash == candidate.fader_compatibility_hash
             && self.route_latency_frames() == candidate.route_latency_frames()
         {
@@ -261,9 +303,11 @@ impl SourceSession {
         // Retained-owner adoption requires the same source control points. An
         // inventory change is a structural group initialization, preserving the
         // remaining exact targets through candidate-only reconciliation.
-        if matches!(classification, "fader" | "notes" | "timeline")
-            && (self.source_targets != candidate.source_targets
-                || self.root_bus_id != candidate.root_bus_id)
+        if matches!(
+            classification,
+            "parameters" | "fader" | "notes" | "timeline"
+        ) && (self.source_targets != candidate.source_targets
+            || self.root_bus_id != candidate.root_bus_id)
         {
             classification = "initialize-group";
         }
@@ -315,7 +359,10 @@ impl SourceSession {
         };
         let retained_voices = migration.as_ref().map_or(0, |plan| plan.retained_voices);
         let retired_voices = migration.as_ref().map_or(0, |plan| plan.retired_voices);
-        if matches!(classification, "fader" | "notes" | "timeline") {
+        if matches!(
+            classification,
+            "parameters" | "fader" | "notes" | "timeline"
+        ) {
             let root_transition = self.fader.prepare_transition(
                 &candidate.fader,
                 self.sample_rate,
@@ -348,6 +395,14 @@ impl SourceSession {
                 }
             } else {
                 std::mem::swap(&mut self.backend, &mut candidate.backend);
+            }
+            if classification == "parameters" {
+                self.root_chain.adopt_parameters(&mut candidate.root_chain);
+                self.master_chain
+                    .adopt_parameters(&mut candidate.master_chain);
+                if let (Some(old), Some(new)) = (&mut self.route, &mut candidate.route) {
+                    old.adopt_parameters(new);
+                }
             }
             std::mem::swap(&mut self.root_chain, &mut candidate.root_chain);
             std::mem::swap(&mut self.master_chain, &mut candidate.master_chain);

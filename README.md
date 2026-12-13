@@ -6,6 +6,33 @@ The native engine renders the score and exports a stereo 24-bit WAV on request.
 
 [Try Canvas](https://audiocode.dev/#listen) · [Read the docs](https://audiocode.dev/docs/)
 
+## Try the Rust experiment
+
+On `codex/rust-effects`, an agent can write a stereo processor in Rust and
+connect its parameters to knobs or a custom Canvas panel. AudioCode compiles
+the processor to WebAssembly and runs it inside the native engine. The
+extension point is a bus or master effect. The score still defines each
+instrument in TypeScript.
+
+Build this branch from source with the [commands below](#build-from-source).
+The npm release and the standard agent setup use AudioCode 0.1.2, which
+doesn't include this experiment.
+
+From the built checkout, run one example and press **Play**.
+
+```sh
+node dist/cli.js dev examples/glasshouse/song.ts
+```
+
+Drag across the strings to change the pitch and up to lengthen the ring.
+For two independent tape decks, try
+`node dist/cli.js dev examples/double-take/song.ts` instead.
+
+The examples include compiled processors. To write a new one, run
+`rustup target add wasm32-unknown-unknown` and follow the
+[Rust and Canvas guide](consumer/topics/dsp.md). Agents can read the same
+guide with `node dist/cli.js docs dsp --json`.
+
 ## Start with your agent
 
 Paste this into your coding agent in an empty folder.
@@ -79,11 +106,16 @@ platforms are macOS on Intel or Apple silicon and Linux on x64 or arm64
 with glibc 2.35+ and libstdc++6.
 
 ```sh
-git clone https://github.com/ergunsh/audiocode.git
+git clone --branch codex/rust-effects https://github.com/ergunsh/audiocode.git
 cd audiocode
 npm ci
 cargo fetch --locked --manifest-path engine/Cargo.toml
 npm run build
+```
+
+To start a new song with this local build, continue from the checkout.
+
+```sh
 node dist/cli.js init ../night-ferry --json
 cd ../night-ferry
 npm run dev
@@ -148,6 +180,8 @@ The default copyable prompt always uses the public GitHub skill.
 - `npm run check` checks guide links, types, generated fixtures and Rust.
 - `npm run test:package` exercises package contents, installed CLI capabilities,
   project initialization and skill management after the build.
+- `npm run test:dsp` checks processor builds, native audio and both Canvas
+  examples. It requires the Rust Wasm target, agent-browser and Chromium.
 - `npm run test:launch` requires the Rust Wasm target, agent-browser and Chromium.
 - `npm run test:engine` and `npm run test:e2e` cover additional engine and
   interaction cases. Run `npm run test:compile` before the latter.
