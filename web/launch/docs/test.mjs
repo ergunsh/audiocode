@@ -5,6 +5,14 @@ import { JSDOM } from 'jsdom';
 
 // Crawl the shipped HTML from its entry page without running client JS.
 export async function checkArticles(origin) {
+  const home = new JSDOM(await (await fetch(origin + '/')).text(), { url: origin }).window.document;
+  const firstSheet = doc => doc.querySelector('link[rel="stylesheet"]').href;
+  const base = firstSheet(home);
+  const css = await (await fetch(base)).text();
+  assert.equal(css.match(/data:font\/woff2;base64,/g)?.length, 2, 'Both Geist faces ship in the first stylesheet');
+  assert(home.querySelector('#brief').textContent.length > 0);
+  assert.equal(home.querySelector('#prompt code').textContent, 'npx skills add ergunsh/audiocode');
+  assert.equal(home.querySelector('#tracks button b').textContent, 'Surge');
   const paths = new Set(['/docs/']);
   const targets = new Set();
   const anchors = new Set();
@@ -15,6 +23,8 @@ export async function checkArticles(origin) {
     assert.equal(response.status, 200);
     const dom = new JSDOM(await response.text(), { url: response.url });
     const doc = dom.window.document;
+    assert.equal(firstSheet(doc), base, `Shared first-paint styles on ${path}`);
+    assert(!doc.querySelector('#search').hidden, `Reserve search space on ${path}`);
     assert.equal(doc.querySelector('#menu [aria-current]')?.pathname, path);
     assert.equal(doc.querySelectorAll('h1').length, 1);
     const alternate = path.slice(0, -1) + '.md';
@@ -62,6 +72,10 @@ export async function checkDocs(origin, prompt, { browser, evaluate, wait }) {
   await browser('click', 'header a[href="./docs/"]');
   await wait("document.querySelector('.prompt button')?.hidden === false");
   assert.equal(await evaluate('location.pathname'), '/docs/');
+  assert(await evaluate(`document.fonts.ready.then(() =>
+    ['Geist Variable','Geist Mono Variable'].every(name => [...document.fonts].some(face =>
+      face.family.replace(/["']/g, '') === name && face.status === 'loaded')) &&
+    !performance.getEntriesByType('resource').some(r => r.initiatorType === 'css' && r.name.includes('.woff2')))`));
   assert(await evaluate('document.body.scrollWidth <= innerWidth'));
   assert(await evaluate("!performance.getEntriesByType('resource').some(r => /search\\.json|\\.mp3|\\.wav|compiler\\.js|engine\\.wasm/.test(r.name))"));
   await evaluate(`Object.defineProperty(navigator,'clipboard',{value:{async writeText(text){window.copied=text}}}) && true`);

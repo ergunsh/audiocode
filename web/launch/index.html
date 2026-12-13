@@ -42,7 +42,7 @@
             <span>Copy prompt</span>
           </button>
         </div>
-        <div id="prompt" tabindex="0" role="tabpanel" aria-labelledby="agent"></div>
+        <div id="prompt" tabindex="0" role="tabpanel" aria-labelledby="agent"><span class="ideas"><span id="brief">Make me a late-night house track with warm bass, soft drums and a glassy melody.</span></span> Open the preview for me. Use the AudioCode skill and follow its SKILL.md. Install it with <code>npx skills add ergunsh/audiocode</code> if needed.</div>
         <div class="setup-bottom">
           <span id="requirements">Node.js 24+ · macOS or Linux</span>
           <select aria-label="Terminal agent" hidden>
@@ -72,7 +72,7 @@
         <button type="button" aria-label="Scroll tracks left" aria-controls="tracks" disabled>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
         </button>
-        <div class="songs" id="tracks" role="group" aria-label="Choose a track"></div>
+        <div class="songs" id="tracks" role="group" aria-label="Choose a track">{{tracks}}</div>
         <button type="button" aria-label="Scroll tracks right" aria-controls="tracks">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
         </button>

@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { Marked } from 'marked';
 import { build } from 'vite';
 import { collectPages } from './pages.mjs';
+import { buildBase, withBase } from '../base.mjs';
 
 const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
@@ -76,11 +77,11 @@ function pager(previous, next) {
   return link(previous, 'prev', '← Previous') + link(next, 'next', 'Next →');
 }
 
-export async function buildDocs(site) {
+export async function buildDocs(site, base) {
   const { pages, packageVersion } = await collectPages();
   const outDir = resolve(site, 'docs');
   await build({ root: resolve('web/launch/docs'), configFile: false, base: '/docs/', build: { outDir, emptyOutDir: true } });
-  const template = await readFile(resolve(outDir, 'index.html'), 'utf8');
+  const template = withBase(await readFile(resolve(outDir, 'index.html'), 'utf8'), base ?? await buildBase(site));
   const search = [];
   for (const [i, page] of pages.entries()) {
     const { url, markdown } = page;

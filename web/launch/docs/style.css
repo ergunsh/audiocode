@@ -1,5 +1,3 @@
-@import '../base.css';
-
 :root {--head:66px;scroll-padding-top:calc(var(--head) + 24px)}
 [hidden] {display:none}
 .skip {position:absolute;top:-100px}
@@ -14,6 +12,7 @@ header nav {margin-left:10px;font-size:13px;color:var(--dim)}
 .github {font-size:13px;gap:3px}
 .github svg {width:13px}
 #search {margin-left:auto;border-radius:7px;box-shadow:var(--shadow);font-size:13px;color:var(--dim);height:34px;padding:0 8px 0 11px;gap:9px}
+@media (scripting:none) {#search {display:none}}
 #search:hover,.snippet button:hover,dialog button:hover {color:var(--ink);background:var(--muted)}
 kbd {border:1px solid var(--edge);font:11px/18px var(--mono);padding-inline:4px;border-radius:4px;margin-left:44px}
 
@@ -100,6 +99,8 @@ dialog input {background:none;border:none;color:inherit;font:inherit;font-size:1
   #menu {position:static;height:auto;border:0;border-bottom:1px solid var(--line);padding:0;max-height:none}
   summary {display:flex;align-items:center;gap:8px;cursor:pointer;font-size:14px;padding:14px 0;font-weight:500}
   #menu nav {padding-bottom:18px}
+  /* Keep the native disclosure usable without JS, but start narrow pages collapsed. */
+  @media (scripting:enabled) {#menu:not([data-ready]) nav {display:none}}
   #menu a {padding:9px}
   main {padding-top:26px}
   h1 {font-size:30px}

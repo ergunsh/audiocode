@@ -375,16 +375,10 @@ function restoreTrack(){
   const requested=new URLSearchParams(location.search).get('track');
   select(tracks.find(item=>trackSlug(item)===requested)??tracks[0]);
 }
-tracks.forEach(item=>{
-  const button = document.createElement('button');
+tracks.forEach((item,index)=>{
+  const button = songs.children[index];
+  button.disabled=false;
   button.dataset.song=item.title;
-  const label = document.createElement('b'), meta = document.createElement('span');
-  label.textContent=item.title;
-  const dot = document.createElement('em'), bpm = document.createElement('i');
-  dot.textContent=' · ';
-  bpm.textContent=item.tempo+' BPM';
-  meta.append(item.genre,dot,bpm);
-  button.append(label,meta);
   button.onclick=()=>{
     const url=new URL(location.href);
     url.searchParams.set('track',trackSlug(item));
@@ -392,7 +386,6 @@ tracks.forEach(item=>{
     if(url.href!==location.href)history.pushState(null,'',url);
     select(item);
   };
-  songs.append(button);
 });
 window.addEventListener('popstate',restoreTrack);
 restoreTrack();

@@ -7,6 +7,7 @@ function layout() {
 }
 narrow.addEventListener('change', layout);
 layout();
+menu.dataset.ready = '';
 
 for (const button of document.querySelectorAll('.snippet button')) {
   const code = button.closest('.snippet').querySelector('code');
@@ -78,7 +79,7 @@ function search() {
   results.scrollTop = 0;
 }
 
-trigger.hidden = false;
+trigger.disabled = false;
 if (!/Mac|iPhone|iPad/.test(navigator.platform)) trigger.querySelector('kbd').textContent = 'Ctrl K';
 trigger.onclick = async () => {
   dialog.showModal();

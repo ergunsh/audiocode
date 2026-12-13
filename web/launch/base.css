@@ -1,5 +1,5 @@
-@font-face{font-family:'Geist Variable';font-weight:100 900;font-display:swap;src:url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2')}
-@font-face{font-family:'Geist Mono Variable';font-weight:100 900;font-display:swap;src:url('@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2') format('woff2')}
+@font-face{font-family:'Geist Variable';font-weight:100 900;font-display:block;src:url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?inline') format('woff2')}
+@font-face{font-family:'Geist Mono Variable';font-weight:100 900;font-display:block;src:url('@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?inline') format('woff2')}
 :root {
   color-scheme:light dark;
   --paper:light-dark(#fff,#0a0a0a);

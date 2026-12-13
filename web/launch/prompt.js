@@ -7,8 +7,13 @@ const agent = document.querySelector('select');
 // loopback server and its private archive override.
 const local = location.hostname === '127.0.0.1' && new URLSearchParams(location.search).get('local') === '1';
 const source = local ? location.origin : 'ergunsh/audiocode';
+// The first idea and install instructions are already visible before the
+// player downloads. Keep those same nodes when returning from Terminal.
+const initialPrompt = [...panel.childNodes];
+const line = panel.querySelector('.ideas');
+const brief = panel.querySelector('#brief');
 const ideas = [
-  'Make me a late-night house track with warm bass, soft drums and a glassy melody.',
+  brief.textContent,
   'Score a 4 AM runway show with a heavy techno kick, deep rumble and icy synths.',
   'Make jazz house for a snowy morning with swung drums, warm keys and muted brass.',
   'Write a 9/8 wedding dance with clarinet and trumpet trading lines over a tuba.',
@@ -17,12 +22,6 @@ const ideas = [
 const controls = document.querySelector('.examples');
 const rotate = document.querySelector('#rotate-ideas');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
-const line = document.createElement('span');
-line.className = 'ideas';
-const brief = document.createElement('span');
-brief.id = 'brief';
-brief.textContent = ideas[0];
-line.append(brief);
 for (const idea of ideas) {
   const size = document.createElement('span');
   size.dataset.idea = idea;
@@ -76,16 +75,17 @@ function selectTab(tab) {
     item.tabIndex = item === tab ? 0 : -1;
   }
   const chat = tab.id === 'agent';
-  const install = chat && !local;
-  const command = 'npx skills ' + (install ? 'add ' : 'use ') + source;
   agent.hidden = chat;
   controls.hidden = !chat;
   panel.setAttribute('aria-labelledby', tab.id);
-  const code = document.createElement('code');
-  code.textContent = chat ? command : command + ' --agent ' + agent.value;
-  if (install) panel.replaceChildren(line, ' Open the preview for me. Use the AudioCode skill and follow its SKILL.md. Install it with ', code, ' if needed.');
-  else if (chat) panel.replaceChildren(line, ' Open the preview for me. Run ', code, ' and follow the instructions it returns.');
-  else panel.replaceChildren(code);
+  if (chat && !local) {
+    if (!panel.contains(line)) panel.replaceChildren(...initialPrompt);
+  } else {
+    const code = document.createElement('code');
+    code.textContent = 'npx skills use ' + source + (chat ? '' : ' --agent ' + agent.value);
+    if (chat) panel.replaceChildren(line, ' Open the preview for me. Run ', code, ' and follow the instructions it returns.');
+    else panel.replaceChildren(code);
+  }
   copy.querySelector('span').textContent = chat ? 'Copy prompt' : 'Copy command';
   schedule();
 }

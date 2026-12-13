@@ -1,4 +1,3 @@
-@import './base.css';
 .wrap {width:min(calc(100% - 64px),1024px);margin-inline:auto}
 header {border-bottom:1px solid var(--line)}
 header .wrap,footer,.bar,.modes,.deck,.setup-bottom,.code-head {display:flex;align-items:center}
@@ -41,7 +40,7 @@ code {font:450 .87em/1.6 var(--mono);letter-spacing:-.025em}
 #prompt[aria-labelledby=agent] code {background:var(--soft);border:1px solid var(--line);border-radius:5px;padding:2px 5px}
 #prompt[aria-labelledby=terminal] {display:flex;align-items:center;padding-block:12px}
 #prompt[aria-labelledby=terminal]:before {content:'$';margin-right:12px;color:var(--dim);font-family:var(--mono)}
-.setup-bottom {padding:0 20px 13px;min-height:38px;gap:12px;font-size:12px;color:var(--dim)}
+.setup-bottom {padding:0 20px 13px;min-height:41px;gap:12px;font-size:12px;color:var(--dim)}
 .setup-bottom select {font:500 12px 'Geist Variable',sans-serif;color:var(--ink);border-radius:4px;padding:3px;background:var(--soft)}
 #feedback {color:var(--active);text-align:right}
 #feedback:empty,.setup-bottom:has(#feedback:not(:empty)) select {display:none}
@@ -102,7 +101,7 @@ footer a {font-weight:400}
   .modes svg {display:none}
   #copy {padding:0 9px;font-size:12px;gap:5px}
   #prompt {font-size:14px;line-height:1.65;min-height:138px;padding:14px 14px 8px}
-  .setup-bottom {font-size:11px;padding:0 14px 9px;min-height:34px;gap:5px}
+  .setup-bottom {font-size:11px;padding:0 14px 9px;min-height:37px;gap:5px}
   .track-picker {grid-template-columns:34px minmax(0,1fr) 34px}
   .songs button {padding:12px 9px;justify-content:flex-start;gap:3px}
   .songs b {font-size:clamp(12px,3.55vw,15px)}

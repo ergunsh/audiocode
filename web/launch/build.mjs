@@ -5,6 +5,7 @@ import { build } from 'vite';
 import react from '@vitejs/plugin-react';
 import { scratchDirectory } from '../../verification/support/workspace.mjs';
 import { buildDocs } from './docs/build.mjs';
+import { buildBase, withBase } from './base.mjs';
 import { makeShowcase } from './showcase.mjs';
 import { initCommand } from './skill.mjs';
 
@@ -37,4 +38,14 @@ await writeFile(resolve(target, 'index.json'), JSON.stringify({
   skills: [{ name: 'audiocode', description, files: ['SKILL.md'] }],
 }) + '\n');
 
-await buildDocs(outDir);
+const base = await buildBase(outDir);
+const home = resolve(outDir, 'index.html');
+// Give the picker its final height before the player module arrives, even
+// at widths where a title or a tempo wraps onto another line.
+const escape = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const picker = tracks.map(({title, genre, tempo}) =>
+  `<button type="button" disabled><b>${escape(title)}</b><span>${escape(genre)}<em> · </em><i>${escape(tempo)} BPM</i></span></button>`
+).join('');
+const html = withBase(await readFile(home, 'utf8'), base);
+await writeFile(home, html.replace('{{tracks}}', () => picker));
+await buildDocs(outDir, base);
