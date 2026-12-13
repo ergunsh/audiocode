@@ -240,10 +240,11 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
         <span className="take">Take {selected?.take??(source.take??1)-(source.comparing?1:0)}</span>
         {activity&&<button type="button" className="progress-toggle" data-phase={activity.label}
           aria-expanded={expanded} aria-controls="song-progress" onClick={toggle}>
-          <span className="progress-mark" aria-hidden key={activity.detail}>
+          <span className="progress-mark" aria-hidden key={activity.label}>
             {activity.label==='Ready'||activity.label==='Updated'?<Check/>:<span/>}
           </span>
-          <ProgressText value={activity.label}/><ChevronDown className="progress-chevron" aria-hidden/>
+          <ProgressText value={activity.label==='Working'?'Agent working':activity.label}/>
+          <ChevronDown className="progress-chevron" aria-hidden/>
         </button>}
       </div>
       <nav className="canvas-nav" aria-label="Song view">

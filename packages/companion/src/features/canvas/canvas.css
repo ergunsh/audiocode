@@ -73,18 +73,19 @@
   background:var(--hover);
 }
 .song-header .progress-toggle:is([data-phase=Working],[data-phase=Updating]) {
-  color:var(--active);
-  background:var(--wash);
+  color:light-dark(#0053c2,#87c6ff);
+  background:light-dark(#dceeff,#12345b);
+  font-weight:600;
 }
 /* The label, status mark and chevron keep their slots through every phase. */
-.progress-toggle .progress-copy {width:4.5em}
+.progress-toggle .progress-copy {width:7.25em;white-space:nowrap}
 .progress-mark {display:grid;place-items:center;width:14px;height:14px}
 .progress-mark span {
-  width:6px;
-  height:6px;
+  width:13px;
+  height:13px;
+  border:2px solid currentColor;
+  border-right-color:transparent;
   border-radius:50%;
-  background:currentColor;
-  box-shadow:0 0 0 3px color-mix(in srgb,currentColor 12%,transparent);
 }
 .song-header .progress-toggle .lucide {width:14px;height:14px}
 .progress-mark .lucide {stroke-width:2.3}
@@ -93,6 +94,12 @@
 .progress-row[data-open=true] {grid-template-rows:1fr;opacity:1}
 .progress-clip {min-height:0;overflow:hidden}
 #song-progress {color:var(--ink)}
+#song-progress[data-phase=Working] {
+  background:var(--wash);
+  border-color:light-dark(#c6e1ff,#1e4470);
+  color:light-dark(#12325a,#acd6ff);
+  font-weight:560;
+}
 .progress-row .take-line[hidden] {display:none}
 .progress-copy {position:relative;display:block;width:100%;text-align:center;min-width:0}
 .progress-in {display:block}
@@ -103,6 +110,8 @@
   .progress-toggle {animation:ac-badge-in .22s ease-out}
   .progress-chevron {transition:transform .22s cubic-bezier(.22,1,.36,1)}
   .progress-mark {animation:ac-mark .38s cubic-bezier(.22,1,.36,1)}
+  .progress-mark span {animation:ac-progress-spin .9s linear infinite}
+  @keyframes ac-progress-spin {to {transform:rotate(1turn)}}
   .progress-copy {overflow:clip;overflow-clip-margin:2px}
   .progress-in {animation:ac-message-in .26s cubic-bezier(.22,1,.36,1) both}
   .progress-out {
@@ -134,24 +143,18 @@
       max-width:100%;
       margin-inline:auto;
       background:linear-gradient(105deg,
-        var(--working-ink) 40%, var(--working-glint) 50%, var(--working-ink) 60%
-      ) 100% 50% / 280% 100% no-repeat;
+        var(--working-ink) 36%, var(--working-glint) 47% 53%, var(--working-ink) 64%
+      ) 100% 50% / 300% 100% no-repeat;
       -webkit-background-clip:text;
       background-clip:text;
       color:transparent;
-      animation:ac-working-shimmer 2.8s linear .3s infinite;
-    }
-    #song-progress {
-      --working-ink:light-dark(#20242b,#a4acb9);
-      --working-glint:light-dark(#4e709f,#fff);
-    }
-    .progress-toggle {
-      --working-ink:light-dark(#0051a9,#75baff);
-      --working-glint:light-dark(#386e9b,#e0f1ff);
+      animation:ac-working-shimmer 1.8s linear .18s infinite;
+      --working-ink:light-dark(#11264a,#5faaff);
+      --working-glint:light-dark(#005de0,#fff);
     }
     @keyframes ac-working-shimmer {
       0% {background-position:100% 50%}
-      75%,100% {background-position:0% 50%}
+      92%,100% {background-position:0% 50%}
     }
   }
 }
@@ -444,6 +447,8 @@
   .song-header nav { gap:12px }
 }
 @container page (min-width:761px) and (max-width:1000px) {
+  /* Protect the song name beside the wider agent badge. */
+  .song-header {grid-template-columns:minmax(280px,1fr) auto minmax(0,1fr)}
   .song-identity:has(.progress-toggle) .take {display:none}
 }
 @container page (max-width:760px) {
@@ -525,6 +530,11 @@
 }
 @container page (max-width:385px) {
   .song-identity .take {display:none}
+}
+@container page (max-width:355px) {
+  .song-header:has(.progress-toggle) nav {gap:10px}
+  .song-header:has(.progress-toggle) nav>* {padding:0;font-size:12px}
+  .song-header .progress-toggle {padding-inline:6px;right:12px}
 }
 
 @media (max-height:680px) {

@@ -23,7 +23,8 @@ Immediately after opening the song, tell the listener what you are about to
 change. Repeat at musical milestones between saves. For example, run
 `npx --no-install audiocode progress "Adding a lower pulse under the drums"`.
 Use one short line in your own words, up to 128 characters. Omit the
-message for a simple Working indicator. Avoid filenames and technical logs.
+message to show “Agent working” with a generic update. Avoid filenames and
+technical logs.
 
 When saving new music, include a listening cue in the score, for example
 `export const takeNote = "Listen for the bass between the kicks."`

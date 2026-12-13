@@ -84,7 +84,7 @@ function generatedFiles(version: string, dependency: string, starter: string, gu
 
 Your agent opens an original 2–4 bar sketch as soon as it builds.
 Press Play and use Loop song to hear it while your agent develops the
-track in the same tab. Expand Working for the next musical change. Updated
+track in the same tab. Expand Agent working for the next musical change. Updated
 means a new take is playable. Ready invites feedback. Ask for an export
 when you want a file.
 
