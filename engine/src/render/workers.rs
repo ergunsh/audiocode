@@ -63,10 +63,10 @@ pub(crate) fn for_each_ordered<T: Send>(
         if let Some(counters) = counters {
             super::audit::merge(counters);
         }
-        if let Err(error) = result {
-            if failure.is_none() {
-                failure = Some(error);
-            }
+        if let Err(error) = result
+            && failure.is_none()
+        {
+            failure = Some(error);
         }
     }
     failure.map_or(Ok(()), Err)

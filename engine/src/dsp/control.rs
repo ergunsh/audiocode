@@ -412,6 +412,107 @@ pub(crate) fn adsr_shape(time: f64, attack: f64, decay: f64, sustain: f64, curve
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Adsr {
+    pub(crate) attack_seconds: f64,
+    pub(crate) decay_seconds: f64,
+    pub(crate) sustain: f64,
+    pub(crate) release_seconds: f64,
+    pub(crate) exponential: bool,
+}
+
+impl Adsr {
+    pub(crate) const fn instant() -> Self {
+        Self {
+            attack_seconds: 0.0,
+            decay_seconds: 0.0,
+            sustain: 1.0,
+            release_seconds: 0.0,
+            exponential: false,
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        for (name, value) in [
+            ("attack_seconds", self.attack_seconds),
+            ("decay_seconds", self.decay_seconds),
+            ("release_seconds", self.release_seconds),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(EngineError::new(
+                    "INVALID_INSTRUMENT",
+                    format!("{name} must be finite and non-negative"),
+                ));
+            }
+        }
+        if !self.sustain.is_finite() || !(0.0..=1.0).contains(&self.sustain) {
+            return Err(EngineError::new(
+                "INVALID_INSTRUMENT",
+                "sustain must be finite and within 0..=1",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolve immutable literals once when preparing a voice template. The
+    /// control evaluator below uses the same arithmetic for an arbitrary graph.
+    pub(crate) fn from_control(control: &ControlIr) -> Result<Self> {
+        Ok(Self {
+            attack_seconds: literal(&control.parameters, "attack")? / 1000.0,
+            decay_seconds: literal(&control.parameters, "decay")? / 1000.0,
+            sustain: literal(&control.parameters, "sustain")?,
+            release_seconds: literal(&control.parameters, "release")? / 1000.0,
+            exponential: control
+                .parameters
+                .get("curve")
+                .and_then(Value::as_str)
+                .unwrap_or("exponential")
+                == "exponential",
+        })
+    }
+
+    fn curve(self) -> &'static str {
+        if self.exponential {
+            "exponential"
+        } else {
+            "linear"
+        }
+    }
+
+    pub(crate) fn level(self, time: f64) -> f64 {
+        adsr_shape(
+            time,
+            self.attack_seconds,
+            self.decay_seconds,
+            self.sustain,
+            self.curve(),
+        )
+    }
+
+    pub(crate) fn value_at(
+        self,
+        sample_rate: u32,
+        frame: u64,
+        start_frame: u64,
+        release_frame: Option<u64>,
+    ) -> f64 {
+        let time = frame.saturating_sub(start_frame) as f64 / f64::from(sample_rate);
+        if let Some(release_frame) = release_frame.filter(|&release_frame| frame >= release_frame) {
+            let release_time =
+                release_frame.saturating_sub(start_frame) as f64 / f64::from(sample_rate);
+            let level = self.level(release_time);
+            let fraction = if self.release_seconds == 0.0 {
+                1.0
+            } else {
+                ((time - release_time) / self.release_seconds).clamp(0.0, 1.0)
+            };
+            interpolation(level, 0.0, fraction, self.curve())
+        } else {
+            self.level(time)
+        }
+    }
+}
+
 fn adsr(
     control: &ControlIr,
     sample_rate: u32,
@@ -419,32 +520,12 @@ fn adsr(
     voice: Option<VoiceControlState<'_>>,
 ) -> Result<f64> {
     let voice = voice_value(voice)?;
-    let attack = literal(&control.parameters, "attack")? / 1000.0;
-    let decay = literal(&control.parameters, "decay")? / 1000.0;
-    let sustain = literal(&control.parameters, "sustain")?;
-    let release = literal(&control.parameters, "release")? / 1000.0;
-    let curve = control
-        .parameters
-        .get("curve")
-        .and_then(Value::as_str)
-        .unwrap_or("exponential");
-    let time = frame.saturating_sub(voice.start_frame) as f64 / f64::from(sample_rate);
-    if let Some(release_frame) = voice
-        .release_frame
-        .filter(|release_frame| frame >= *release_frame)
-    {
-        let release_time =
-            release_frame.saturating_sub(voice.start_frame) as f64 / f64::from(sample_rate);
-        let level = adsr_shape(release_time, attack, decay, sustain, curve);
-        let fraction = if release == 0.0 {
-            1.0
-        } else {
-            ((time - release_time) / release).clamp(0.0, 1.0)
-        };
-        Ok(interpolation(level, 0.0, fraction, curve))
-    } else {
-        Ok(adsr_shape(time, attack, decay, sustain, curve))
-    }
+    Ok(Adsr::from_control(control)?.value_at(
+        sample_rate,
+        frame,
+        voice.start_frame,
+        voice.release_frame,
+    ))
 }
 
 fn pair(parameters: &Value, key: &str) -> Result<[f64; 2]> {

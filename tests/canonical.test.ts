@@ -401,6 +401,19 @@ test("1.0 through 2.20 migration into 2.28 preserves arrangement instances, repe
   }
 });
 
+test("cached property encodings preserve lexical order, JSON escapes and omissions across large scores", () => {
+  const keys = ["2", "10", "", "__proto__", "\0", "µ", "x".repeat(90), "a\n\"\\", "音", "🎵",
+    ...Array.from({ length: 300 }, (_, i) => "part-" + i)];
+  const sorted = [...keys].sort();
+  const expected = "{" + sorted.map(key => JSON.stringify(key) + ':[{"a":0,"z":1},{}]').join(",") + "}";
+  for (const order of [keys, sorted, [...sorted].reverse()]) {
+    const value = Object.fromEntries(order.map(key => [key, [{z:1, omitted:undefined, a:-0}, {skip:undefined}]]));
+    assert.equal(canonicalStringify(value), expected);
+    assert.equal(stableStringify(value), expected);
+    assert.equal(canonicalStringify(JSON.parse(expected)), expected);
+  }
+});
+
 test("canonical numbers are written at a width both implementations agree on", () => {
   // 97.99885899543733 is G2's frequency and the value that first exposed this:
   // written at 17 significant digits, the engine's JSON parser read it as the
@@ -417,10 +430,16 @@ test("canonical numbers are written at a width both implementations agree on", (
   assert.equal(canonicalStringify({ a: [97.99885899543733] }), '{"a":[97.9988589954373]}');
   // Exponent notation is where the two writers disagree next, so it is refused
   // rather than allowed to diverge silently.
-  for (const value of [1e21, 1e-7]) {
+  for (const value of [1e21, 1e-7, Number.MAX_VALUE, -Number.MAX_VALUE]) {
     assert.throws(() => canonicalStringify(value), (error: unknown) => error instanceof AudioCodeError && error.code === "INVALID_UNIT_VALUE");
   }
   assert.throws(() => canonicalStringify(Number.NaN), (error: unknown) => error instanceof AudioCodeError && error.code === "INVALID_UNIT_VALUE");
+  for (const n of [0, -0, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, .00001]) {
+    assert.equal(canonicalStringify(n), JSON.stringify(n));
+  }
+  for (const n of [1e-10, 1e21, Number.MAX_VALUE, -Number.MAX_VALUE, Number.MIN_VALUE]) {
+    assert.equal(stableStringify(n), JSON.stringify(n));
+  }
 });
 
 test("every SDK hash is computed over the bytes that reach the engine", () => {

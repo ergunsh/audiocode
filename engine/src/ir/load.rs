@@ -1,10 +1,11 @@
 //! Deserializing a project IR file into its typed form alongside the raw
 //! JSON `Value` and canonical project hash, then running native validation.
 
-use super::canonical::{canonical_json, sha256_prefixed};
+use super::canonical::project_digest;
 use super::types::ProjectIr;
 use super::validate::validate_project;
 use crate::error::Result;
+use serde::Deserialize;
 use serde_json::Value;
 use std::fs;
 use std::io::Read;
@@ -33,9 +34,8 @@ pub(crate) fn load_prepared_project(path: &Path) -> Result<(ProjectIr, Value, St
 
 pub(crate) fn decode_project(bytes: &[u8]) -> Result<(ProjectIr, Value, String)> {
     let value: Value = serde_json::from_slice(bytes)?;
-    let canonical = canonical_json(&value)?;
-    let hash = sha256_prefixed(canonical.as_bytes());
-    let project: ProjectIr = serde_json::from_value(value.clone())?;
+    let hash = project_digest(&value)?;
+    let project = ProjectIr::deserialize(&value)?;
     validate_project(&project)?;
     Ok((project, value, hash))
 }

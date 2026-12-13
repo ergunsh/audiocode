@@ -3,8 +3,8 @@
 //! source reference and their acyclic dependency closure before preparation.
 
 use crate::audio::sample_region::SampleRegion;
+use crate::dsp::control::Adsr;
 use crate::error::{EngineError, Result};
-use crate::ir::types::ControlIr;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -50,7 +50,7 @@ pub(crate) struct SampleTemplate {
     pub(crate) region: Option<[f64; 2]>,
     pub(crate) loop_range: Option<[f64; 2]>,
     pub(crate) crossfade_ms: f64,
-    pub(crate) amp_envelope: Option<Box<ControlIr>>,
+    pub(crate) amp_envelope: Option<std::sync::Arc<Adsr>>,
 }
 
 impl SampleTemplate {
@@ -192,11 +192,9 @@ impl SampleTemplate {
         if !self.gated {
             return 0.0;
         }
-        self.amp_envelope.as_ref().map_or(0.0, |control| {
-            crate::value::unit_or_number(&control.parameters["release"])
-                .expect("validated ADSR release")
-                / 1000.0
-        })
+        self.amp_envelope
+            .as_ref()
+            .map_or(0.0, |envelope| envelope.release_seconds)
     }
 
     pub(crate) fn resolve_region(

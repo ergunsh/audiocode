@@ -3,7 +3,6 @@ import {fireEvent, render, screen} from '@testing-library/react';
 import {expect, test, vi} from 'vitest';
 import {keysFor, validSpec, validValues, type Control, type Values} from '../../../../sdk/src/canvas';
 import {ControlView} from './Controls';
-import type {KnobSession} from './Knobs';
 
 const tone={key:'tone',label:'Tone',unit:'%',values:[0,25,50,75,100],low:'Felt',high:'Glass'};
 const pitch={key:'pitch',label:'Pitch',unit:'st',values:[-12,0,12],low:'Low',high:'High'};
@@ -30,43 +29,34 @@ test('a knob group is bounded, fully bound and kept as one part',()=>{
   expect(bank([7])).toBe(false);
 });
 
-function Editor({memory}:{memory?:KnobSession}) {
+function Editor() {
   const edit=useVariations({...initial,bass:4});
   const values=edit.target;
   return <div onPointerDownCapture={e=>edit.begin(e.pointerId)} onPointerUpCapture={e=>edit.end(e.pointerId)}
     onPointerCancelCapture={e=>edit.end(e.pointerId)}>
     <button onClick={edit.undo} disabled={!edit.past.length}>Undo variation</button>
     <button onClick={edit.redo} disabled={!edit.future.length}>Redo variation</button>
-    <ControlView control={group} step={0} values={values} memory={memory}
+    <ControlView control={group} step={0} values={values}
     change={patch=>{expect(patch).not.toHaveProperty('bass');edit.change(patch);}}/></div>;
 }
 const slider=(name:string)=>screen.getByRole('slider',{name});
 const button=(name:string)=>screen.getByRole('button',{name});
 const values=()=>screen.getAllByRole('slider').map(s=>s.getAttribute('aria-valuetext')?.split(' · ')[0]);
 
-test('shuffle respects locks across remounts and uses the shared history',()=>{
-  const memory:KnobSession=new Map();
-  const view=render(<Editor memory={memory}/>);
+test('grouped knobs edit independently and share undo and redo without shuffle controls',()=>{
+  render(<Editor/>);
+  expect(screen.queryAllByRole('button',{name:/shuffle|lock/i})).toHaveLength(0);
+  expect(screen.getByText('Tone')).toBeVisible();
+  expect(screen.getByText('Pitch')).toBeVisible();
   fireEvent.keyDown(slider('Tone'),{key:'End'});
-  fireEvent.click(button('Lock Tone for shuffle'));
-  fireEvent.click(button('Shuffle'));
-  expect(values()[0]).toBe('100%');
-  expect(values()[1]).not.toBe('0 st');
-  const shuffled=values();
+  fireEvent.keyDown(slider('Pitch'),{key:'ArrowDown'});
+  expect(values()).toEqual(['100%','-12 st']);
   fireEvent.click(button('Undo variation'));
   expect(values()).toEqual(['100%','0 st']);
   fireEvent.click(button('Redo variation'));
-  expect(values()).toEqual(shuffled);
-  fireEvent.click(button('Lock Pitch for shuffle'));
-  expect(button('Shuffle')).toBeDisabled();
+  expect(values()).toEqual(['100%','-12 st']);
   fireEvent.click(button('Tone toward Felt'));
-  expect(values()[0]).toBe('75%');
-  view.unmount();
-  render(<Editor memory={memory}/>);
-  expect(button('Shuffle')).toBeDisabled();
-  expect(values()).toEqual(['50%','0 st']);
-  fireEvent.keyDown(slider('Pitch'),{key:'ArrowDown'});
-  expect(values()[1]).toBe('-12 st');
+  expect(values()).toEqual(['75%','-12 st']);
   expect(button('Redo variation')).toBeDisabled();
 });
 

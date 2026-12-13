@@ -15,10 +15,12 @@ use crate::ir::control::{assert_voice_constant, is_modulated, parse_modulated};
 use crate::ir::types::{GraphIr, InstrumentIr, NodeIr};
 use crate::value::{string_param, unit_value};
 use serde_json::Value;
+use std::sync::Arc;
 
+#[derive(Clone)]
 pub(crate) enum VoiceTemplate {
-    Synth(std::sync::Arc<SubtractiveSpec>),
-    Sample(SampleTemplate),
+    Synth(Arc<SubtractiveSpec>),
+    Sample(Arc<SampleTemplate>),
 }
 
 impl VoiceTemplate {
@@ -99,9 +101,9 @@ pub(crate) fn compile_voice_template(
                     "sample ampEnvelope requires env.adsr",
                 ));
             }
-            spec.amp_envelope = Some(Box::new(control));
+            spec.amp_envelope = Some(Arc::new(AmpEnvelope::from_control(&control)?));
         }
-        return Ok(VoiceTemplate::Sample(spec));
+        return Ok(VoiceTemplate::Sample(Arc::new(spec)));
     }
     // Retain the arithmetic of already-supported templates. The ordered graph
     // path admits compositional forms the subtractive specialization refuses.
@@ -141,7 +143,7 @@ pub(crate) fn compile_voice_template(
             ));
         }
     }
-    Ok(VoiceTemplate::Synth(std::sync::Arc::new(spec)))
+    Ok(VoiceTemplate::Synth(Arc::new(spec)))
 }
 
 fn compile_signal(graph: &GraphIr, id: &str) -> Result<SubtractiveSpec> {
@@ -509,30 +511,7 @@ fn parse_amp_envelope(value: &Value) -> Result<AmpEnvelope> {
             "ampEnvelope currently requires env.adsr",
         ));
     }
-    let field = |name: &str| -> Result<f64> {
-        control
-            .parameters
-            .get(name)
-            .and_then(crate::value::unit_or_number)
-            .ok_or_else(|| {
-                EngineError::new(
-                    "INVALID_VOICE_TEMPLATE",
-                    format!("ampEnvelope {name} must be numeric"),
-                )
-            })
-    };
-    let envelope = AmpEnvelope {
-        attack_seconds: field("attack")? / 1000.0,
-        decay_seconds: field("decay")? / 1000.0,
-        sustain: field("sustain")?,
-        exponential: control
-            .parameters
-            .get("curve")
-            .and_then(Value::as_str)
-            .unwrap_or("exponential")
-            == "exponential",
-        release_seconds: field("release")? / 1000.0,
-    };
+    let envelope = AmpEnvelope::from_control(&control)?;
     // `AmpEnvelope::validate` owns the range rules; calling it here means a
     // malformed envelope is rejected at build time, not at first render.
     envelope.validate()?;

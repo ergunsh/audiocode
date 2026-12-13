@@ -5,7 +5,7 @@ use crate::audio::playback_cache::SharedPlaybackCache;
 use std::sync::Condvar;
 
 pub(super) fn fader_compatibility_hash(project: &mut Value) -> Result<String> {
-    // Called only after native validation and preparation. Consume the temporary
+    // Called only after native validation. Consume the temporary
     // JSON's faders; do not clone the complete IR to compute another identity.
     if let Some(buses) = project.get_mut("buses").and_then(Value::as_object_mut) {
         for bus in buses.values_mut() {
@@ -15,23 +15,7 @@ pub(super) fn fader_compatibility_hash(project: &mut Value) -> Result<String> {
             }
         }
     }
-    struct DigestWriter(sha2::Sha256);
-    impl Write for DigestWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            use sha2::Digest;
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    use sha2::Digest;
-    let mut writer = DigestWriter(sha2::Sha256::new());
-    // serde_json's default map is ordered. Stream into the digest without a
-    // serialized IR allocation or a parallel SDK identity implementation.
-    serde_json::to_writer(&mut writer, project)?;
-    Ok(format!("sha256:{:x}", writer.0.finalize()))
+    crate::ir::canonical::project_digest(project)
 }
 
 pub(super) fn note_compatibility_hash(project: &mut Value) -> Result<String> {

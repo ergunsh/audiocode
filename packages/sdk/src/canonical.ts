@@ -25,17 +25,18 @@ import { AudioCodeError } from "./units.js";
  */
 export function canonicalNumber(value: number): string {
   if (!Number.isFinite(value)) throw new AudioCodeError("INVALID_UNIT_VALUE", "canonical numbers must be finite");
-  if (Object.is(value, -0)) return "0";
-  if (Number.isInteger(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER) return JSON.stringify(value);
-  const text = JSON.stringify(Number(value.toPrecision(15)));
+  // Finite JSON numbers use the same decimal spelling as String, including
+  // positive zero for -0. Avoid parsing the formatted decimal a second time.
+  if (Number.isSafeInteger(value)) return String(value);
+  const normalized = Number(value.toPrecision(15));
+  const text = String(normalized);
   // Both writers must retain plain notation: serde_json switches below 1e-5,
   // earlier than JavaScript's 1e-6 boundary. Those values previously reached
   // native validation with a mismatched structural hash; refuse them here.
   // Beyond serde_json's i64/u64 integer range, even a plain JS decimal is
   // parsed as f64 and written in exponent notation. Reject that gap too.
   // Use the normalized value: these are the actual bytes being hashed.
-  const normalized = Number(text);
-  if ((value !== 0 && Math.abs(normalized) < 0.00001)
+  if (!Number.isFinite(normalized) || (value !== 0 && Math.abs(normalized) < 0.00001)
     || normalized < -(2 ** 63) || normalized >= 2 ** 64
     || text.includes("e") || text.includes("E")) {
     throw new AudioCodeError("INVALID_UNIT_VALUE", `canonical numbers must be writable in plain decimal: ${text}`, { value });
@@ -43,22 +44,39 @@ export function canonicalNumber(value: number): string {
   return text;
 }
 
-function stringify(value: unknown, narrow: boolean): string {
+function stringify(value: unknown, narrow: boolean, prefixes = new Map<string, string>()): string {
   if (value === null || typeof value !== "object") {
     if (typeof value === "number") {
+      if (narrow) return canonicalNumber(value);
       if (!Number.isFinite(value)) throw new AudioCodeError("INVALID_UNIT_VALUE", "canonical numbers must be finite");
-      return narrow ? canonicalNumber(value) : JSON.stringify(Object.is(value, -0) ? 0 : value);
+      return String(value);
     }
     if (value === undefined) throw new AudioCodeError("INVALID_IR", "undefined cannot appear in canonical IR");
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) return `[${value.map((entry) => stringify(entry, narrow)).join(",")}]`;
+  if (Array.isArray(value)) return `[${value.map((entry) => stringify(entry, narrow, prefixes)).join(",")}]`;
   const object = value as Record<string, unknown>;
-  return `{${Object.keys(object)
-    .filter((key) => object[key] !== undefined)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${stringify(object[key], narrow)}`)
-    .join(",")}}`;
+  const keys = Object.keys(object);
+  // A prepared project's parsed IR usually already has canonical key order.
+  // Still sort numeric-looking IDs and authored objects lexicographically.
+  for (let i = 1; i < keys.length; i++) {
+    if (keys[i - 1]! > keys[i]!) { keys.sort(); break; }
+  }
+  let text = "{";
+  for (const key of keys) {
+    const member = object[key];
+    if (member === undefined) continue;
+    if (text.length > 1) text += ",";
+    let prefix = prefixes.get(key);
+    if (prefix === undefined) {
+      prefix = JSON.stringify(key) + ":";
+      // Reuse common fields across thousands of events. Never retain keys
+      // across calls, or let a map of unique authored IDs grow with the IR.
+      if (prefixes.size < 256 && key.length <= 48) prefixes.set(key, prefix);
+    }
+    text += prefix + stringify(member, narrow, prefixes);
+  }
+  return text + "}";
 }
 
 /** Deterministic JSON: object keys sorted, `undefined` members dropped. */

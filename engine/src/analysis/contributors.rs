@@ -336,6 +336,11 @@ pub(crate) fn load_render(
         Ok(value) => value,
         Err(_) => return invalid("target render PCM is invalid"),
     };
+    let encoding = match manifest.pointer("/output/encoding").and_then(Value::as_str) {
+        Some(value @ ("wav-pcm24" | "wav-f32")) => value,
+        _ => return invalid("target render encoding is invalid"),
+    };
+    let wav = crate::audio::wav::encode_wav(&pcm, encoding)?;
     if manifest
         .pointer("/output/nativePcmHash")
         .and_then(Value::as_str)
@@ -343,7 +348,7 @@ pub(crate) fn load_render(
         || manifest
             .pointer("/output/encodedFileHash")
             .and_then(Value::as_str)
-            != Some(&sha256_prefixed(&object.wav))
+            != Some(&sha256_prefixed(&wav))
     {
         return invalid("target render content hashes do not match its objects");
     }
@@ -365,6 +370,7 @@ pub(crate) fn load_render(
     {
         return invalid("target render tap plan does not match the project");
     }
+    guard.touch();
     Ok(Ok(LoadedRender {
         references,
         sample_rate,

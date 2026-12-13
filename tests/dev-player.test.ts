@@ -44,12 +44,16 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
   const candidates: {body: Record<string, any>; resolve(value: unknown): void}[] = [];
   const starts: { when: number; offset: number; duration: number; source: { onended: (() => void) | null; loop?:boolean; loopStart?:number; loopEnd?:number; stop(): void; gain: TestGain | null } }[] = [];
   const stops: number[] = [];
+  const stopTimes = new Map<number, number>();
   const contextOptions: {sampleRate?: number}[] = [];
+  const channelsRead: Float32Array[][] = [];
+  let channelReads = 0;
   function testBuffer(channels: number, length: number, sampleRate: number) {
     const data = Array.from({length: channels}, () => new Float32Array(length));
+    channelsRead.push(data);
     return {
       length, numberOfChannels: channels, sampleRate,
-      getChannelData: (channel: number) => data[channel]!,
+      getChannelData: (channel: number) => { channelReads++; return data[channel]!; },
       copyToChannel: (samples: Float32Array, channel: number, offset: number) => data[channel]!.set(samples, offset),
     };
   }
@@ -89,7 +93,8 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
         buffer: undefined,
         onended: null as (() => void) | null,
         gain: null as TestGain | null,
-        connect(target: TestGain) { source.gain=target; }, stop() { stops.push(sourceId); },
+        connect(target: TestGain) { source.gain=target; },
+        stop(at?:number) { stops.push(sourceId);stopTimes.set(sourceId,at??context.currentTime); },
         start(when: number, offset: number, duration: number) { starts.push({ when, offset, duration, source }); },
       };
       return source;
@@ -108,7 +113,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
   fastMode.value = "fast";
   const interactiveMode = new Element();
   interactiveMode.value = "interactive";
-  const browserWindow = { addEventListener() {}, __audioCodePlaybackDebug: undefined as any };
+  const browserWindow = { addEventListener() {}, __audioCodePlaybackDebug: undefined as any, mixPending:false };
   let uuid = 0;
   let transport: any;
   let released = 0;
@@ -131,6 +136,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
     setInterval: (callback: () => void) => { tick = callback; },
     clearInterval: () => { timerCleared = true; },
     setTimeout,
+    clearTimeout,
     fetch: async (url: string, options?: { body: string; signal?: AbortSignal }) => {
       if (url === "/api/release") { released += 1; return { ok: true, json: async () => ({ok:true}) }; }
       if (url === "/api/state") return { ok: true, json: async () => ({ state }) };
@@ -180,7 +186,8 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
     }) });
   };
   return {
-    element, requests, candidates, mixes, starts, stops, context, contextOptions, complete, failedAudio, transport,
+    element, requests, candidates, mixes, starts, stops, stopTimes, context, contextOptions, complete, failedAudio, transport,
+    channelsRead, channelReads: () => channelReads,
     completeMix:(index:number,frame=0,take='b',generation?:number)=>{
       const request=mixes[index]!,body=request.body;
       const mixGeneration=generation??(body.expectedGeneration??0)+1,mixHash=`sha256:${'e'.repeat(64)}`,takeId=`sha256:${take.repeat(64)}`;
@@ -200,12 +207,37 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
       request.resolve({ok:true, json:async () => ({ok:true, revision:request.body.revision, generation, status:{state:"ready"}})});
     },
     tick: () => tick(),
+    setMixPending: (pending:boolean) => {browserWindow.mixPending=pending;},
     debug: () => browserWindow.__audioCodePlaybackDebug,
     sendState: (update: Record<string, unknown>) => stateListener({ ...state, ...update }),
     setContextState: (next: string) => { context.state = next; contextStateListener(); },
     modes: { exact: exactMode, fast: fastMode, interactive: interactiveMode },
   };
 }
+
+test("the overview reads each decoded channel once per extent and never leaks mutable bins or a stale take", async () => {
+  const ui = await player({loopBuffers: true});
+  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change"); await settle();
+  ui.element("play").fire("click"); await settle();
+  ui.complete(0); await settle();
+  ui.channelsRead[0]![1]![2400] = -0.75;
+  const first = ui.transport.peaks(10);
+  assert.equal(first[1], 0.75);
+  first[1] = 0;
+  assert.equal(ui.transport.peaks(10)[1], 0.75);
+  assert.equal(ui.channelReads(), 2);
+  ui.complete(1); await settle();
+  ui.channelsRead[1]![0]![0] = 0.875;
+  assert.equal(ui.transport.peaks(10)[1], 0.875);
+  assert.equal(ui.channelReads(), 4);
+  assert.equal(ui.transport.peaks(5)[2], 0.75);
+  assert.equal(ui.channelReads(), 8);
+  const next = ui.requests.length;
+  void ui.transport.seek(5); await settle();
+  ui.complete(next, "b"); await settle();
+  assert(!ui.transport.peaks(10).some(Boolean));
+  await ui.transport.destroy();
+});
 
 test("player holds the playhead while an excerpt is buffering", async () => {
   const ui = await player();
@@ -590,6 +622,371 @@ test("Interactive schedules small buffers within 150 ms of the device clock", as
 });
 
 
+test("a slow cold start primes one adjacent packet, but replay and superseding seeks never wait for it", async () => {
+  for (const seek of [false,true]) {
+    const ui=await player();
+    ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
+    ui.element("play").fire("click");await settle();
+    ui.context.currentTime=.1;ui.complete(0);await settle();
+    assert.equal(ui.starts.length,0);
+    assert.equal(ui.requests.length,2);
+    assert.equal(ui.requests[1]!.body.startSeconds,.075);
+    assert(Math.abs(ui.requests[1]!.body.endSeconds-.175)<1e-9);
+    if (seek) {
+      const move=ui.transport.seek(2);await settle();
+      assert(ui.requests[1]!.aborted);
+      assert.equal(ui.requests[2]!.body.startSeconds,2);
+      ui.complete(2,"b");await move;await settle();
+      assert.equal(ui.transport.getSnapshot().takeId,"sha256:"+"b".repeat(64));
+      assert.equal(ui.transport.getSnapshot().position,2);
+    } else {
+      ui.context.currentTime=.19;ui.complete(1);await settle();
+      assert.equal(ui.starts[0]!.when,.19);
+      assert(Math.abs(ui.starts[1]!.when+ui.starts[1]!.duration-.34)<1e-9);
+      const count=ui.requests.length;
+      await ui.transport.replay();await settle();
+      assert.equal(ui.requests.length,count);
+    }
+    assert(ui.debug().highWater.pendingDemands<=1);
+    await ui.transport.destroy();
+  }
+});
+
+async function responsiveReserve() {
+  const ui=await player();
+  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
+  ui.element("play").fire("click");await settle();
+  ui.complete(0);await settle();ui.complete(1);await settle();
+  ui.context.currentTime=.075;ui.tick();await settle();
+  assert.equal(ui.requests[2]!.body.startSeconds,.15);
+  assert.equal(ui.requests[2]!.body.endSeconds,.25);
+  ui.complete(2);await settle();
+  assert.equal(ui.requests.length,4);
+  assert.equal(ui.requests[3]!.body.startSeconds,.25);
+  assert(Math.abs(ui.starts.at(-1)!.when+ui.starts.at(-1)!.duration-.225)<1e-9);
+  return ui;
+}
+
+test("ordinary Interactive keeps full adjacent packets discardable under the 150 ms scheduled limit", async () => {
+  const ui=await responsiveReserve();
+  let completed=3;
+  for(let i=0;i<80;i++){
+    ui.context.currentTime=.075+i*.025;ui.tick();await settle();
+    while (completed<ui.requests.length) {
+      const {startSeconds,endSeconds}=ui.requests[completed]!.body;
+      assert(Math.abs(endSeconds-startSeconds-.1)<1e-9);
+      assert(endSeconds<=ui.context.currentTime+.15+.25+1e-9);
+      ui.complete(completed++);await settle();
+    }
+    const last=ui.starts.at(-1)!;
+    assert(last.when+last.duration<=ui.context.currentTime+.15+1e-9);
+  }
+  assert(ui.requests.length<=25,"two seconds of playback should not require one call per tick");
+  assert(ui.debug().highWater.scheduledSources<=4);
+  assert(ui.debug().highWater.pendingDemands<=1);
+  for(let i=1;i<ui.starts.length;i++){
+    const prior=ui.starts[i-1]!;
+    assert(Math.abs(prior.when+prior.duration-ui.starts[i]!.when)<1e-9);
+  }
+  await ui.transport.destroy();
+});
+
+test("sustained slow delivery adds at most three discardable packets, then returns to the ordinary margin",async()=>{
+  const ui=await responsiveReserve();
+  ui.context.currentTime=.155;ui.tick();await settle();
+  let completed=3;
+  for(let i=0;i<64;i++){
+    const now=.155+i*.025;
+    ui.context.currentTime=now;ui.tick();await settle();
+    while (completed<ui.requests.length) {
+      assert(ui.requests[completed]!.body.endSeconds<=now+.15+.55+1e-9);
+      ui.complete(completed++);await settle();
+    }
+    const last=ui.starts.at(-1)!;
+    assert(last.when+last.duration<=now+.15+1e-9);
+    if(i===0)assert(ui.requests.at(-1)!.body.endSeconds>now+.15+.25);
+    if(i===63)assert(ui.requests.at(-1)!.body.endSeconds<=now+.15+.25+1e-9);
+  }
+  assert(ui.debug().highWater.pendingDemands<=1);
+  assert(ui.debug().highWater.scheduledSources<=4);
+  await ui.transport.destroy();
+});
+
+test("a changed project length can bridge an expensive initialization without replaying the old timeline",async()=>{
+  const ui=await responsiveReserve();
+  ui.complete(3);await settle();
+  ui.sendState({revision:"revision-2",generation:2,durationSeconds:11});await settle();
+  ui.context.currentTime=.11;ui.tick();await settle();
+  assert.equal(ui.requests[4]!.body.startSeconds,.35);
+  ui.candidateReady(0,2);await settle();
+  assert(ui.requests[4]!.aborted);
+  const application=ui.requests[5]!.body;
+  assert.equal(application.applicationFrame,12480,"use the full 150 ms from the .11 s edit");
+  ui.context.currentTime=.19;ui.tick();await settle();
+  const lastOld=ui.starts.length-1;
+  assert(ui.starts[lastOld]!.when+ui.starts[lastOld]!.duration>.3);
+  ui.context.currentTime=.26;ui.tick();await settle();
+  assert.deepEqual(ui.stops,[]);
+  ui.complete(5,"b",application.applicationFrame);await settle();
+  const firstNew=ui.starts[lastOld+1]!;
+  assert(Math.abs(ui.stopTimes.get(lastOld)!-firstNew.when)<1e-9);
+  assert(Math.abs(firstNew.when-firstNew.offset-.26)<1e-9);
+  await ui.transport.destroy();
+});
+
+test("a tempo reset completes a short old margin with adjacent audio before handing over the native slot",async()=>{
+  const ui=await responsiveReserve();
+  ui.sendState({revision:"revision-2",generation:2,durationSeconds:11});await settle();
+  ui.candidateReady(0,2);await settle();
+  assert.equal(ui.requests.length,4);
+  assert(!ui.requests[3]!.aborted);
+  ui.context.currentTime=.155;ui.tick();await settle();
+  ui.complete(3);await settle();
+  assert.equal(ui.requests[4]!.body.revision,"revision-1");
+  assert.equal(ui.requests[4]!.body.startSeconds,.35);
+  ui.complete(4);await settle();
+  const application=ui.requests[5]!.body;
+  assert.equal(application.applyGeneration,2);
+  assert.equal(application.revision,"revision-2");
+  assert(application.applicationFrame<=Math.round((.155+.15)*48000));
+  assert.equal(ui.debug().highWater.pendingDemands,1);
+  ui.complete(5,"b",application.applicationFrame);await settle();
+  await ui.transport.destroy();
+});
+
+test("a live revision cancels an idle packet and applies at the scheduled old boundary", async () => {
+  const ui=await responsiveReserve();
+  ui.sendState({revision:"revision-2",generation:2});await settle();
+  ui.candidateReady(0,2);await settle();
+  assert(ui.requests[3]!.aborted);
+  const application=ui.requests[4]!.body;
+  assert.equal(application.applyGeneration,2);
+  assert.equal(application.applicationFrame,10800);
+  assert(application.transportEpoch>ui.requests[3]!.body.transportEpoch);
+  ui.complete(4,"b",application.applicationFrame);await settle();
+  ui.context.currentTime=.16;ui.tick();await settle();
+  assert(ui.starts.some(source=>Math.abs(source.when-.225)<1e-9));
+  assert.deepEqual(ui.stops,[]);
+  ui.context.currentTime=.23;ui.tick();await settle();
+  assert.equal(ui.transport.getSnapshot().revision,"revision-2");
+  await ui.transport.destroy();
+});
+
+test("coalescing a trim prevents idle reads without blocking committed maintenance", async () => {
+  const ui=await player();
+  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
+  ui.element("play").fire("click");await settle();
+  ui.complete(0);await settle();ui.complete(1);await settle();
+  ui.setMixPending(true);
+  ui.context.currentTime=.075;ui.tick();await settle();
+  assert(Math.abs(ui.requests[2]!.body.endSeconds-.225)<1e-9);
+  ui.complete(2);await settle();
+  assert.equal(ui.requests.length,3);
+  const change=ui.transport.applyMix(0,[]);await settle();
+  assert.equal(ui.mixes.length,1,"apply directly at the retained native cursor");
+  ui.completeMix(0,10800,"b");await settle();ui.complete(3,"b");await change;
+  ui.setMixPending(false);
+  await ui.transport.destroy();
+});
+
+test("a loop or pause drops idle work, while normal playback promotes it without a second request", async () => {
+  for (const action of ["loop","pause","advance"]) {
+    const ui=await responsiveReserve();
+    if (action==="pause") {
+      ui.transport.pause();
+      assert.equal(ui.transport.getSnapshot().playing,false);
+    } else if (action==="loop") {
+      ui.transport.setLoop({start:0,end:.15});await settle();
+      assert.equal(ui.transport.getSnapshot().loop.end,.15);
+      assert.equal(ui.requests.length,4,"the loop is already resident");
+    } else {
+      ui.context.currentTime=.15;ui.tick();await settle();
+      assert.equal(ui.requests.length,4,"reuse the adjacent pending delivery");
+      ui.complete(3);await settle();
+      assert(ui.starts.some(source=>Math.abs(source.when-.25)<1e-9));
+    }
+    assert.equal(ui.requests[3]!.aborted,action!=="advance");
+    assert(ui.debug().highWater.pendingDemands<=1);
+    await ui.transport.destroy();
+  }
+});
+
+test("mix changes discard idle or decoded surplus and explicitly rebase before accepting the new take", async () => {
+  for (const inFlight of [true,false]) {
+    const ui=await responsiveReserve();
+    if(!inFlight){ui.complete(3);await settle();}
+    const change=ui.transport.applyMix(0,[]);await settle();
+    assert.equal(ui.requests[3]!.aborted,inFlight);
+    assert.equal(ui.mixes.length,0);
+    const rebase=ui.requests[4]!.body;
+    assert(Math.abs(rebase.endSeconds-.225)<1e-9);
+    assert(rebase.transportEpoch>ui.requests[3]!.body.transportEpoch);
+    ui.complete(4,"c");await settle();
+    ui.completeMix(0,10800,"b");await settle();
+    assert(Math.abs(ui.requests[5]!.body.startSeconds-.225)<1e-9);
+    ui.complete(5,"b");await change;await settle();
+    ui.context.currentTime=.16;ui.tick();await settle();
+    assert(ui.starts.some(source=>Math.abs(source.when-.225)<1e-9));
+    ui.context.currentTime=.23;ui.tick();await settle();
+    assert.equal(ui.transport.getSnapshot().takeId,"sha256:"+"b".repeat(64));
+    assert.deepEqual(ui.stops,[]);
+    await ui.transport.destroy();
+  }
+});
+
+test("a slow mix uses cached old PCM only until the matching new frame is decoded",async()=>{
+  const ui=await responsiveReserve();
+  ui.complete(3);await settle();
+  const change=ui.transport.applyMix(0,[]);await settle();
+  for (const time of [.16,.198]) {
+    ui.context.currentTime=time;ui.tick();await settle();
+    assert.equal(ui.requests.length,5,"old delivery cannot take the live command slot");
+    const tail=ui.starts.at(-1)!;
+    assert(tail.when+tail.duration<=time+.15+1e-9);
+  }
+  ui.complete(4,"c");await settle();
+  ui.completeMix(0,10800,"b");await settle();
+  ui.context.currentTime=.245;ui.tick();await settle();
+  assert.deepEqual(ui.stops,[]);
+  assert.equal(ui.transport.getSnapshot().takeId,"sha256:"+"a".repeat(64));
+  const lastOld=ui.starts.length-1;
+  assert(ui.starts[lastOld]!.when+ui.starts[lastOld]!.duration>.3);
+  ui.complete(5,"b");await change;await settle();
+  const firstNew=ui.starts[lastOld+1]!;
+  assert(Math.abs(ui.stopTimes.get(lastOld)!-firstNew.when)<1e-9);
+  assert(firstNew.when>=.245 && Math.abs(firstNew.when-firstNew.offset-.225)<1e-9);
+  ui.context.currentTime=firstNew.when+.001;ui.tick();await settle();
+  assert.equal(ui.transport.getSnapshot().takeId,"sha256:"+"b".repeat(64));
+  assert(ui.debug().highWater.scheduledSources<=4);
+  await ui.transport.destroy();
+});
+
+test("a mix never replays consumed frames after the final bridge source retires",async()=>{
+  for (const extraPacket of [false,true]) {
+    const ui=await responsiveReserve();
+    if(extraPacket){ui.complete(3);await settle();}
+    const change=ui.transport.applyMix(0,[]);await settle();
+    ui.context.currentTime=.16;ui.tick();await settle();
+    ui.complete(4,"c");await settle();
+    ui.completeMix(0,10800,"b");await settle();
+    for (const time of [.198,.29,.36]) {ui.context.currentTime=time;ui.tick();await settle();}
+    const end=extraPacket ? .35 : .25;
+    assert.equal(ui.transport.currentTime(),end);
+    const count=ui.starts.length;
+    ui.complete(5,"b");await change;await settle();
+    if (extraPacket) {
+      assert.equal(ui.starts.length,count);
+      assert(Math.abs(ui.requests[6]!.body.startSeconds-end)<1e-9);
+    } else {
+      assert.equal(ui.starts[count]!.when,.36);
+      assert(Math.abs(ui.starts[count]!.offset-(end-.225))<1e-9);
+    }
+    await ui.transport.destroy();
+  }
+});
+
+test("a drained rebase compares integer native frames despite addition rounding",async()=>{
+  const ui=await responsiveReserve();
+  ui.context.currentTime=.075+188/48000;
+  const change=ui.transport.applyMix(0,[]);await settle();
+  const frame=Math.round(ui.requests[4]!.body.endSeconds*48000);
+  assert.equal(frame,10988);
+  for(const time of [.16,.198]){ui.context.currentTime=time;ui.tick();await settle();}
+  ui.complete(4,"c");await settle();
+  ui.completeMix(0,frame,"b");await settle();
+  ui.context.currentTime=.29;ui.tick();await settle();
+  assert.equal(ui.transport.currentTime(),.25);
+  const count=ui.starts.length;
+  ui.complete(5,"b");await change;await settle();
+  assert.equal(Math.round(ui.starts[count]!.offset*48000),12000-frame,
+    "frames already heard on the old mix must not play twice");
+  await ui.transport.destroy();
+});
+
+test("a live edit schedules remaining old frames before the new decode finishes",async()=>{
+  const ui=await responsiveReserve();
+  ui.context.currentTime=.11;
+  ui.sendState({revision:"revision-2",generation:2});await settle();
+  ui.candidateReady(0,2);await settle();
+  const application=ui.requests[4]!.body;
+  assert.equal(application.applicationFrame,12000);
+  const last=ui.starts.at(-1)!;
+  assert(Math.abs(last.when-.225)<1e-9);
+  assert(Math.abs(last.when+last.duration-.25)<1e-9);
+  ui.context.currentTime=.235;ui.tick();await settle();
+  ui.complete(4,"b",application.applicationFrame);await settle();
+  assert(ui.starts.some(source=>Math.abs(source.when-.25)<1e-9));
+  assert.deepEqual(ui.stops,[]);
+  await ui.transport.destroy();
+});
+
+test("a live seek keeps the adjacent response the engine is already producing, with bounded cancellation",async()=>{
+  for (const action of ["ready","seek","pause","timeout"]) {
+    const ui=await responsiveReserve();
+    const first=ui.transport.seek(3);await settle();
+    assert.equal(ui.requests.length,4);
+    if (action==="pause") {
+      ui.transport.pause();await first;
+      assert.equal(ui.requests.length,4);
+      assert(ui.requests[3]!.aborted);
+    } else {
+      const superseding=action==="seek" ? ui.transport.seek(4) : undefined;
+      if(action==="ready")ui.complete(3);
+      if(action==="timeout")await new Promise(resolve=>setTimeout(resolve,100));
+      await settle();
+      assert.equal(ui.requests[3]!.aborted,action!=="ready");
+      assert.equal(ui.requests.length,5);
+      assert.equal(ui.requests[4]!.body.startSeconds,superseding?4:3);
+      assert(ui.requests[4]!.body.transportEpoch>ui.requests[3]!.body.transportEpoch);
+      ui.complete(4,"b");await Promise.all([first,superseding]);await settle();
+      assert.equal(ui.transport.currentTime(),superseding?4:3);
+    }
+    assert(ui.debug().highWater.pendingDemands<=1);
+    await ui.transport.destroy();
+  }
+});
+
+test("an immediate post-seek trim uses the live cursor without a second cold seek",async()=>{
+  const ui=await responsiveReserve();
+  ui.complete(3);await settle();
+  const move=ui.transport.seek(3);await settle();
+  ui.complete(4,"b");await move;await settle();ui.complete(5,"b");await settle();
+  ui.context.currentTime=.18;ui.tick();await settle();
+  const fill=ui.requests[6]!.body;
+  assert(Math.abs(fill.endSeconds-3.238)<1e-9,"the 12 ms seek transition shares the 150 ms cap");
+  ui.complete(6,"b");await settle();
+  const change=ui.transport.applyMix(0,[]);await settle();
+  assert.equal(ui.mixes.length,1);
+  assert.equal(ui.requests.length,7);
+  ui.completeMix(0,Math.round(fill.endSeconds*48000),"c");await settle();
+  ui.complete(7,"c");await change;
+  await ui.transport.destroy();
+});
+
+test("a long seek uses only adjacent cached frames while the old take is audible",async()=>{
+  const ui=await responsiveReserve();
+  ui.complete(3);await settle();
+  const move=ui.transport.seek(3);await settle();
+  for(const time of [.16,.198,.24]) {
+    ui.context.currentTime=time;ui.tick();await settle();
+    assert.equal(ui.requests.length,5);
+    assert(Math.abs(ui.transport.currentTime()-time)<1e-9);
+    assert.deepEqual(ui.stops,[]);
+  }
+  assert.equal(ui.requests[4]!.body.startSeconds,3);
+  const lastOld=ui.starts.length-1;
+  ui.complete(4,"b");await move;await settle();
+  assert.equal(ui.transport.getSnapshot().takeId,"sha256:"+"b".repeat(64));
+  const replacement=ui.starts[lastOld+1]!;
+  assert.equal(replacement.offset,0);
+  assert.equal(replacement.when,.252);
+  assert.equal(ui.stopTimes.get(lastOld),replacement.when+.003);
+  assert(Math.abs(ui.starts[lastOld]!.when-.25)<1e-9,"the short intervening fragment must still play");
+  assert.equal(ui.stopTimes.has(lastOld-1),false);
+  assert(ui.debug().highWater.scheduledSources<=4);
+  await ui.transport.destroy();
+});
+
 test("Interactive seeks preserve scheduled audio until the latest take is decoded", async () => {
   const ui = await player();
   ui.modes.interactive.checked = true;
@@ -829,6 +1226,26 @@ test("Interactive paused saves prepare the new revision without starting audio",
 });
 
 
+test("waveform playback starts at the selected point and replaces an active loop with one seek", async () => {
+  const ui=await player({loopBuffers:true});
+  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
+  ui.transport.setLoop({start:1.25,end:1.31},{playFromStart:true});await settle();
+  assert.equal(ui.transport.getSnapshot().playing,true);
+  assert.equal(ui.requests.length,1);
+  assert.equal(ui.requests[0]!.body.startSeconds,1.25);
+  ui.complete(0);await settle();
+  assert.ok(ui.starts.length>=2);
+  // Two full repeats followed by a partial one at the lookahead boundary.
+  assert.deepEqual(ui.starts.slice(0,2).map(s=>[s.when,s.offset,s.duration]),[[0,0,.06],[.06,0,.06]]);
+  assert.ok(ui.starts.every(s=>s.offset+s.duration<=.06+1e-9));
+  ui.transport.setLoop({start:2.5,end:2.75},{playFromStart:true});await settle();
+  assert.equal(ui.requests.length,2);
+  assert.equal(ui.requests[1]!.body.startSeconds,2.5);
+  ui.complete(1);await settle();
+  assert.ok(ui.transport.getSnapshot().position>=2.5);
+  await ui.transport.destroy();
+});
+
 test("Interactive fractional loop endpoints consume their final device frame", async () => {
   const ui = await player({nativeSampleRate:48_000,deviceSampleRate:44_100,decodedFrameAdjustment:-1});
   ui.modes.interactive.checked = true;
@@ -1066,7 +1483,7 @@ test('a refused stale mix snapshot read cannot pause otherwise valid native play
 
 
 test("Canvas keeps a discardable reserve and replaces only unplayed frames after decode", async () => {
-  for (const delay of [.04, .09]) {
+  for (const delay of [.01, .04, .09]) {
     const ui=await player();
     ui.sendState({canvas:{}});
     ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
@@ -1081,13 +1498,14 @@ test("Canvas keeps a discardable reserve and replaces only unplayed frames after
     ui.complete(2);await settle();
     const commit=ui.requests.at(-1)!.body;
     assert.equal(commit.applyGeneration,2);
-    assert.equal(commit.applicationFrame,3120);
+    assert.equal(commit.applicationFrame,1536);
     ui.context.currentTime=delay;ui.tick();await settle();
     assert.deepEqual(ui.stops,[]);
     ui.complete(3,"b",commit.applicationFrame);await settle();
     const first=ui.starts[2]!;
     assert.ok(first.when>=delay && first.when<.15);
-    assert.ok(Math.abs(first.when-first.offset-.065)<1e-9,"a late replacement skips frames already heard");
+    assert.ok(Math.abs(first.when-first.offset-.032)<1e-9,"a late replacement skips frames already heard");
+    if(delay===.01)assert.equal(first.offset,0,"a prompt edit starts at its requested frame");
     ui.context.currentTime=first.when+.001;ui.tick();await settle();
     assert.equal(ui.transport.getSnapshot().revision,"revision-2");
     assert.ok(ui.debug().highWater.scheduledSources<=4);

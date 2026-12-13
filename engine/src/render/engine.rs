@@ -2772,7 +2772,7 @@ pub(crate) fn prepare_sample_source(
 #[allow(clippy::too_many_arguments)]
 fn prepare_sample_program(
     project: &ProjectIr,
-    template: SampleTemplate,
+    template: &SampleTemplate,
     graph_hash: &str,
     max_voices: usize,
     sample_rate: u32,
@@ -2850,7 +2850,7 @@ fn prepare_sample_program(
         cut_frame,
         prepared,
     )?;
-    program.configure_amplitude(template.amp_envelope)?;
+    program.configure_amplitude(template.amp_envelope.clone())?;
     Ok(InstrumentProgram::Sample(program))
 }
 
@@ -3086,18 +3086,16 @@ fn compile_playable_layer(
             })?;
         reservation.reserve(bytes)?;
     }
-    let architecture = if let Some(spec) = object_cache.synth_templates.get(&instrument.id) {
-        VoiceTemplate::Synth(spec.clone())
+    let architecture = if let Some(template) = object_cache.voice_templates.get(&instrument.id) {
+        template.clone()
     } else {
         if let Some(reservation) = &mut object_cache.preparation {
             reservation.reserve(super::preparation::voice_configuration_bytes(graph)?)?;
         }
         let architecture = compile_voice_template(graph, instrument)?;
-        if let VoiceTemplate::Synth(spec) = &architecture {
-            object_cache
-                .synth_templates
-                .insert(instrument.id.clone(), spec.clone());
-        }
+        object_cache
+            .voice_templates
+            .insert(instrument.id.clone(), architecture.clone());
         architecture
     };
     let cut_frame = if let PlayablePlacement::Section { offset, length, .. } = &placement {
@@ -3293,7 +3291,7 @@ fn compile_playable_layer(
                 .collect();
             prepare_sample_program(
                 project,
-                spec,
+                &spec,
                 &graph.nodes[&graph.root].structural_hash,
                 max_voices,
                 sample_rate,
@@ -4595,7 +4593,7 @@ fn prepare_session_clip(
         .checked_add(source_latency)
         .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "clip aligned end is too large"))?;
     let execution = if let Some(adaptation) = &definition.adaptation {
-        let (audio, identity) = prepare_adapted_clip(
+        let (player, identity) = prepare_adapted_clip(
             project,
             &plan.nodes[0].ir,
             adaptation,
@@ -4607,14 +4605,7 @@ fn prepare_session_clip(
         // Derived execution identity binds prepared content and its full
         // finite window, including when a section truncates playback.
         plan.nodes[0].ir.structural_hash = identity;
-        runtime::RetainedGraphExecution::new(
-            plan,
-            vec![Box::new(crate::dsp::sample_player::SamplePlayer::shared(
-                audio,
-            ))],
-            sample_rate,
-            frames,
-        )?
+        runtime::RetainedGraphExecution::new(plan, vec![Box::new(player)], sample_rate, frames)?
     } else {
         prepare_graph_execution(plan, project, sample_rate, seed, frames, object_cache)?
     };
@@ -4642,8 +4633,9 @@ fn prepare_adapted_clip(
     sample_rate: u32,
     seed: i64,
     cache: &mut CacheContext<'_>,
-) -> Result<(Arc<DecodedAudio>, String)> {
+) -> Result<(crate::dsp::sample_player::SamplePlayer, String)> {
     use crate::audio::clip_adaptation;
+    use crate::dsp::sample_player::SamplePlayer;
     let (reference, source_frames, source_rate, channels) = if node.kind == "sample-player" {
         let name = string_param(&node.parameters, "logicalName")?;
         let asset = project
@@ -4683,13 +4675,51 @@ fn prepare_adapted_clip(
     )?;
     // Reuse the ordinary source owner: reserve its trusted upper bound before
     // decoding/nested rendering and share the same immutable PCM with voices.
-    let (source, _) = prepare_sample_source(project, &reference, sample_rate, seed, cache)?;
-    let identity = json!({"version":clip_adaptation::VERSION, "sourceHash":hash_pcm(&source),
+    let (source, source_key) =
+        prepare_sample_source(project, &reference, sample_rate, seed, cache)?;
+    // Every slice of the same immutable PCM uses the same content digest.
+    // The native loader already verified untransformed samples against the
+    // locked hash. Transforms and materializations need their own digest.
+    let source_hash = cache
+        .clip_source_hashes
+        .entry(source_key)
+        .or_insert_with(|| {
+            if let SampleSource::Buffer(reference) = &reference
+                && reference["transforms"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && let Some(asset) = reference["logicalName"]
+                    .as_str()
+                    .and_then(|name| project.assets.get(name))
+            {
+                return asset.pcm_hash.clone();
+            }
+            hash_pcm(&source)
+        });
+    let identity = json!({"version":clip_adaptation::VERSION, "sourceHash":source_hash,
         "sourceRate":source.sample_rate,"sourceFrames":source.frames(),"channels":source.channels,
         "sampleRate":sample_rate,"frames":frames,"adaptation":adaptation});
     let hash = sha256_prefixed(canonical_json(&identity)?.as_bytes());
+    // A native-rate slice needs only a view onto already admitted, verified
+    // PCM. Keep that source live for the next Interactive candidate. Neither
+    // the disk cache nor a separate copy of every slice belongs on this path.
+    if cache.preparation.is_some()
+        && source.sample_rate == sample_rate
+        && !adaptation.reverse
+        && !adaptation.stretch
+        && adaptation.rate == 1.0
+        && adaptation.transpose == 0.0
+        && adaptation.fade_in_ms == 0.0
+        && adaptation.fade_out_ms == 0.0
+    {
+        let [start, end] = clip_adaptation::selection(&source, adaptation)?;
+        return Ok((
+            SamplePlayer::window(source, start, frames.min(end - start)),
+            hash,
+        ));
+    }
     if let Some(audio) = cache.playback.audio(&hash) {
-        return Ok((audio, hash));
+        return Ok((SamplePlayer::shared(audio), hash));
     }
     let reservation = cache
         .playback
@@ -4742,7 +4772,10 @@ fn prepare_adapted_clip(
         Ok(audio)
     })();
     match result {
-        Ok(audio) => Ok((cache.playback.finish_audio(reservation, audio)?, hash)),
+        Ok(audio) => Ok((
+            SamplePlayer::shared(cache.playback.finish_audio(reservation, audio)?),
+            hash,
+        )),
         Err(error) => {
             cache.playback.cancel_audio(reservation);
             Err(error)
@@ -5833,7 +5866,7 @@ fn render_instrument_materialization(
         VoiceTemplate::Synth(spec) => InstrumentProgram::new(spec, 1, sample_rate, resolved_seed)?,
         VoiceTemplate::Sample(spec) => prepare_sample_program(
             project,
-            spec,
+            &spec,
             &graph.nodes[&graph.root].structural_hash,
             1,
             sample_rate,
@@ -7298,6 +7331,7 @@ fn manifest_analysis_tap_references(bytes: &[u8]) -> Result<Vec<AnalysisTapRefer
 }
 
 struct RestoredRender {
+    wav: Vec<u8>,
     native_pcm_hash: String,
     encoded_file_hash: String,
     measurements: Measurements,
@@ -8753,13 +8787,7 @@ fn validate_cached_render(
             ));
         }
         let expected_wav = encode_wav(&audio, &options.encoding)?;
-        if object.wav != expected_wav {
-            return Err(EngineError::new(
-                "CACHE_CORRUPT",
-                "cached WAV is not the requested encoding of its native PCM",
-            ));
-        }
-        let encoded_file_hash = sha256_prefixed(&object.wav);
+        let encoded_file_hash = sha256_prefixed(&expected_wav);
         let measurements = measure(&audio, options.intent != "preview");
         let expected_manifest = make_manifest(
             project,
@@ -8789,6 +8817,7 @@ fn validate_cached_render(
         }
         let diagnostics = check_ceiling(project, &measurements, &options.intent)?;
         Ok(RestoredRender {
+            wav: expected_wav,
             native_pcm_hash,
             encoded_file_hash,
             measurements,
@@ -8879,16 +8908,32 @@ fn inspect_asset_dependency(
     let asset = project.assets.get(logical_name).ok_or_else(|| {
         EngineError::new("MISSING_SAMPLE", format!("missing asset: {logical_name}"))
     })?;
+    let key = format!(
+        "decoded-asset:{}",
+        crate::assets::registry::asset_object_hash(asset)?
+    );
+    if cache.hits.contains(&key) || cache.misses.contains(&key) {
+        return Ok(());
+    }
     let (_, hit) =
         load_asset_read_only(artifact_root, &project.schema_version, profile_hash, asset)?;
-    cache.record(
-        format!(
-            "decoded-asset:{}",
-            crate::assets::registry::asset_object_hash(asset)?
-        ),
-        hit,
-    );
+    cache.record(key, hit);
     Ok(())
+}
+
+fn asset_reference(node: &crate::ir::types::NodeIr) -> Option<&Value> {
+    match node.kind.as_str() {
+        "sample-player" => Some(&node.parameters),
+        "convolve" => node.parameters.get("impulse"),
+        _ => None,
+    }
+}
+
+fn asset_name(reference: &Value) -> Result<&str> {
+    reference
+        .get("logicalName")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EngineError::new("INVALID_IR", "asset name is missing"))
 }
 
 fn inspect_graph_dependencies(
@@ -8930,19 +8975,14 @@ fn inspect_graph_dependencies(
             }
             continue;
         }
-        let reference = if node.kind == "sample-player" {
-            Some(&node.parameters)
-        } else if node.kind == "convolve" {
-            node.parameters.get("impulse")
-        } else {
-            None
-        };
-        if let Some(reference) = reference {
-            let name = reference
-                .get("logicalName")
-                .and_then(Value::as_str)
-                .ok_or_else(|| EngineError::new("INVALID_IR", "asset name is missing"))?;
-            inspect_asset_dependency(artifact_root, profile_hash, project, name, cache)?;
+        if let Some(reference) = asset_reference(node) {
+            inspect_asset_dependency(
+                artifact_root,
+                profile_hash,
+                project,
+                asset_name(reference)?,
+                cache,
+            )?;
         }
     }
     Ok(())
@@ -8996,25 +9036,34 @@ fn inspect_estimate_dependencies(
         }
         return Ok(());
     }
+    // No materializations on this path. Partition the distinct dependencies
+    // rather than the graphs: a chopped sample can occur in hundreds of them.
+    // Retain first-use order, including malformed references.
+    let mut seen = BTreeSet::new();
+    let references = graphs
+        .iter()
+        .flat_map(|graph| graph.nodes.values().filter_map(asset_reference))
+        .filter(|reference| asset_name(reference).map_or(true, |name| seen.insert(name)))
+        .collect::<Vec<_>>();
     std::thread::scope(|scope| -> Result<()> {
-        let graphs = &graphs;
+        let references = &references;
         let workers = [0, 1].map(|worker| {
             scope.spawn(move || {
-                graphs
+                references
                     .iter()
                     .enumerate()
                     .filter(|(index, _)| index % 2 == worker)
-                    .map(|(index, graph)| {
+                    .map(|(index, reference)| {
                         let mut local = EstimateCacheKeys::default();
-                        let result = inspect_graph_dependencies(
-                            artifact_root,
-                            profile_hash,
-                            project,
-                            graph,
-                            sample_rate,
-                            seed,
-                            &mut local,
-                        );
+                        let result = asset_name(reference).and_then(|name| {
+                            inspect_asset_dependency(
+                                artifact_root,
+                                profile_hash,
+                                project,
+                                name,
+                                &mut local,
+                            )
+                        });
                         (index, result.map(|()| local))
                     })
                     .collect::<Vec<_>>()
@@ -9054,6 +9103,17 @@ pub(crate) fn estimate(
     options: &RenderOptions,
     target: &str,
     artifact_root: &Path,
+) -> Result<RenderEstimateOutput> {
+    estimate_plan(project, project_hash, options, target, artifact_root, false)
+}
+
+pub(crate) fn estimate_plan(
+    project: &ProjectIr,
+    project_hash: &str,
+    options: &RenderOptions,
+    target: &str,
+    artifact_root: &Path,
+    for_playback: bool,
 ) -> Result<RenderEstimateOutput> {
     let master = project
         .masters
@@ -9305,7 +9365,9 @@ pub(crate) fn estimate(
         }
     }
 
-    if !render_hit {
+    // Playback reads source clips even when an offline master is cached.
+    // Always verify their locked PCM and geometry before accepting the plan.
+    if !render_hit || (for_playback && !project.clips.is_empty()) {
         inspect_estimate_dependencies(
             artifact_root,
             &profile_hash,
@@ -9837,7 +9899,8 @@ pub(crate) fn render(
         if !missing_internal {
             object_cache.report.hit(cache_key);
             let publication_started = std::time::Instant::now();
-            atomic_write(&output_path, &object.wav)?;
+            atomic_write(&output_path, &restored.wav)?;
+            cache_guard.touch();
             atomic_write(&manifest_path, &object.manifest)?;
             let publication_ms = publication_started.elapsed().as_secs_f64() * 1000.0;
             let mut diagnostics = restored.diagnostics;
@@ -10347,7 +10410,6 @@ pub(crate) fn render(
     let measurement_and_encoding_ms = measurement_started.elapsed().as_secs_f64() * 1000.0;
     let publication_started = std::time::Instant::now();
     cache_guard.publish(&RenderObject {
-        wav: wav.clone(),
         pcm: encode_planar_pcm(&emitted),
         manifest: manifest.clone(),
     })?;

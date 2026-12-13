@@ -1,4 +1,5 @@
-import {createContext,memo,useContext,useMemo,useEffect,useLayoutEffect,useState,type ReactNode} from 'react';
+import {createContext,memo,useContext,useMemo,useEffect,useLayoutEffect,useState,useSyncExternalStore,type ReactNode} from 'react';
+import {Repeat2} from 'lucide-react';
 import type {CanvasLayout,CanvasView} from '../../../../sdk/src/canvas';
 import type {Arrangement} from '@/data/arrangement';
 import {noteEnd,type LanePreviewState,type Note} from '@/data/notes';
@@ -6,6 +7,7 @@ import {songName} from '@/data/song';
 import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
 import {useSignals,type Signal} from './signals';
+import {WaveformLoop,type WaveformControl} from './WaveformLoop';
 import './visuals.css';
 
 function noteLane(model:Arrangement,id:string) {
@@ -29,10 +31,10 @@ export function visualLanes(layout:CanvasLayout|undefined,model:Arrangement|unde
 
 type Inputs={
   model?:Arrangement;layout?:CanvasLayout;transport:Transport;base:string;
-  notes:LanePreviewState;ready:boolean;domains:Domains;
+  notes:LanePreviewState;ready:boolean;domains:Domains;waveform:WaveformControl;
 };
 const Context=createContext<(Inputs & {
-  signals:ReturnType<typeof useSignals>;start:number;end:number;stop:number;bar?:number;
+  signals:ReturnType<typeof useSignals>;start:number;end:number;plotStart:number;stop:number;bar?:number;
 })|null>(null);
 
 export function VisualProvider(props:Inputs & {children:ReactNode}){
@@ -41,9 +43,14 @@ export function VisualProvider(props:Inputs & {children:ReactNode}){
   const rate=model?.sampleRate??48000;
   const start=Math.round((loop?.start??0)*rate);
   const end=Math.min(model?.durationFrames??0,loop?Math.round(loop.end*rate):Infinity);
+  // The note roll follows playback. Audio plots share the original scope so
+  // a waveform drag neither zooms the graph nor requests new native audio.
+  const {passage}=props.waveform;
+  const plotStart=Math.round((passage?.start??0)*rate);
   const grid=model?.grid;
-  const bar=grid?.status==='ready'?grid.value.bars.find(b=>b.startFrame<=start&&b.endFrame>start):undefined;
-  const stop=Math.min(end,bar?.endFrame??Infinity,start+rate*3);
+  const bar=grid?.status==='ready'?grid.value.bars.find(b=>b.startFrame<=plotStart&&b.endFrame>plotStart):undefined;
+  const stop=Math.min(model?.durationFrames??0,passage?Math.round(passage.end*rate):Infinity,
+    bar?.endFrame??Infinity,plotStart+rate*3);
   const hasNotes=useMemo(()=>!!visualLanes(layout,model,[]).length,[layout,model]);
   // Keep the scrubber complete and crop the roll locally, independently of
   // the saved zoom of the full Arrangement.
@@ -53,20 +60,20 @@ export function VisualProvider(props:Inputs & {children:ReactNode}){
     canvasOverview.set(true);
     return ()=>canvasOverview.set(false);
   },[canvasOverview,hasNotes]);
-  const signals=useSignals(base,model,layout,start,stop,ready);
-  return <Context.Provider value={{...props,signals,start,end,stop,bar:bar&&bar.bar+1}}>{children}</Context.Provider>;
+  const signals=useSignals(base,model,layout,plotStart,stop,ready);
+  return <Context.Provider value={{...props,signals,start,end,plotStart,stop,bar:bar&&bar.bar+1}}>{children}</Context.Provider>;
 }
 
 const length=(n:number)=>Number(n.toFixed(2))+' s';
-function Frame({title,detail,busy,children}:{title:string;detail?:string;busy?:boolean;children:ReactNode}){
+function Frame({title,detail,busy,action,children}:{title:string;detail?:string;busy?:boolean;action?:ReactNode;children:ReactNode}){
   return <figure className="visual" aria-busy={busy}>
-    <figcaption><strong title={title}>{title}</strong>{detail&&<span title={detail}>{detail}</span>}</figcaption>
+    <figcaption><strong title={title}>{title}</strong>{detail&&<span title={detail}>{detail}</span>}{action}</figcaption>
     {children}
   </figure>;
 }
 
 function Cursor({transport,from,to,rate}:{transport:Transport;from:number;to:number;rate:number}){
-  const now=transport.getSnapshot().position*rate;
+  const now=useSyncExternalStore(transport.subscribe,()=>transport.getSnapshot().position)*rate;
   return now>=from&&now<to?<i className="visual-cursor" style={{transform:'translateX('+(now-from)*100/(to-from)+'%)'}}/>:null;
 }
 
@@ -132,7 +139,7 @@ function maximum(data:Signal,type:Plot) {
   return type==='Envelope'?Math.max(...data.rms):Math.max(...data.max,-Math.min(...data.min));
 }
 
-const SignalPlot=memo(function SignalPlot({data,type}:{data:Signal;type:Plot}){
+export const SignalPlot=memo(function SignalPlot({data,type}:{data:Signal;type:Plot}){
   const peak=Math.max(1e-6,maximum(data,type));
   const y=(x:number)=>60-56*x/peak;
   const line=type==='Waveform'?data.max.map((x,i)=>'M'+(4*i+2)+' '+y(x)+'V'+y(data.min[i]!)).join(''):
@@ -150,13 +157,13 @@ export function Visual({view}:{view:CanvasView}){
   if(view.type==='Arrangement')return <Sections {...input} title={title}/>;
   if(view.type==='PianoRoll')return <Roll id={view.source} title={title}/>;
   const source=view.source??'master';
-  const loop=input.transport.getSnapshot().loop;
+  const loop=input.waveform.passage;
   return <AudioPlot key={JSON.stringify([input.base,view.type,source,loop?.start,loop?.end])}
     title={title} source={source} type={view.type}/>;
 }
 
 function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
-  const {model,transport,signals,start,stop,bar}=useContext(Context)!;
+  const {model,transport,signals,plotStart:start,stop,bar,ready,waveform}=useContext(Context)!;
   const data=model&&signals?.get(source);
   // Keep the last shape in its own slot during a revision. The old reading
   // is never exposed as a current measurement or used to draw a playhead.
@@ -171,11 +178,30 @@ function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
   const spectrum=type==='Spectrum';
   const peak=data&&typeof data!=='string'?maximum(data,type):null;
   const level=peak===null?'':peak===0?'Silent':(20*Math.log10(peak)).toFixed(1)+' dBFS '+(type==='Envelope'?'RMS':'peak');
-  return <Frame title={title} detail={detail??last?.detail} busy={pending}>
+  const interactive=type==='Waveform'&&ready&&model&&stop>start&&peak!==null;
+  const selection=type==='Waveform'?waveform.selection:undefined;
+  const whole=!!(model&&selection&&Math.round(selection.start*model.sampleRate)===start
+    &&Math.round(selection.end*model.sampleRate)===stop);
+  const action=type==='Waveform'&&<button type="button" className="wave-loop" disabled={!interactive}
+    aria-label={'Loop '+title} aria-pressed={whole} title={whole?'Restore previous passage':'Loop the full waveform in the mix'}
+    onClick={()=>{
+      if(!interactive)return;
+      if(whole)waveform.restore();
+      else waveform.select({start:start/model.sampleRate,end:stop/model.sampleRate});
+    }}><Repeat2/>Loop</button>;
+  return <Frame title={title} detail={detail??last?.detail} busy={pending} action={action}>
     <div className="visual-plot" aria-hidden={pending}>
       {typeof shape==='string'?<p>{shape}</p>:shape&&<SignalPlot type={type} data={shape}/>}
+      {interactive&&<WaveformLoop key={model.revision} control={waveform} title={title}
+        from={start} to={stop} rate={model.sampleRate}/>}
       {!spectrum&&model&&data&&typeof data!=='string'&&<Cursor transport={transport} from={start} to={stop} rate={model.sampleRate}/>}
     </div>
-    <div className="visual-scale">{(spectrum?['20 Hz','200','2k','20 kHz']:['0 s',level,duration||last?.duration]).map((t,i)=><span key={i}>{t}</span>)}</div>
+    <div className="visual-scale">{spectrum?<><span>20 Hz</span><span>200</span><span>2k</span><span>20 kHz</span></>:<>
+      <span>0 s</span>
+      {selection&&!whole?<button type="button" className="wave-restore" title="Restore previous passage"
+        disabled={!interactive} aria-label={'Restore previous passage for '+title} onClick={waveform.restore}>
+        {length(selection.end-selection.start)} loop ×</button>:<span>{level}</span>}
+      <span>{duration||last?.duration}</span>
+    </>}</div>
   </Frame>;
 }

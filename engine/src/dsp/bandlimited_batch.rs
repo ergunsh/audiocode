@@ -4,48 +4,58 @@ use super::{PI, Shape, TAU, harmonic_weight, sample};
 
 const LANES: usize = 8;
 
-// Only the upper taper differs from unity. With the existing 4096-harmonic
-// cap and 0.45..0.49 taper, the last 384 harmonics cover that entire region.
-// Keep this disposable memo inline so rendering never allocates. The ordinary
-// oscillator-size reservation charges it; checkpoints still contain no memo.
+// Only the upper taper differs from unity. Cache its first 64 weights inline
+// instead of reserving a worst-case taper in every oscillator of every voice.
+// Lower fundamentals can have a longer taper. Evaluate those remaining terms
+// with the identical scalar function, without allocating or dropping partials.
+const TAPER_WEIGHTS: usize = 64;
+
 #[derive(Clone, Copy)]
 struct WeightCache {
-    increment: Option<u64>,
+    increment: f64,
     count: usize,
-    first: usize,
-    values: [f64; 384],
+    unity: usize,
+    values: [f64; TAPER_WEIGHTS],
 }
 
 impl Default for WeightCache {
     fn default() -> Self {
         Self {
-            increment: None,
+            increment: 0.0,
             count: 0,
-            first: 0,
-            values: [0.0; 384],
+            unity: 0,
+            values: [0.0; TAPER_WEIGHTS],
         }
     }
 }
 
 impl WeightCache {
     fn prepare(&mut self, increment: f64) {
-        if self.increment == Some(increment.to_bits()) {
+        if self.count != 0 && self.increment.to_bits() == increment.to_bits() {
             return;
         }
-        self.increment = Some(increment.to_bits());
+        self.increment = increment;
         self.count = ((0.49 / increment).ceil() as usize).clamp(1, 4096);
-        self.first = self.count.saturating_sub(self.values.len());
-        for harmonic in self.first + 1..=self.count {
-            self.values[harmonic - self.first - 1] = harmonic_weight(harmonic, increment);
+        self.unity = self.count;
+        // Compare the same product as harmonic_weight, including its rounding
+        // at the cutoff and its unconditional fundamental.
+        while self.unity > 1 && self.unity as f64 * increment > 0.45 {
+            self.unity -= 1;
+        }
+        for harmonic in self.unity + 1..=self.count.min(self.unity + TAPER_WEIGHTS) {
+            self.values[harmonic - self.unity - 1] = harmonic_weight(harmonic, increment);
         }
     }
 
     #[inline]
     fn at(&self, harmonic: usize) -> f64 {
-        if harmonic <= self.first {
+        if harmonic <= self.unity {
             1.0
         } else {
-            self.values[harmonic - self.first - 1]
+            self.values
+                .get(harmonic - self.unity - 1)
+                .copied()
+                .unwrap_or_else(|| harmonic_weight(harmonic, self.increment))
         }
     }
 }
@@ -176,6 +186,20 @@ fn prepared_samples<const SHAPE: u8>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_pitch_taper_can_exceed_the_inline_memo_without_losing_partials() {
+        let mut cache = WeightCache::default();
+        let increment = 27.5 / 96000.0;
+        cache.prepare(increment);
+        assert!(cache.count - cache.unity > TAPER_WEIGHTS);
+        for harmonic in cache.unity + TAPER_WEIGHTS..=cache.count {
+            assert_eq!(
+                cache.at(harmonic).to_bits(),
+                harmonic_weight(harmonic, increment).to_bits()
+            );
+        }
+    }
 
     #[test]
     fn weight_memo_matches_scalar_across_every_harmonic_count_boundary() {

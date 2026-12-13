@@ -8,7 +8,7 @@ import {
 } from "audiocode";
 
 export const songTitle = "After the Last Train";
-export const takeNote = "Lock a knob to keep it through shuffles. Save a variation to come back to it.";
+export const takeNote = "Turn Touch toward Glass for a brighter attack. Save a variation to come back to it.";
 const initial = { touch: 20, height: 50, movement: 80, harmony: 25 };
 const steps = [0, 25, 50, 75, 100];
 const decay = (time: number) => env.exp({ from: norm(1), to: norm(0.001), time: ms(time) });

@@ -571,15 +571,20 @@ impl SourceSession {
                 .collect()
         };
         let mut preparation = if playback_mode == PlaybackMode::Interactive {
-            use crate::render::preparation::{PlanReservation, multiply, value_bytes};
+            use crate::render::preparation::{PlanReservation, field_bytes, multiply, value_bytes};
             let mut reservation = PlanReservation::default();
-            reservation.reserve(value_bytes(&project_value)?)?;
             // Route plans/faders retain controls independently of source IR.
             // Effects may be referenced repeatedly; charge each actual chain
             // occurrence before cloning and parsing its processor configuration.
             for bus in project.buses.values() {
-                reservation
-                    .reserve(multiply(value_bytes(&project_value["buses"][&bus.id])?, 2)?)?;
+                let raw = &project_value["buses"][&bus.id];
+                reservation.reserve(multiply(value_bytes(raw)?, 2)?)?;
+                // Compatibility hashing removes these from the temporary JSON.
+                for key in ["gainDb", "pan"] {
+                    if let Some(value) = raw.get(key) {
+                        reservation.reserve(field_bytes(key, value)?)?;
+                    }
+                }
             }
             for chain in project
                 .buses
@@ -632,6 +637,18 @@ impl SourceSession {
         } else {
             vec![]
         };
+        // These digests depend only on validated IR. Consume faders and event
+        // arrays before compiling the timeline, keeping the original hash order.
+        let (fader_compatibility_hash, note_compatibility_hash) =
+            if let Some(reservation) = &mut preparation {
+                let fader = revision::fader_compatibility_hash(&mut project_value)?;
+                let note = revision::note_compatibility_hash(&mut project_value)?;
+                reservation.reserve(crate::render::preparation::value_bytes(&project_value)?)?;
+                reservation.reserve(crate::render::preparation::source_event_bytes(&project)?)?;
+                (Some(fader), Some(note))
+            } else {
+                (None, None)
+            };
         let mut cache = CacheContext::new(
             &artifact_root,
             &project.schema_version,
@@ -1128,12 +1145,6 @@ impl SourceSession {
             } else {
                 None
             };
-        let fader_compatibility_hash = (playback_mode == PlaybackMode::Interactive)
-            .then(|| revision::fader_compatibility_hash(&mut project_value))
-            .transpose()?;
-        let note_compatibility_hash = (playback_mode == PlaybackMode::Interactive)
-            .then(|| revision::note_compatibility_hash(&mut project_value))
-            .transpose()?;
         let clip_compatibility_hash =
             if let (SourceBackend::Arrangement(arrangement), Some(reservation)) =
                 (&mut backend, &mut preparation)

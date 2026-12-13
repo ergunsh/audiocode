@@ -1,8 +1,7 @@
 import {afterEach,expect,test,vi} from 'vitest';
-import {useAudition,useVariations,partValues} from './audition';
+import {useAudition,useVariations} from './audition';
 import {act,renderHook} from '@testing-library/react';
 import {songName} from '@/data/song';
-import type {Control} from '../../../../sdk/src/canvas';
 import type {DevState} from '@/data/contract';
 
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
@@ -37,9 +36,11 @@ test('rapid gestures wait for both the authored event and playback, then send ju
   expect(result.current.ready).toBe(false); // Undo back to the old snapshot while its replacement is coming.
   expect(pending).toHaveLength(1);
   rerender({source,active:false});
+  expect(result.current.applied.feel).toBe(0);
   edit(2);await advance();
   expect(pending).toHaveLength(1);
   rerender({source,active:true});await advance();
+  expect(result.current.applied.feel).toBe(1);
   expect(pending).toHaveLength(2);
   expect(pending[1]!.body).toMatchObject({generation:2,values:{feel:2}});
   const latest=state(3,2);
@@ -47,6 +48,7 @@ test('rapid gestures wait for both the authored event and playback, then send ju
   expect(result.current.ready).toBe(false);
   await act(async()=>pending[1]!.finish({ok:true,json:async()=>latest}));
   expect(result.current.ready).toBe(true);
+  expect(result.current.applied.feel).toBe(2);
 });
 
 test('a failed old gesture cannot block the next one, but a current error stays visible',async()=>{
@@ -62,14 +64,12 @@ test('a failed old gesture cannot block the next one, but a current error stays 
 });
 
 test('comparison keeps the draft intact and an edit forks a variation in one undoable step',()=>{
-  const kick:Control={id:'k',kind:'bus',label:'Kick',title:'Length',type:'Decay',
-    axis:{key:'length',low:'Short',high:'Long',unit:'ms',values:[40,100,150]}};
   const initial={length:100,bass:800,hats:'0000000000000000'};
   const draft={length:150,bass:1600,hats:'1000100010001000'};
   const {result}=renderHook(()=>useVariations(initial));
   act(()=>result.current.change(draft));
-  act(()=>result.current.compare({number:0,group:kick.id,values:{...draft,...partValues(kick,initial)}}));
-  expect(result.current.target).toEqual({...draft,length:100});
+  act(()=>result.current.compare({number:0,values:initial}));
+  expect(result.current.target).toEqual(initial);
   act(()=>result.current.compare());
   expect(result.current.target).toEqual(draft);
   act(()=>result.current.compare({number:1,values:initial}));

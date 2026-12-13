@@ -5,7 +5,7 @@ import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {chmod, mkdtemp, readFile, readdir, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {resolve} from "node:path";
+import {basename, resolve} from "node:path";
 import {AudioCodeError, arrange, audioClip, bank, beats, bpm, build, bus, dB, estimate, hz, master, ms, player, project, ratio, registry, render, sample, sec, section, semitones, sine, standalone} from "../packages/sdk/src/index.js";
 import {tempoMap} from "../packages/sdk/src/musical-time.js";
 import {compileProjectIr} from "../packages/sdk/src/ir.js";
@@ -53,10 +53,60 @@ test("clip geometry shares canonical Buffer sources only within one compilation"
     const second=await prepareProject(authored);
     assert.equal(second.prepared.projectHash,first.prepared.projectHash);
     assert.equal((await queries()).length,4,"a later compilation revalidates both native sources");
+    const sliced=make(root,
+      audioClip(sample("tone"),{duration:beats(.1)}).source(sec(.01,.06)).id("cut"),
+      audioClip(sample("tone"),{duration:beats(.1)}).source(sec(.03,.08)).id("other"));
+    const playback=await prepareProject(sliced);
+    assert.equal((await queries()).length,4,"plain slices share dev-prepare's native asset validation");
+    assert.equal(playback.prepared.projectHash,(await build(sliced)).projectHash);
+    assert.equal((await queries()).length,5,"ordinary builds retain the standalone metadata check");
+    await assert.rejects(prepareProject(make(root,
+      audioClip(sample("tone"),{duration:beats(.1)}).source(sec(.01,.11)))),errorCode("INVALID_TIME_RANGE"));
   } finally {
     if(previous===undefined) delete process.env.AUDIOCODE_ENGINE;
     else process.env.AUDIOCODE_ENGINE=previous;
   }
+});
+
+test("Interactive native-rate slices share one checked source across edits and match rendered cuts and silence",async t=>{
+  const root=await mkdtemp(resolve(tmpdir(),"audiocode-clip-windows-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const exported=await render(standalone(sine(hz(337)).gain(dB(-18)),
+    {duration:sec(.4),executionContext:{projectRoot:root}}),"master");
+  await registry(root).import(exported.path,{as:"bank"});
+  const score=(start:number)=>make(root,
+    audioClip(sample("bank"),{duration:beats(.2)}).source(sec(start,start+.025)).id("padded"),
+    audioClip(sample("bank"),{duration:beats(.2)}).source(sec(.2,.35)).at(beats(.2)).id("trimmed"));
+  const first=score(.05),second=score(.1);
+  const session=await NativeDevSession.open((await prepareProject(first)).prepared,48000,"interactive");
+  try {
+    for (const [i,song] of [first,second].entries()) {
+      if(i){
+        await session.prepareRevision((await prepareProject(song)).prepared,i);
+        let status=await session.candidateStatus(i);
+        for(let n=0;status.state==="preparing"&&n<500;n++){
+          await new Promise(resolve=>setTimeout(resolve,5));
+          status=await session.candidateStatus(i);
+        }
+        assert.equal(status.state,"ready");
+        await session.applyRevision(i,0,true);
+      }
+      assert.equal(session.opened.preparedPcmBytes,19200*2*4,"only the immutable source is retained");
+      const expected=await readFile((await render(song,"master",{tail:"truncate"})).path);
+      for(const [a,b] of [[0,3600],[3600,8400],[8400,9600]] as const) {
+        const audio=await session.advanceFrames(a,b);
+        assert.deepEqual(audio.bytes.subarray(44),expected.subarray(44+a*8,44+b*8));
+      }
+    }
+  } finally {await session.close();}
+  // Even with a complete preview master on disk the live player needs its
+  // source. Neither canonical lock metadata nor a render hit proves it exists.
+  const cache=resolve(root,".audio/cache");
+  for(const name of await readdir(cache,{recursive:true})){
+    if(basename(name)==="assets")await rm(resolve(cache,name),{recursive:true,force:true});
+  }
+  await rm(resolve(root,".audio/assets"),{recursive:true});
+  await assert.rejects(prepareProject(second),errorCode("MISSING_SAMPLE"));
 });
 
 test("implicit clip duration and source tempo walk destination clock steps", () => {

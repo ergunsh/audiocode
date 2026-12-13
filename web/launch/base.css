@@ -1,0 +1,27 @@
+@font-face{font-family:'Geist Variable';font-weight:100 900;font-display:swap;src:url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2')}
+@font-face{font-family:'Geist Mono Variable';font-weight:100 900;font-display:swap;src:url('@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2') format('woff2')}
+:root {
+  color-scheme:light dark;
+  --paper:light-dark(#fff,#0a0a0a);
+  --ink:light-dark(#171717,#f3f3f3);
+  --soft:light-dark(#fafafa,#121212);
+  --dim:light-dark(#666,#a1a1a1);
+  --line:light-dark(#eaeaea,#272727);
+  --edge:light-dark(#dfdfdf,#363636);
+  --muted:light-dark(#ededed,#282828);
+  --note:light-dark(#494949,#bcbcbc);
+  --signal:light-dark(#0070f3,#52a8ff);
+  --active:light-dark(#0068d6,#75baff);
+  --wash:light-dark(#ebf5ff,#10233d);
+  --mono:'Geist Mono Variable',monospace;
+  --shadow:0 1px 2px #0000000a,inset 0 0 0 1px var(--edge);
+}
+* {box-sizing:border-box}
+body {margin:0;color:var(--ink);background:var(--paper);font:14px/1.5 'Geist Variable',sans-serif;letter-spacing:-.012em;-webkit-font-smoothing:antialiased}
+button,a,select {font:inherit;letter-spacing:inherit;color:inherit;cursor:pointer}
+a {text-decoration:none}
+button,select {padding:0;border:0;background:none}
+button,a {display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:500;transition:background .15s,color .15s}
+button:focus-visible,a:focus-visible,select:focus-visible,#prompt:focus-visible,.wave:focus-within,pre:focus-visible {outline:2px solid var(--signal);outline-offset:3px}
+svg {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round;flex:none}
+h1,h2,p {margin:0}

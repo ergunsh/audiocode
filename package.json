@@ -96,5 +96,8 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "marked": "17.0.6"
   }
 }

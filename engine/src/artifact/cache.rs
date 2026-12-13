@@ -5,6 +5,8 @@
 //! directory publication, interrupted-write cleanup, and quarantine. Object
 //! consumers remain responsible for semantic validation of their bytes.
 
+pub(crate) mod storage;
+
 use crate::artifact::atomic::atomic_write;
 use crate::error::{EngineError, Result};
 use serde_json::{Value, json};
@@ -68,13 +70,16 @@ pub(crate) struct CacheContext<'a> {
     /// Interactive frozen sources use verified objects or session-owned PCM.
     pub(crate) materializations_read_only: bool,
     pub(crate) preparation: Option<crate::render::preparation::PlanReservation>,
-    pub(crate) synth_templates:
-        std::collections::BTreeMap<String, std::sync::Arc<crate::instrument::SubtractiveSpec>>,
+    /// One immutable configuration per instrument in this project. Placements
+    /// keep their own prepared events, allocators and mutable playback state.
+    pub(crate) voice_templates:
+        std::collections::BTreeMap<String, crate::instrument::VoiceTemplate>,
     artifact_root: &'a Path,
     schema: &'a str,
     profile_hash: &'a str,
     pub(crate) report: CacheReport,
     pub(crate) playback: crate::audio::playback_cache::SharedPlaybackCache,
+    pub(crate) clip_source_hashes: BTreeMap<std::sync::Arc<str>, String>,
 }
 
 impl<'a> CacheContext<'a> {
@@ -86,9 +91,10 @@ impl<'a> CacheContext<'a> {
             preparation: None,
             decoded_assets_read_only: false,
             materializations_read_only: false,
-            synth_templates: std::collections::BTreeMap::new(),
+            voice_templates: std::collections::BTreeMap::new(),
             report: CacheReport::default(),
             playback: crate::audio::playback_cache::SharedPlaybackCache::default(),
+            clip_source_hashes: BTreeMap::new(),
         }
     }
 
@@ -178,7 +184,6 @@ impl<'a> CacheContext<'a> {
 }
 
 pub(crate) struct RenderObject {
-    pub(crate) wav: Vec<u8>,
     pub(crate) pcm: Vec<u8>,
     pub(crate) manifest: Vec<u8>,
 }
@@ -599,12 +604,11 @@ pub(crate) fn read_render(
             profile_hash,
             render_hash,
             ObjectKind::Render,
-            &["audio.wav", "native.pcm", "manifest.json"],
+            &["native.pcm", "manifest.json"],
         )? {
             Lookup::Miss => Lookup::Miss,
             Lookup::Corrupt(reason) => Lookup::Corrupt(reason),
             Lookup::Hit(mut files) => Lookup::Hit(RenderObject {
-                wav: files.remove("audio.wav").unwrap(),
                 pcm: files.remove("native.pcm").unwrap(),
                 manifest: files.remove("manifest.json").unwrap(),
             }),
@@ -736,29 +740,32 @@ impl RenderCacheGuard {
     }
 
     pub(crate) fn lookup(&self) -> Result<Lookup<RenderObject>> {
-        Ok(
-            match self
-                .0
-                .lookup(&["audio.wav", "native.pcm", "manifest.json"])?
-            {
-                Lookup::Miss => Lookup::Miss,
-                Lookup::Corrupt(reason) => Lookup::Corrupt(reason),
-                Lookup::Hit(mut files) => Lookup::Hit(RenderObject {
-                    wav: files.remove("audio.wav").unwrap(),
-                    pcm: files.remove("native.pcm").unwrap(),
-                    manifest: files.remove("manifest.json").unwrap(),
-                }),
-            },
-        )
+        Ok(match self.0.lookup(&["native.pcm", "manifest.json"])? {
+            Lookup::Miss => Lookup::Miss,
+            Lookup::Corrupt(reason) => Lookup::Corrupt(reason),
+            Lookup::Hit(mut files) => Lookup::Hit(RenderObject {
+                pcm: files.remove("native.pcm").unwrap(),
+                manifest: files.remove("manifest.json").unwrap(),
+            }),
+        })
     }
 
     pub(crate) fn quarantine(&self, reason: &str) -> Result<PathBuf> {
         self.0.quarantine(reason)
     }
 
+    pub(crate) fn touch(&self) {
+        // Estimates use read_render and never update recency.
+        if let Ok(directory) = File::open(&self.0.object_path) {
+            let _ = directory.set_modified(SystemTime::now());
+        }
+    }
+
     pub(crate) fn publish(&self, object: &RenderObject) -> Result<()> {
+        if (object.pcm.len() + object.manifest.len()) as u64 > storage::limit()? {
+            return Ok(());
+        }
         self.0.publish(&[
-            ("audio.wav", &object.wav),
             ("native.pcm", &object.pcm),
             ("manifest.json", &object.manifest),
         ])

@@ -2,13 +2,12 @@
 //! nested materialization, so shared PCM and coefficient memory has one owner.
 
 use super::buffer::DecodedAudio;
-use super::sample_rate::{PlaybackKernel, PlaybackRate};
+use super::sample_rate::{KernelCache, PlaybackKernel, PlaybackRate};
 use crate::error::{EngineError, Result};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const MAX_PCM_BYTES: usize = 512 * 1024 * 1024;
-const MAX_KERNEL_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) struct PcmReservation {
     key: String,
@@ -32,8 +31,7 @@ pub(crate) struct PlaybackCache {
     audio: BTreeMap<String, Arc<DecodedAudio>>,
     pending: BTreeMap<String, usize>,
     pcm_bytes: usize,
-    kernels: BTreeMap<(PlaybackRate, bool), Arc<PlaybackKernel>>,
-    kernel_bytes: usize,
+    kernels: KernelCache,
 }
 
 /// One immutable-asset reservation owner shared by active/candidate preparation.
@@ -102,32 +100,16 @@ impl SharedPlaybackCache {
             pcm += audio.frames() * audio.channels * 4; // admitted <=512 MiB
             false
         });
-        let mut kernels = 0_usize;
-        cache.kernels.retain(|(rate, sinc), kernel| {
-            if Arc::strong_count(kernel) != 1 {
-                return true;
-            }
-            kernels += if *sinc {
-                rate.kernel_bytes_bound().expect("admitted kernel geometry")
-            } else {
-                0
-            } + std::mem::size_of::<PlaybackKernel>();
-            false
-        });
-        let remaining_pcm = cache.pcm_bytes.checked_sub(pcm).ok_or_else(|| {
+        let kernels = cache.kernels.retire_unreferenced()?;
+        cache.pcm_bytes = cache.pcm_bytes.checked_sub(pcm).ok_or_else(|| {
             EngineError::new("INVALID_ASSET", "retired PCM exceeds its reservation")
         })?;
-        let remaining_kernels = cache.kernel_bytes.checked_sub(kernels).ok_or_else(|| {
-            EngineError::new("INVALID_ASSET", "retired kernels exceed their reservation")
-        })?;
-        cache.pcm_bytes = remaining_pcm;
-        cache.kernel_bytes = remaining_kernels;
         Ok((pcm, kernels))
     }
 
     pub(crate) fn reserved_bytes(&self) -> (usize, usize) {
         let cache = self.inner.lock().expect("playback cache lock poisoned");
-        (cache.pcm_bytes, cache.kernel_bytes)
+        (cache.pcm_bytes, cache.kernels.bytes())
     }
 }
 
@@ -225,25 +207,7 @@ impl PlaybackCache {
     }
 
     pub(crate) fn kernel(&mut self, rate: PlaybackRate, sinc: bool) -> Result<Arc<PlaybackKernel>> {
-        if let Some(kernel) = self.kernels.get(&(rate, sinc)) {
-            return Ok(kernel.clone());
-        }
-        let bytes = if sinc { rate.kernel_bytes_bound()? } else { 0 }
-            .checked_add(std::mem::size_of::<PlaybackKernel>())
-            .ok_or_else(|| {
-                EngineError::new("RESOURCE_LIMIT", "sample kernel extent is too large")
-            })?;
-        let total = self
-            .kernel_bytes
-            .checked_add(bytes)
-            .filter(|&bytes| bytes <= MAX_KERNEL_BYTES)
-            .ok_or_else(|| {
-                EngineError::new("RESOURCE_LIMIT", "prepared sample kernels exceed 64 MiB")
-            })?;
-        let kernel = Arc::new(PlaybackKernel::shared(rate, sinc, self.kernels.values())?);
-        self.kernels.insert((rate, sinc), kernel.clone());
-        self.kernel_bytes = total;
-        Ok(kernel)
+        self.kernels.get(rate, sinc)
     }
 }
 
@@ -350,14 +314,14 @@ mod tests {
         assert_eq!(cache.pcm_bytes, 3 * 8);
         let rate = PlaybackRate::new(96000, 48000, 440.0, 440.0).unwrap();
         let first = cache.kernel(rate, true).unwrap();
-        let bytes = cache.kernel_bytes;
+        let bytes = cache.kernels.bytes();
         assert!(Arc::ptr_eq(&first, &cache.kernel(rate, true).unwrap()));
-        assert_eq!(cache.kernel_bytes, bytes);
+        assert_eq!(cache.kernels.bytes(), bytes);
         assert!(!Arc::ptr_eq(&first, &cache.kernel(rate, false).unwrap()));
     }
 
     #[test]
-    fn nested_sources_and_tables_refuse_before_allocating_over_budget() {
+    fn nested_sources_refuse_before_allocating_over_budget() {
         let mut cache = PlaybackCache::default();
         let large = cache
             .reserve_audio("large".into(), MAX_PCM_BYTES / 8, 2)
@@ -387,15 +351,5 @@ mod tests {
             "RESOURCE_LIMIT"
         );
         assert_eq!(cache.pcm_bytes, 0);
-        cache.kernel_bytes = MAX_KERNEL_BYTES;
-        assert_eq!(
-            cache
-                .kernel(PlaybackRate::new(96000, 48000, 440.0, 440.0).unwrap(), true)
-                .err()
-                .unwrap()
-                .code,
-            "RESOURCE_LIMIT"
-        );
-        assert_eq!(cache.kernels.len(), 0);
     }
 }

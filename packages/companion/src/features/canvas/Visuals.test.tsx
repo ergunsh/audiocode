@@ -1,8 +1,9 @@
-import {render,screen} from '@testing-library/react';
+import {act,fireEvent,render,screen} from '@testing-library/react';
 import {expect,test,vi} from 'vitest';
 import type {Arrangement} from '@/data/arrangement';
 import type {Domains} from '@/state/domains';
-import type {Transport} from '@/transport/scheduler.js';
+import type {LoopRange,Transport} from '@/transport/scheduler.js';
+import {useWaveformLoop} from './WaveformLoop';
 import {useSignals,type Signal} from './signals';
 import {Visual,VisualProvider} from './Visuals';
 
@@ -10,12 +11,18 @@ vi.mock('./signals',()=>({useSignals:vi.fn()}));
 
 const model={revision:'a',sampleRate:48000,durationFrames:96000,spans:[],parts:{lanes:[]}} as unknown as Arrangement;
 const domains={canvasOverview:{set:vi.fn()}} as unknown as Domains;
-const transport={getSnapshot:()=>({position:.4,loop:null,duration:2})} as unknown as Transport;
+const listeners=new Set<()=>void>();
+let position=.4;
+const transport={
+  getSnapshot:()=>({position,loop:null,duration:2}),
+  subscribe:(listener:()=>void)=>{listeners.add(listener);return()=>listeners.delete(listener);},
+} as unknown as Transport;
 const data:Signal={min:[-.25],max:[.5],rms:[.125],spectrum:[-20]};
 
-function views(score?:Arrangement,source='hats'){
-  return <VisualProvider model={score} ready={!!score} domains={domains}
-    transport={transport} base="/song" notes={{views:[],errors:{}}}>
+function TestViews({score,source='hats',player=transport}:{score?:Arrangement;source?:string;player?:Transport}){
+  const waveform=useWaveformLoop(player,player.getSnapshot().loop);
+  return <VisualProvider model={score} ready={!!score} domains={domains} waveform={waveform}
+    transport={player} base="/song" notes={{views:[],errors:{}}}>
     <Visual view={{type:'Waveform',source}}/>
     <Visual view={{type:'Envelope',source}}/>
     <Visual view={{type:'Spectrum',source}}/>
@@ -23,6 +30,7 @@ function views(score?:Arrangement,source='hats'){
     <Visual view={{type:'PianoRoll',source}}/>
   </VisualProvider>;
 }
+const views=(score?:Arrangement,source?:string)=><TestViews score={score} source={source}/>;
 
 test('a pending score keeps every plot slot and hides prior readings and playheads',()=>{
   const signals=vi.mocked(useSignals);
@@ -34,13 +42,21 @@ test('a pending score keeps every plot slot and hides prior readings and playhea
   expect(screen.getAllByRole('img')).toHaveLength(3);
   expect(screen.getByText('-6.0 dBFS peak')).toBeVisible();
   expect(container.querySelectorAll('.visual-cursor')).toHaveLength(2);
+  const cursor=container.querySelector<HTMLElement>('.visual-cursor')!;
+  const first=cursor.style.transform;
+  const reads=signals.mock.calls.length;
+  act(()=>{position=.6;for(const listener of listeners)listener();});
+  expect(cursor.style.transform).not.toBe(first);
+  expect(signals).toHaveBeenCalledTimes(reads);
   signals.mockReturnValue(undefined);
   rerender(views());
   expect(container.querySelectorAll('.visual[aria-busy=true]')).toHaveLength(5);
   expect(screen.queryByText(/Waiting for the score|Reading audio|dBFS/)).toBeNull();
   expect(screen.queryByRole('img')).toBeNull();
+  expect(screen.getByRole('button',{name:'Loop Waveform'})).toBeDisabled();
   expect(container.querySelectorAll('.visual-plot svg')).toHaveLength(3);
   expect(container.querySelector('.visual-cursor')).toBeNull();
+  expect(listeners.size).toBe(0);
   plots().forEach((node,i)=>expect(node).toBe(slots[i]));
   rerender(views({...model,revision:'b'}));
   expect(container.querySelector('.signal-waveform')).toBeInTheDocument();
@@ -53,4 +69,88 @@ test('a pending score keeps every plot slot and hides prior readings and playhea
   signals.mockReturnValue(new Map([['snare','Sound unavailable']]));
   rerender(views(model,'snare'));
   expect(screen.getAllByText('Sound unavailable')).toHaveLength(3);
+  expect(screen.getByRole('button',{name:'Loop Waveform'})).toBeDisabled();
+});
+
+function interactive(){
+  const passage={start:8,end:12};
+  let loop:LoopRange|null=passage;
+  const setLoop=vi.fn((next:LoopRange|null)=>{loop=next;});
+  const player={...transport,setLoop,getSnapshot:()=>({ready:true,position:8,loop,duration:20})} as unknown as Transport;
+  const score={...model,durationFrames:960000,grid:{status:'ready',value:{bars:[
+    {bar:4,startFrame:384000,endFrame:480000},{bar:5,startFrame:480000,endFrame:576000},
+  ]}}} as unknown as Arrangement;
+  vi.mocked(useSignals).mockReturnValue(new Map([['hats',data]]));
+  const view=render(<TestViews score={score} player={player}/>);
+  const slider=screen.getByRole('slider',{name:'Waveform loop'});
+  slider.setPointerCapture=vi.fn();
+  vi.spyOn(slider,'getBoundingClientRect').mockReturnValue({left:50,width:400} as DOMRect);
+  return {...view,slider,setLoop,passage,player,score};
+}
+
+test('dragging selects the visible bar in song time, keeps the plot, and restores the previous passage',()=>{
+  const {container,slider,setLoop,passage}=interactive();
+  const point=(clientX:number)=>({pointerId:5,clientX,button:0});
+  expect(screen.getAllByRole('slider')).toHaveLength(1);
+  fireEvent.pointerDown(slider,point(350));
+  fireEvent.pointerMove(slider,point(150));
+  expect(container.querySelector('.wave-range')).toHaveStyle({left:'25%',width:'50%'});
+  expect(setLoop).not.toHaveBeenCalled();
+  fireEvent.pointerUp(slider,point(150));
+  expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:8.5,end:9.5},{playFromStart:true});
+  expect(vi.mocked(useSignals).mock.lastCall?.slice(3,5)).toEqual([384000,480000]);
+  expect(screen.getByRole('slider')).toBe(slider);
+  fireEvent.pointerDown(slider,point(250));
+  fireEvent.pointerUp(slider,point(510));
+  expect(setLoop).toHaveBeenLastCalledWith({start:9,end:10},{playFromStart:true});
+  fireEvent.click(screen.getByRole('button',{name:/Restore previous passage/}));
+  expect(setLoop).toHaveBeenLastCalledWith(passage);
+  expect(container.querySelector('.wave-range')).toBeNull();
+});
+
+test('Loop plays the full plotted bar, expands a partial selection and restores the longer passage',()=>{
+  const {slider,setLoop,passage}=interactive();
+  const button=screen.getByRole('button',{name:'Loop Waveform'});
+  expect(screen.getAllByText('Loop')).toHaveLength(1);
+  fireEvent.click(button);
+  expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:8,end:10},{playFromStart:true});
+  expect(button).toHaveAttribute('aria-pressed','true');
+  fireEvent.pointerDown(slider,{pointerId:1,clientX:150,button:0});
+  fireEvent.pointerUp(slider,{pointerId:1,clientX:250,button:0});
+  expect(button).toHaveAttribute('aria-pressed','false');
+  expect(setLoop).toHaveBeenLastCalledWith({start:8.5,end:9},{playFromStart:true});
+  fireEvent.click(button);
+  expect(setLoop).toHaveBeenLastCalledWith({start:8,end:10},{playFromStart:true});
+  fireEvent.click(button);
+  expect(setLoop).toHaveBeenLastCalledWith(passage);
+  expect(button).toHaveAttribute('aria-pressed','false');
+});
+
+test('taps, cancelled drags and stale audio never start a loop',()=>{
+  const {slider,container,rerender,player,setLoop}=interactive();
+  const point=(clientX:number)=>({pointerId:1,clientX,button:0});
+  fireEvent.pointerDown(slider,point(100));
+  fireEvent.pointerUp(slider,point(102));
+  fireEvent.pointerDown(slider,point(110));
+  fireEvent.pointerMove(slider,point(330));
+  fireEvent.pointerCancel(slider,point(330));
+  fireEvent.pointerUp(slider,point(330));
+  expect(container.querySelector('.wave-range')).toBeNull();
+  fireEvent.pointerDown(slider,point(110));
+  vi.mocked(useSignals).mockReturnValue(undefined);
+  rerender(<TestViews player={player}/>);
+  expect(screen.queryByRole('slider')).toBeNull();
+  fireEvent.pointerUp(slider,point(330));
+  expect(setLoop).not.toHaveBeenCalled();
+});
+
+test('keyboard selection waits for Enter and Escape restores the original passage',()=>{
+  const {slider,passage,setLoop}=interactive();
+  fireEvent.keyDown(slider,{key:'End'});
+  fireEvent.keyDown(slider,{key:'ArrowLeft',shiftKey:true});
+  expect(setLoop).not.toHaveBeenCalled();
+  fireEvent.keyDown(slider,{key:'Enter'});
+  expect(setLoop).toHaveBeenLastCalledWith({start:9.96875,end:10},{playFromStart:true});
+  fireEvent.keyDown(slider,{key:'Escape'});
+  expect(setLoop).toHaveBeenLastCalledWith(passage);
 });

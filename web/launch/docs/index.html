@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{description}}">
+  <title>{{title}} · AudioCode Docs</title>
+  <link rel="icon" href="../mark.svg">
+  <link rel="alternate" type="text/markdown" href="{{markdown}}">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./docs.js"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#content">Skip to content</a>
+  <header>
+    <div class="frame">
+      <a class="brand" href="/"><img src="../mark.svg" alt="" width="26" height="26">AudioCode</a>
+      <nav aria-label="Explore" data-section="{{section}}">
+        <a href="/docs/">Docs</a>
+        <a href="/docs/recipes/">Recipes</a>
+        <a href="/docs/api/">API</a>
+        <a href="/#listen">Canvas</a>
+      </nav>
+      <button id="search" aria-label="Search docs" aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="m11 11 3 3"/></svg>
+        <span>Search docs</span><kbd>⌘ K</kbd>
+      </button>
+      <a class="github" href="https://github.com/ergunsh/audiocode">GitHub
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M4 4h8v8"/></svg>
+      </a>
+    </div>
+  </header>
+  <div class="frame layout">
+    <details id="menu" open>
+      <summary><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 8h12M2 13h12"/></svg>Browse docs</summary>
+      <nav aria-label="Documentation">{{navigation}}</nav>
+    </details>
+    <main id="content">
+      <article>{{article}}</article>
+      <nav aria-label="Pages">{{pager}}</nav>
+    </main>
+    <aside>
+      {{outline}}
+      <div class="tools">
+        <a href="{{markdown}}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M4 4h8v8"/></svg>Open as Markdown</a>
+        <a href="#top"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14V2m-5 5 5-5 5 5"/></svg>Back to top</a>
+      </div>
+      <p>AudioCode {{version}} · Preview</p>
+      <p>These docs follow the source build. Run <code>npm run docs</code> in your song folder for your installed version.</p>
+    </aside>
+  </div>
+  <dialog aria-label="Search documentation">
+    <form method="dialog">
+      <input type="search" aria-label="Search documentation" placeholder="Search guides, recipes and API…" autocomplete="off" autofocus>
+      <button aria-label="Close search">Esc</button>
+    </form>
+    <div id="results"></div>
+  </dialog>
+</body>
+</html>

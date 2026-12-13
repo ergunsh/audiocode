@@ -1,7 +1,7 @@
 //! Checked reservations for prepared timeline/configuration/workspace owners.
 //! Reservations survive construction, rather than resetting at each layer.
 use crate::error::{EngineError, Result};
-use crate::ir::types::NodeIr;
+use crate::ir::types::{NodeIr, PatternEventIr, ProjectIr};
 use serde_json::Value;
 
 pub(crate) const MAX_PLAN_BYTES: usize = 64 * 1024 * 1024;
@@ -28,12 +28,19 @@ pub(crate) fn multiply(bytes: usize, copies: usize) -> Result<usize> {
 
 impl PlanReservation {
     pub(crate) fn reserve(&mut self, bytes: usize) -> Result<()> {
-        let next = add(self.bytes, bytes)?;
-        if next > MAX_PLAN_BYTES {
-            return Err(limit());
+        match self.bytes.checked_add(bytes) {
+            Some(next) if next <= MAX_PLAN_BYTES => {
+                self.bytes = next;
+                Ok(())
+            }
+            _ => Err(EngineError {
+                details: Some(serde_json::json!({
+                    "reason": "prepared-plan-limit", "reservedBytes": self.bytes,
+                    "requestedBytes": bytes, "limitBytes": MAX_PLAN_BYTES,
+                })),
+                ..limit()
+            }),
         }
-        self.bytes = next;
-        Ok(())
     }
 
     pub(crate) fn bytes(&self) -> usize {
@@ -52,13 +59,54 @@ pub(crate) fn value_bytes(value: &Value) -> Result<usize> {
             .iter()
             .try_fold(256, |bytes, value| add(bytes, value_bytes(value)?)),
         Value::Object(values) => values.iter().try_fold(256, |bytes, (key, value)| {
-            add(
-                add(bytes, add(128, multiply(key.len(), 2)?)?)?,
-                value_bytes(value)?,
-            )
+            add(bytes, field_bytes(key, value)?)
         }),
         _ => Ok(256),
     }
+}
+
+pub(crate) fn field_bytes(key: &str, value: &Value) -> Result<usize> {
+    add(add(128, multiply(key.len(), 2)?)?, value_bytes(value)?)
+}
+
+/// The JSON tree has its own admission check and loses its event arrays
+/// before placement. Reserve the typed source once per pattern, including
+/// spare vector capacity, owned strings and arbitrary parameter values.
+/// Expanded events and migration descriptors are charged at each placement.
+pub(crate) fn source_event_bytes(project: &ProjectIr) -> Result<usize> {
+    let mut bytes = 0;
+    for pattern in project.patterns.values() {
+        bytes = add(
+            bytes,
+            multiply(pattern.events.capacity(), size_of::<PatternEventIr>())?,
+        )?;
+        bytes = add(bytes, 256)?;
+        for event in &pattern.events {
+            let parameters = event.parameters.as_ref();
+            for text in [
+                &event.id,
+                &event.onset.numerator,
+                &event.onset.denominator,
+                &event.duration.numerator,
+                &event.duration.denominator,
+            ]
+            .into_iter()
+            .chain(event.articulation.iter())
+            .chain(parameters.map(|binding| &binding.kind))
+            .chain(parameters.and_then(|binding| binding.variant.as_ref()))
+            {
+                bytes = add(bytes, add(32, text.capacity())?)?;
+            }
+            if let Some(binding) = parameters {
+                // Include space for a sparsely occupied BTree node as well as
+                // the key and any nested value payload.
+                for (key, value) in &binding.values {
+                    bytes = add(bytes, add(1024, field_bytes(key, value)?)?)?;
+                }
+            }
+        }
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn node_bytes(node: &NodeIr) -> Result<usize> {
@@ -156,7 +204,7 @@ pub(crate) fn preflight_json(bytes: &[u8]) -> Result<()> {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
     struct Sizer<'a> {
         reservation: &'a mut PlanReservation,
-        exhausted: &'a mut bool,
+        exhausted: &'a mut Option<EngineError>,
         key: bool,
     }
     impl Sizer<'_> {
@@ -166,9 +214,14 @@ pub(crate) fn preflight_json(bytes: &[u8]) -> Result<()> {
         ) -> std::result::Result<(), E> {
             bytes
                 .and_then(|bytes| self.reservation.reserve(bytes))
-                .map_err(|error| {
-                    *self.exhausted = true;
-                    E::custom(error.message)
+                .map_err(|mut error| {
+                    if let Some(details) = &mut error.details {
+                        details["reason"] = "prepared-json-limit".into();
+                    }
+                    error.message = "Interactive IR JSON reservation exceeds 64 MiB".into();
+                    let parse_error = E::custom(&error.message);
+                    *self.exhausted = Some(error);
+                    parse_error
                 })
         }
     }
@@ -242,7 +295,7 @@ pub(crate) fn preflight_json(bytes: &[u8]) -> Result<()> {
         }
     }
     let mut reservation = PlanReservation::default();
-    let mut exhausted = false;
+    let mut exhausted = None;
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let result = Sizer {
         reservation: &mut reservation,
@@ -250,8 +303,8 @@ pub(crate) fn preflight_json(bytes: &[u8]) -> Result<()> {
         key: false,
     }
     .deserialize(&mut deserializer);
-    if exhausted {
-        return Err(limit());
+    if let Some(error) = exhausted {
+        return Err(error);
     }
     result?;
     deserializer.end()?;
@@ -267,7 +320,12 @@ mod tests {
         let mut plan = PlanReservation::default();
         plan.reserve(MAX_PLAN_BYTES - 4096).unwrap();
         plan.reserve(4096).unwrap();
-        assert_eq!(plan.reserve(1).unwrap_err().code, "RESOURCE_LIMIT");
+        let error = plan.reserve(1).unwrap_err();
+        assert_eq!(error.code, "RESOURCE_LIMIT");
+        let details = error.details.unwrap();
+        assert_eq!(details["reason"], "prepared-plan-limit");
+        assert_eq!(details["requestedBytes"], 1);
+        assert_eq!(details["reservedBytes"], MAX_PLAN_BYTES);
         assert_eq!(plan.bytes(), MAX_PLAN_BYTES);
         assert_eq!(plan.reserve(usize::MAX).unwrap_err().code, "RESOURCE_LIMIT");
         assert_eq!(multiply(usize::MAX, 2).unwrap_err().code, "RESOURCE_LIMIT");
@@ -277,10 +335,9 @@ mod tests {
         )
         .unwrap();
         let oversized = format!("[{}0]", "0,".repeat(MAX_PLAN_BYTES / 256));
-        assert_eq!(
-            preflight_json(oversized.as_bytes()).unwrap_err().code,
-            "RESOURCE_LIMIT"
-        );
+        let error = preflight_json(oversized.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "RESOURCE_LIMIT");
+        assert_eq!(error.details.unwrap()["reason"], "prepared-json-limit");
         assert!(value_bytes(&serde_json::json!({"points": [1, 2, 3]})).unwrap() > 1024);
     }
 }

@@ -41,12 +41,13 @@ pub(crate) struct DevPreparation {
 pub(crate) fn prepare(command: EstimateCommand) -> Result<DevPreparation> {
     let (project, project_hash, options) = load_request(&command)?;
     let build = build::summarize(&project, project_hash.clone())?;
-    let estimate = estimate(
+    let estimate = crate::render::engine::estimate_plan(
         &project,
         &project_hash,
         &options,
         &command.target,
         &command.artifact_root,
+        true,
     )?;
     Ok(DevPreparation { build, estimate })
 }

@@ -38,6 +38,9 @@ export function Meter({transport,end,views,lanes,passage}:MeterProps) {
   const {playing,revision,takeId,mode,position,ready,loop} = useSyncExternalStore(transport.subscribe,transport.getSnapshot);
   const [seek,setSeek]=useState<number|null>(null);
   const meter = useRef<HTMLDivElement>(null);
+  const played = useRef<HTMLDivElement>(null);
+  const needle = useRef<HTMLSpanElement>(null);
+  const [width,setWidth] = useState(0);
   const [score,setScore] = useState<Float32Array|null>(null);
   useEffect(()=>{
     // Lane metadata arrives progressively, sometimes ahead of the sound.
@@ -71,21 +74,40 @@ export function Meter({transport,end,views,lanes,passage}:MeterProps) {
     }
   },[transport,owner,end,playing,playing?null:position,score]);
   useEffect(()=>{
-    let frame = 0;
-    function tick() {
-      meter.current?.style.setProperty('--cursor',Math.min(1,(seek??transport.currentTime())/end)*100+'%');
+    if(!meter.current)return;
+    const observer = new ResizeObserver(([entry])=>{
+      if(entry)setWidth(entry.contentRect.width);
+    });
+    observer.observe(meter.current);
+    return ()=>observer.disconnect();
+  },[]);
+  useEffect(()=>{
+    const fill=played.current, line=needle.current;
+    if(!fill || !line || !width || !(end>0))return;
+    // A long song may advance just a few pixels per second. Avoid changing
+    // an inherited style on both 200-path SVGs at the display refresh rate.
+    let frame = 0, previous = -1;
+    const tick = () => {
+      const scale = window.devicePixelRatio || 1;
+      const fraction = Math.max(0, Math.min(1, (seek ?? transport.currentTime()) / end));
+      const x = Math.round(fraction * width * scale) / scale;
+      if(x!==previous) {
+        previous = x;
+        fill.style.clipPath = `inset(0 ${Math.max(0,width-x)}px 0 0)`;
+        line.style.transform = `translateX(${x}px)`;
+      }
       if (playing) frame=requestAnimationFrame(tick);
-    }
+    };
     tick();
     return ()=>cancelAnimationFrame(frame);
-  },[transport,playing,end,playing?null:position,seek]);
+  },[transport,playing,end,playing?null:position,seek,width]);
   const commit=(time:number)=>{setSeek(null);void transport.seek(time);};
   const shape=score??(audio.owner===owner?audio.bins:empty);
   return <div className="meter" ref={meter} title={score?'Note activity':'Decoded audio peaks'}>
     {passage&&loop&&<div className="loop-tint" style={{left:loop.start/end*100+'%',width:(loop.end-loop.start)/end*100+'%'}}/>}
     <Wave peaks={shape} score={!!score}/>
-    <div className="meter-played"><Wave peaks={shape} score={!!score}/></div>
-    <span className="needle"/>
+    <div className="meter-played" ref={played}><Wave peaks={shape} score={!!score}/></div>
+    <span className="needle" ref={needle}/>
     <input aria-label="Song position" type="range" min={0} max={end} step={.01} disabled={!ready}
       value={seek??position} aria-valuetext={(seek??position).toFixed(2)+' seconds'}
       onChange={event=>setSeek(event.target.valueAsNumber)}

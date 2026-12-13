@@ -210,7 +210,7 @@ impl InstrumentProgram {
     pub(crate) fn advance_silent(&mut self, frames: usize, absolute_frame: u64) -> bool {
         match self {
             Self::Synth(program) => program.advance_silent(frames, absolute_frame),
-            Self::Sample(_) => false,
+            Self::Sample(program) => program.advance_silent(frames, absolute_frame),
         }
     }
     pub(crate) fn render_add(

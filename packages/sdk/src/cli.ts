@@ -9,7 +9,7 @@ import type { WorkspaceServer } from "./dev/workspace-server.js";
 import { canvasFeedback } from "./dev/canvas-feedback.js";
 import { inspectInstance, startOrReuseInstance } from "./dev/instance.js";
 import { resolveProject } from "./project-loader.js";
-import { build, render } from "./runtime.js";
+import { build, manageCache, render } from "./runtime.js";
 import { addStock, stockLibrary } from "./stock.js";
 import { registry } from "./registry.js";
 import { AudioCodeError, ms, sec } from "./units.js";
@@ -22,7 +22,7 @@ function splitArguments(argv: string[]): { positionals: string[]; flags: Map<str
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]!;
     if (!argument.startsWith("--")) { positionals.push(argument); continue; }
-    if (["--json", "--no-open", "--no-install", "--resume", "--offline", "--yes", "--reuse", "--summary", "--finished", "--ack"].includes(argument)) { flags.set(argument, []); continue; }
+    if (["--json", "--dry-run", "--no-open", "--no-install", "--resume", "--offline", "--yes", "--reuse", "--summary", "--finished", "--ack"].includes(argument)) { flags.set(argument, []); continue; }
     const value = argv[++index];
     if (value === undefined) throw new AudioCodeError("INVALID_COMMAND", `${argument} requires a value`);
     const values = flags.get(argument) ?? []; values.push(value); flags.set(argument, values);
@@ -68,6 +68,7 @@ const commandUsage: Readonly<Record<string, string>> = {
   docs: "audiocode docs [topic-or-export] [--json] | audiocode docs --search <text> [--json]",
   skill: "audiocode skill [install|check|remove <directory>] [--json]",
   guidance: "audiocode guidance [plan|apply|rollback] [directory] [--expect planId] [--skill directory] [--json]",
+  cache: "audiocode cache [clean [--dry-run]] [--json]",
   check: "audiocode check [tsconfig.json] [--json]",
   build: "audiocode build [project.ts] [--json]",
   render: "audiocode render <target> [project.ts] [--intent preview|analysis|inspection|export] [--quality preview|final] [--encoding wav-f32|wav-pcm24] [--sample-rate 44100|48000|96000] [--range all|seconds:start..end] [--tail auto|truncate|ms:duration] [--seed integer] [--summary] [--json]",
@@ -124,6 +125,21 @@ async function main(): Promise<unknown> {
   if (command === "docs") {
     if (positionals.length > 1 || [...flags.keys()].some(flag => !["--json", "--search"].includes(flag))) throw new AudioCodeError("INVALID_COMMAND", "audiocode docs [topic-or-symbol] [--search text] [--json]");
     return lookupAgentDocs(positionals[0], flags.get("--search")?.[0]);
+  }
+  if (command === "cache") {
+    const clean = positionals[0] === "clean";
+    if (positionals.length !== Number(clean) || [...flags.keys()].some(key => key !== "--json" && !(clean && key === "--dry-run"))) {
+      throw new AudioCodeError("INVALID_COMMAND", commandUsage.cache!);
+    }
+    const dry = flags.has("--dry-run");
+    const report = await manageCache(process.cwd(), !clean ? "inspect" : dry ? "dry-run" : "clean");
+    if (flags.has("--json")) return report;
+    const size = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1048576).toFixed(1)} MiB`;
+    const summary = !clean
+      ? `${size(report.bytesBefore)} in managed objects. Renders use ${size(report.renderBytes)} of ${size(report.renderLimitBytes)}.\nRun audiocode cache clean --dry-run to preview cleanup.`
+      : dry ? `Would remove ${size(report.selectedBytes)}. No files changed.`
+      : `Removed ${size(report.removedBytes)}. ${size(report.bytesAfter)} remaining.`;
+    return [report.directory, summary, ...(report.skippedBusy ? [`Skipped ${report.skippedBusy} busy or changed objects.`] : [])].join("\n");
   }
   if (command === "check") {
     if (positionals.length > 1 || [...flags.keys()].some(flag => flag !== "--json")) throw new AudioCodeError("INVALID_COMMAND", "audiocode check [tsconfig.json] [--json]");
@@ -188,11 +204,12 @@ async function main(): Promise<unknown> {
     const root = projectPath ? resolve(projectPath, "..") : process.cwd();
     return registry(root).import(source, { as: logicalName });
   }
-  throw new AudioCodeError("INVALID_COMMAND", "supported commands: init, docs, skill, guidance, check, build, render, dev, canvas, dev-status, dev-attach, samples stock/add/import");
+  throw new AudioCodeError("INVALID_COMMAND", "supported commands: init, docs, skill, guidance, cache, check, build, render, dev, canvas, dev-status, dev-attach, samples stock/add/import");
 }
 
 try {
-  console.log(JSON.stringify(await main()));
+  const result = await main();
+  console.log(typeof result === "string" ? result : JSON.stringify(result));
 } catch (error) {
   const failure = error instanceof AudioCodeError ? error : new AudioCodeError("INTERNAL_ERROR", error instanceof Error ? error.message : String(error));
   console.log(JSON.stringify({ ok: false, error: { code: failure.code, message: failure.message, details: failure.details } }));

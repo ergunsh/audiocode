@@ -44,6 +44,12 @@
 .module { min-width:0; container:editor / inline-size }
 .module-heading { margin-bottom:12px; gap:5px; flex-wrap:wrap }
 .module-heading h2 { font-size:clamp(17px,4.7cqw,24px); font-weight:570; line-height:1.2; letter-spacing:-.039em; margin-right:auto }
+.module-heading { position:relative }
+.audio-pending {
+  position:absolute; bottom:-10px; left:0; color:var(--dim); font:11px/12px var(--mono);
+  letter-spacing:normal; pointer-events:none; animation:ac-pending .2s step-end;
+}
+@keyframes ac-pending { from { visibility:hidden } to { visibility:visible } }
 .module-heading .readout { font-size:12px; margin-inline:4px; white-space:nowrap }
 .slot .module-heading .quiet:not(.record) { padding:0 7px; height:30px; font-size:12px; font-weight:500 }
 .slot .module-heading .quiet svg { width:14px }
@@ -95,6 +101,8 @@
 .sequence-column:focus-within { outline:2px solid var(--signal) }
 .sequence-column input { position:absolute; inset:0; opacity:0; pointer-events:none; writing-mode:vertical-lr; direction:rtl; width:100%; height:100% }
 .sequence-column i { position:absolute; inset-inline:4%; background:currentColor; height:calc(94% / var(--levels)); transform:translateY(50%); border-radius:3px }
+.sequence-column[data-pending] i { background:color-mix(in srgb,currentColor 18%,transparent); border:1px solid currentColor }
+.sequence-column[data-pending] span { color:var(--signal) }
 .sequence[data-shape=Curve] i { width:10px; height:10px; left:50%; transform:translate(-50%,50%); border-radius:50% }
 .sequence-column span { position:absolute; top:calc(100% + 6px); width:100%; text-align:center; color:var(--dim); font:11px var(--mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .preview-picker { position:relative }

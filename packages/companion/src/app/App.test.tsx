@@ -166,3 +166,39 @@ test('switching song views closes Preview and preserves the player and current c
   expect(f.transport.seek).not.toHaveBeenCalled();
   view.unmount();
 });
+
+test('clock ticks update the song timer and scrubber without refreshing the editor',async()=>{
+  const f=fixture(), initial={tone:1,hits:'0'.repeat(16)};
+  f.domains.acceptAuthored({...authored,songTitle:'Night Shift',canvas:{
+    session:'session-1',sourceHash:'hash',initial,values:initial,kept:{},
+    controls:[
+      {type:'Choice',kind:'bus',id:'keys',label:'Keys',title:'Choose the keys',key:'tone',options:['Soft','Bright']},
+      {type:'Steps',kind:'bus',id:'tick',label:'Ticks',title:'Choose hits',key:'hits',presets:{Quiet:initial.hits}},
+    ],
+  }});
+  const readMix=vi.fn(f.domains.mixView.getSnapshot);
+  const domains={...f.domains,mixView:{...f.domains.mixView,getSnapshot:readMix}};
+  const view=render(<App domains={domains} transport={f.transport}/>);
+  await screen.findByRole('heading',{name:'Choose the keys'});
+  const slider=screen.getByRole('slider',{name:'Song position'});
+  expect(screen.getByLabelText('Step 5, off')).toHaveAttribute('data-now');
+  readMix.mockClear();
+  for(const position of [3.05,3.8,4.1]){
+    act(()=>f.update({position,status:{...f.transport.getSnapshot().status}}));
+    expect(slider).toHaveAttribute('aria-valuetext',position.toFixed(2)+' seconds');
+  }
+  expect(screen.getByText('0:04')).toBeVisible();
+  expect(screen.getByLabelText('Step 5, off')).not.toHaveAttribute('data-now');
+  expect(screen.getByLabelText('Step 6, off')).toHaveAttribute('data-now');
+  expect(readMix).not.toHaveBeenCalled();
+  act(()=>f.update({playing:false}));
+  expect(view.container.querySelector('[data-now]')).toBeNull();
+  expect(screen.getByRole('button',{name:'Play'})).toBeVisible();
+  expect(readMix).toHaveBeenCalled();
+  await userEvent.setup().click(screen.getByLabelText('Playback options'));
+  const seek=await screen.findByRole('slider',{name:'Seek position in seconds'});
+  act(()=>f.update({position:7.25}));
+  expect(seek).toHaveAttribute('aria-valuenow','7.25');
+  view.unmount();
+  expect(f.listeners.size).toBe(0);
+});

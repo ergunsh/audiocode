@@ -43,7 +43,15 @@ export function startSession(domains: Domains):CompanionSession {
   }
   function attach(basePath:string) {
     mount=basePath;
-    const transport=createTransport({initialMode:'interactive',listeningPolicyForProject:path=>domains.preferences.getSnapshot().listeningPolicies?.[path]??'responsive',basePath,validateMix:validateMixReply,validateState(value){const next=validateState(value);if(active===transport)domains.acceptAuthored(next);return next;}});
+    const transport=createTransport({
+      initialMode:'interactive',
+      listeningPolicyForProject:path=>domains.preferences.getSnapshot().listeningPolicies?.[path]??'responsive',
+      // Stop extending the old native cursor as soon as the gesture starts,
+      // including while a continuous fader change is still being coalesced.
+      mixPending:()=>domains.mixView.getSnapshot().status==='pending',
+      basePath,validateMix:validateMixReply,
+      validateState(value){const next=validateState(value);if(active===transport)domains.acceptAuthored(next);return next;},
+    });
     active=transport;metadata=startArrangementLoader(domains,basePath);unsubscribe=transport.subscribe(()=>state.set(transport.getSnapshot()));state.set(transport.getSnapshot());
     notes=startNoteLoader(domains,basePath);
     mix=startMixController(domains,transport,{session:domains.workspace.getSnapshot()?.session??owner,listener});
@@ -114,7 +122,8 @@ export function startSession(domains: Domains):CompanionSession {
       domains.setPreferences({listeningPolicies:{...domains.preferences.getSnapshot().listeningPolicies,[path]:policy}});
       return true;
     },
-    retryMetadata:()=>{metadata?.refresh();notes?.refresh();},selectMode:mode=>active?.selectMode(mode),setLoop:range=>active?.setLoop(range),selectProject,
+    retryMetadata:()=>{metadata?.refresh();notes?.refresh();},selectMode:mode=>active?.selectMode(mode),
+    setLoop:(range,options)=>active?.setLoop(range,options),selectProject,
     rebuild:async()=>{if(active)await active.rebuild();else{const workspace=domains.workspace.getSnapshot();const selected=workspace?.songId??workspace?.selected;if(selected)await selectProject(selected);}},
     destroy:async()=>{if(closed)return;closed=true;channel?.close();clearInterval(timer);const release=legacy?Promise.resolve():fetch('/api/workspace/release',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({listener,owner})}).catch(()=>{});await Promise.allSettled([stop(),release]);},
   };

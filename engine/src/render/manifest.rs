@@ -5,13 +5,13 @@ use crate::analysis::measurements::{ANALYSIS_VERSIONS, AnalysisVersions, Measure
 use crate::analysis::tap::AnalysisTapReference;
 use crate::audio::buffer::BLOCK_SIZE;
 use crate::error::Result;
-use crate::ir::canonical::sha256_prefixed;
 use crate::ir::types::{AssetIr, GraphIr};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::sync::OnceLock;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -87,9 +87,26 @@ pub(crate) struct EngineProfile {
     native_channel_layout: &'static str,
 }
 
+fn build_hash(
+    cache: &OnceLock<String>,
+    open: impl FnOnce() -> std::io::Result<fs::File>,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    if let Some(hash) = cache.get() {
+        return Ok(hash.clone());
+    }
+    let mut hash = Sha256::new();
+    std::io::copy(&mut open()?, &mut hash)?;
+    Ok(cache
+        .get_or_init(|| format!("sha256:{:x}", hash.finalize()))
+        .clone())
+}
+
 pub(crate) fn engine_profile() -> Result<EngineProfile> {
-    let executable = env::current_exe()?;
-    let build_hash = sha256_prefixed(&fs::read(executable)?);
+    // Live candidate opens run in the same process. Its code stays fixed
+    // even if an install or rebuild replaces the executable on disk.
+    static BUILD_HASH: OnceLock<String> = OnceLock::new();
+    let build_hash = build_hash(&BUILD_HASH, || fs::File::open(env::current_exe()?))?;
     Ok(EngineProfile {
         resampler_version: crate::audio::resample::RESAMPLER_VERSION,
         engine_version: VERSION,
@@ -292,6 +309,25 @@ pub(crate) struct RenderManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn successful_build_identity_is_pinned_across_candidate_opens() {
+        let cache = OnceLock::new();
+        assert!(build_hash(&cache, || Err(std::io::ErrorKind::NotFound.into())).is_err());
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/arrangement-effect-controls.ir.json"
+        );
+        let expected = crate::ir::canonical::sha256_prefixed(&fs::read(fixture).unwrap());
+        assert_eq!(
+            build_hash(&cache, || fs::File::open(fixture)).unwrap(),
+            expected
+        );
+        assert_eq!(
+            build_hash(&cache, || panic!("reopened the executable")).unwrap(),
+            expected
+        );
+    }
 
     #[test]
     fn advertised_primitives_match_the_sdk_effect_control_fixture() {

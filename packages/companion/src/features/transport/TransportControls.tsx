@@ -32,11 +32,15 @@ export function TransportControls({transport,domains,children,fixedMode=false}: 
   </section>;
 }
 
+const noClock = () => () => {};
 export function PlaybackOptions({transport,fixedMode=false}:{transport:Transport;fixedMode?:boolean}) {
-  const state=transport.getSnapshot();
+  // The host updates status and ownership. Only a visible seek control
+  // needs the per-tick clock, including after a pointer commit while paused.
+  const [open,setOpen]=useState(false);
+  const state=useSyncExternalStore(open ? transport.subscribe : noClock, transport.getSnapshot);
   const [draft,setDraft]=useState<number|null>(null);
   return (
-      <details className="playback-options"><summary aria-label="Playback options"><Ellipsis/></summary><div className="playback-options-panel">
+      <details className="playback-options" onToggle={event=>setOpen(event.currentTarget.open)}><summary aria-label="Playback options"><Ellipsis/></summary><div className="playback-options-panel">
         <div className="transport-option-actions"><Button size="sm" variant="ghost" aria-label="Replay audition" title="Replay from the last audition start or loop start" disabled={!state.ready} onClick={() => void transport.replay()}><RotateCcw/>Replay audition</Button><Button variant="ghost" size="sm" aria-label="Rebuild project" onClick={() => void transport.rebuild()}><RefreshCw/>Rebuild</Button></div>
         {!fixedMode&&<>
         <Select value={state.requestedMode} onValueChange={value => transport.selectMode(value as PlaybackMode)}><SelectTrigger aria-label="Playback mode"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="interactive">Interactive</SelectItem><SelectItem value="exact">Exact</SelectItem><SelectItem value="fast">Fast</SelectItem></SelectContent></Select>

@@ -13,16 +13,25 @@ use crate::error::{EngineError, Result};
 use serde_json::Value;
 use std::env;
 
+pub fn run_companion_metadata() -> Result<()> {
+    let options = self::args::parse_args(env::args().skip(2).collect())?;
+    companion_notes::serve(&self::args::required_path(&options, "--ir")?)
+}
+
 pub fn run() -> Result<Value> {
     let mut args = env::args().skip(1);
     let command = args.next().ok_or_else(|| {
         EngineError::new(
             "INVALID_COMMAND",
-            "expected build, render, estimate, contributors, spectral-overlap, occupancy, transients, dynamics, phase-correlation, source-info, source-slices, or import",
+            "expected build, cache, render, estimate, contributors, spectral-overlap, occupancy, transients, dynamics, phase-correlation, source-info, source-slices, or import",
         )
     })?;
     let options = self::args::parse_args(args.collect())?;
     let output = match command.as_str() {
+        "cache" => crate::artifact::cache::storage::command(
+            &self::args::required_path(&options, "--artifact-root")?,
+            self::args::required(&options, "--action")?,
+        )?,
         "companion-waveform" => companion_notes::run_waveform(
             companion_notes::CompanionNotesCommand {
                 ir_path: self::args::required_path(&options, "--ir")?,

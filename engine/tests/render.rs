@@ -145,7 +145,7 @@ fn render_is_deterministic_and_manifest_matches_typed_output() {
         "4"
     );
     let object = cache_object(&root, &first.render_hash);
-    assert!(object.join("audio.wav").is_file());
+    assert!(!object.join("audio.wav").exists());
     assert!(object.join("native.pcm").is_file());
     assert!(object.join("manifest.json").is_file());
 

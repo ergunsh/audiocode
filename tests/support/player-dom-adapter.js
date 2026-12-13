@@ -1,5 +1,5 @@
 // Compatibility adapter for the existing v22 regression scenarios, not shipped UI.
-const transport = createTransport({validateMix:validateMixResponse});
+const transport = createTransport({validateMix:validateMixResponse,mixPending:()=>window.mixPending===true});
 exposeTransport(transport);
 const element = id => document.getElementById(id);
 const time = value => `${String(Math.floor(value / 60)).padStart(2,'0')}:${(value % 60).toFixed(3).padStart(6,'0')}`;

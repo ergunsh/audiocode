@@ -3,6 +3,7 @@
 
 use crate::audio::resample::PhaseKernel;
 use crate::error::{EngineError, Result};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn resource(message: &str) -> EngineError {
@@ -111,37 +112,94 @@ pub(crate) struct PlaybackKernel {
     sinc: Option<Arc<PhaseKernel>>,
 }
 
+const MAX_KERNEL_BYTES: usize = 64 * 1024 * 1024;
+// Include the rate Arc and space for the two ordered indexes. Table storage
+// (including its Arc counters) is charged separately by ratio_bytes_bound.
+const RATE_BYTES: usize = size_of::<PlaybackKernel>() + 2 * size_of::<usize>() + 256;
+
+#[derive(Default)]
+pub(crate) struct KernelCache {
+    rates: BTreeMap<(PlaybackRate, bool), Arc<PlaybackKernel>>,
+    tables: BTreeMap<(u64, usize), (Arc<PhaseKernel>, usize)>,
+    bytes: usize,
+}
+
+impl KernelCache {
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn get(&mut self, rate: PlaybackRate, sinc: bool) -> Result<Arc<PlaybackKernel>> {
+        if let Some(kernel) = self.rates.get(&(rate, sinc)) {
+            return Ok(kernel.clone());
+        }
+        // Validate every exact coordinate, even when the coefficient builder
+        // has already run for this scale and phase count at a different rate.
+        let table_bytes = if sinc { rate.kernel_bytes_bound()? } else { 0 };
+        let key =
+            (table_bytes != 0).then(|| PhaseKernel::ratio_key(rate.numerator, rate.denominator));
+        let shared = key.and_then(|key| self.tables.get(&key));
+        let charge = RATE_BYTES + if shared.is_some() { 0 } else { table_bytes };
+        let total = self
+            .bytes
+            .checked_add(charge)
+            .filter(|&bytes| bytes <= MAX_KERNEL_BYTES)
+            .ok_or_else(|| EngineError {
+                code: "RESOURCE_LIMIT",
+                message: "prepared sample kernels exceed 64 MiB".into(),
+                details: Some(serde_json::json!({
+                    "reason": "sample-kernel-limit", "reservedBytes": self.bytes,
+                    "requestedBytes": charge, "limitBytes": MAX_KERNEL_BYTES,
+                    "rates": self.rates.len(), "tables": self.tables.len(),
+                })),
+            })?;
+        let phases = match (key, shared) {
+            (None, _) => None,
+            (_, Some((table, _))) => Some(table.clone()),
+            (Some(key), None) => {
+                let table = Arc::new(PhaseKernel::from_ratio(rate.numerator, rate.denominator)?);
+                self.tables.insert(key, (table.clone(), table_bytes));
+                Some(table)
+            }
+        };
+        let kernel = Arc::new(PlaybackKernel { rate, sinc: phases });
+        self.rates.insert((rate, sinc), kernel.clone());
+        self.bytes = total;
+        Ok(kernel)
+    }
+
+    pub(crate) fn retire_unreferenced(&mut self) -> Result<usize> {
+        // Drop rate owners first. A table survives until its last rate retires,
+        // regardless of the order in which active and candidate plans finish.
+        let before = self.rates.len();
+        self.rates.retain(|_, kernel| Arc::strong_count(kernel) > 1);
+        let mut released = (before - self.rates.len()) * RATE_BYTES;
+        self.tables.retain(|_, (table, bytes)| {
+            if Arc::strong_count(table) > 1 {
+                return true;
+            }
+            released += *bytes;
+            false
+        });
+        self.bytes = self.bytes.checked_sub(released).ok_or_else(|| {
+            EngineError::new("INVALID_ASSET", "retired kernels exceed their reservation")
+        })?;
+        Ok(released)
+    }
+}
+
 impl PlaybackKernel {
     #[cfg(test)]
     pub(crate) fn new(rate: PlaybackRate, sinc: bool) -> Result<Self> {
-        Self::shared(rate, sinc, std::iter::empty())
-    }
-
-    pub(crate) fn shared<'a>(
-        rate: PlaybackRate,
-        sinc: bool,
-        mut existing: impl Iterator<Item = &'a Arc<Self>>,
-    ) -> Result<Self> {
-        let phases = if sinc && rate.numerator != rate.denominator {
-            rate.kernel_bytes_bound()?;
-            // Playback coordinates retain their exact rational rate. Only the
-            // immutable FIR coefficients share by the builder's exact inputs.
-            // In particular, non-downsampled unusual ratios all use the same
-            // 1025-entry table; rebuilding it for every pitch wastes readiness.
-            let key = PhaseKernel::ratio_key(rate.numerator, rate.denominator);
-            let shared = existing.find_map(|kernel| {
-                (PhaseKernel::ratio_key(kernel.rate.numerator, kernel.rate.denominator) == key)
-                    .then(|| kernel.sinc.clone())
-                    .flatten()
-            });
-            Some(match shared {
-                Some(phases) => phases,
-                None => Arc::new(PhaseKernel::from_ratio(rate.numerator, rate.denominator)?),
-            })
+        let sinc = if sinc && rate.numerator != rate.denominator {
+            Some(Arc::new(PhaseKernel::from_ratio(
+                rate.numerator,
+                rate.denominator,
+            )?))
         } else {
             None
         };
-        Ok(Self { rate, sinc: phases })
+        Ok(Self { rate, sinc })
     }
 
     /// Admission validates the largest coordinate; every smaller age is then
@@ -226,7 +284,8 @@ mod tests {
             numerator: 2000,
             denominator: 3001,
         };
-        let first = Arc::new(PlaybackKernel::new(first_rate, true).unwrap());
+        let mut cache = KernelCache::default();
+        let first = cache.get(first_rate, true).unwrap();
         let input = (0..257)
             .map(|i| (i as f32 * 0.173).sin() * 0.7)
             .collect::<Vec<_>>();
@@ -244,7 +303,7 @@ mod tests {
                 denominator: 160,
             },
         ] {
-            let shared = PlaybackKernel::shared(rate, true, std::iter::once(&first)).unwrap();
+            let shared = cache.get(rate, true).unwrap();
             let independent = PlaybackKernel::new(rate, true).unwrap();
             let should_share = rate.numerator == 2300;
             assert_eq!(
@@ -266,7 +325,49 @@ mod tests {
             numerator: 1,
             denominator: u128::MAX,
         };
-        assert!(PlaybackKernel::shared(invalid, true, std::iter::once(&first)).is_err());
+        assert!(cache.get(invalid, true).is_err());
+    }
+
+    #[test]
+    fn coefficient_reservations_follow_last_live_rate_and_refuse_before_allocation() {
+        let mut cache = KernelCache::default();
+        let rate = |n| PlaybackRate {
+            numerator: n,
+            denominator: 3001,
+        };
+        let table = rate(1500).kernel_bytes_bound().unwrap();
+        let active = cache.get(rate(1500), true).unwrap();
+        let candidates: Vec<_> = (1501..1601)
+            .map(|n| cache.get(rate(n), true).unwrap())
+            .collect();
+        assert_eq!(cache.tables.len(), 1);
+        assert_eq!(cache.bytes(), table + 101 * RATE_BYTES);
+        drop(active);
+        assert_eq!(cache.retire_unreferenced().unwrap(), RATE_BYTES);
+        assert_eq!(cache.bytes(), table + 100 * RATE_BYTES);
+        let reused = cache.get(rate(1500), true).unwrap();
+        assert!(Arc::ptr_eq(
+            reused.sinc.as_ref().unwrap(),
+            candidates[0].sinc.as_ref().unwrap()
+        ));
+        drop(candidates);
+        assert_eq!(cache.retire_unreferenced().unwrap(), 100 * RATE_BYTES);
+        drop(reused);
+        assert_eq!(cache.retire_unreferenced().unwrap(), table + RATE_BYTES);
+        assert_eq!(cache.bytes(), 0);
+        assert!(cache.tables.is_empty());
+
+        cache.bytes = MAX_KERNEL_BYTES - table - RATE_BYTES;
+        let last = cache.get(rate(1500), true).unwrap();
+        assert_eq!(cache.bytes(), MAX_KERNEL_BYTES);
+        for n in [1501, 3500] {
+            let error = cache.get(rate(n), true).err().unwrap();
+            assert_eq!(error.code, "RESOURCE_LIMIT");
+            assert_eq!(error.details.unwrap()["reason"], "sample-kernel-limit");
+            assert_eq!(cache.bytes(), MAX_KERNEL_BYTES);
+            assert_eq!((cache.rates.len(), cache.tables.len()), (1, 1));
+        }
+        assert!(Arc::ptr_eq(&last, &cache.get(rate(1500), true).unwrap()));
     }
 
     #[test]

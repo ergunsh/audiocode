@@ -299,6 +299,27 @@ impl PhaseKernel {
     }
 
     fn sample_phase(&self, input: &[f32], base: usize, phase: usize, fraction: f64) -> f32 {
+        // Most notes are away from either edge. A single extent check makes
+        // the FIR a contiguous walk, with the original f64 accumulation order.
+        // Edges and virtual loops still map every tap individually.
+        let lower = &self.phases[phase];
+        if let Some(window) = base
+            .checked_sub(self.radius)
+            .and_then(|start| input.get(start..))
+            .and_then(|tail| tail.get(..lower.len()))
+        {
+            let upper = if self.exact {
+                lower
+            } else {
+                &self.phases[phase + 1]
+            };
+            let mut sum = 0.0;
+            for ((&sample, &left), &right) in window.iter().zip(lower).zip(upper) {
+                let weight = left + (right - left) * fraction;
+                sum += f64::from(sample) * weight;
+            }
+            return sum as f32;
+        }
         self.sample_phase_mapped(base, phase, fraction, |index| {
             input[index.min(input.len() - 1)]
         })
@@ -386,6 +407,24 @@ pub(crate) fn resample(audio: &DecodedAudio, sample_rate: u32) -> Result<Decoded
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contiguous_phase_walk_matches_mapped_taps_including_edges() {
+        let source = (0..1000)
+            .map(|i| (i as f32 * 0.19).sin())
+            .collect::<Vec<_>>();
+        for (n, d) in [(160, 147), (147, 160), (43877, 30107), (37543, 45113)] {
+            let kernel = PhaseKernel::from_ratio(n, d).unwrap();
+            for base in 0..source.len() {
+                let remainder = (base as u128 * 223) % d;
+                let actual = kernel.sample_ratio(&source, base, remainder, d);
+                let mapped = kernel.sample_ratio_mapped(base, remainder, d, |index| {
+                    source[index.min(source.len() - 1)]
+                });
+                assert_eq!(actual.to_bits(), mapped.to_bits());
+            }
+        }
+    }
 
     #[test]
     fn bounded_coefficient_workers_preserve_complete_serial_phase_tables() {

@@ -36,7 +36,11 @@ async function request(base:string,model:Arrangement,query:Query,signal:AbortSig
     });
     const body=await response.json();
     if(response.ok)return readSignal(body,model,query);
-    if(body.error?.code!=='RESOURCE_LIMIT'||i===3)throw Error('Sound unavailable');
+    // A cold native reader can hit the server time limit under load. Retry
+    // that transient failure once, only while this exact plot is current.
+    const code=body.error?.code;
+    const retryRead=i===0&&(code==='CANCELLED'||code==='NATIVE_SESSION_CLOSED');
+    if(signal.aborted||i===3||(!retryRead&&code!=='RESOURCE_LIMIT'))throw Error('Sound unavailable');
     await new Promise(resolve=>setTimeout(resolve,150*2**i));
   }
 }

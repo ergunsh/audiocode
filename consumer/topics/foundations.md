@@ -95,7 +95,6 @@ its own sound. Individual MultiSelect options can have their own `solo` lists.
 - A `Slider`, `Knob` or `Decay` uses one `axis`. A `Pad` uses `x` and `y`.
   Each axis declares `key`, `unit`, `low`, `high` and 2–64 increasing numeric
   `values`. `Knobs` takes 2–6 such axes in `knobs`, each with a `label`.
-  Lock individual knobs to hold them through Shuffle.
 - A `Choice` uses a `key` bound to a zero-based index into 2–12 named
   `options`. A `MultiSelect` has 1–12 `options` with a `key` and `label`
   each. Bind each option independently to 0 or 1.
@@ -103,7 +102,9 @@ its own sound. Individual MultiSelect options can have their own `solo` lists.
   `presets` object with up to four named patterns.
 - `PianoRoll` and `Curve` take 2–16 ordered `keys`, one per column, with
   zero-based indices into 2–16 named `levels`. Decide what each level means
-  in the score. The recipe maps the lowest melody row to a rest.
+  in the score. For an editable melody, include a level called `Rest` or
+  `–` and emit no note for that index. Clicking a note again or pressing
+  Delete on its column selects that rest. Curves keep every point.
 
 The default layout places all controls together. Optionally set `layout` to
 a tree of `Row` and `Stack` nodes with `children` and an optional `title`.
@@ -124,6 +125,9 @@ For sound design, try `{type:"Waveform", source:"kick"}` for the transient,
 bar of the loop, up to three seconds, using the score's own mix. Use a
 unique part ID or omit `source` for the master. The [drum and bass
 recipe](../recipes/canvas.ts) pairs two views with their controls.
+Each Waveform includes **Loop** to play its full time range in the current
+mix. Drag to loop a smaller slice. Press **Loop** to expand the selection
+and press it again to restore the previous passage.
 Every view can have a short `title`. Use at most eight views and four
 distinct audio targets. Leave them out when listening alone is clearer.
 
@@ -135,8 +139,8 @@ which controls the listener can edit.
 **Save variation** records the entire applied control combination locally
 and leaves the draft open. Original and numbered saves can be heard without
 losing Current. Editing a comparison starts from the sound on screen.
-Use Copy from to borrow settings for one group, or A/B to hear its original
-values over the other edits. Undo can reverse a whole drag or preset.
+After a save, use Copy from to borrow one group's settings from Original
+or a saved variation. Undo can reverse a whole drag or preset.
 
 Read the latest save with `audiocode canvas <file> --json`. To wait actively
 for the next save use `audiocode canvas <file> --wait 120 --json`. A wait

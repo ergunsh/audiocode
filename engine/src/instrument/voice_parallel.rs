@@ -123,13 +123,12 @@ impl Workspace {
         let mut active = 0;
         for (slot, block) in self.blocks.iter_mut().enumerate() {
             active += block.active_frames;
-            if let Some((frame, error)) = block.error.take() {
-                if failure
+            if let Some((frame, error)) = block.error.take()
+                && failure
                     .as_ref()
                     .is_none_or(|(old_frame, old_slot, _)| (frame, slot) < (*old_frame, *old_slot))
-                {
-                    failure = Some((frame, slot, error));
-                }
+            {
+                failure = Some((frame, slot, error));
             }
         }
         if let Some((_, _, error)) = failure {

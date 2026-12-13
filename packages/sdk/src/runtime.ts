@@ -369,7 +369,7 @@ async function lockfile(project: AudioProject, ctx: Required<ProjectExecutionCon
 
 export const nativeEnginePath = resolveNativeEngine;
 
-async function materializeIr(project: AudioProject): Promise<{ ir: ProjectIR; projectHash: string; irPath: string; provenance: CompilerProvenance; ctx: Required<ProjectExecutionContext> }> {
+async function materializeIr(project: AudioProject, forPlayback = false): Promise<{ ir: ProjectIR; projectHash: string; irPath: string; provenance: CompilerProvenance; ctx: Required<ProjectExecutionContext> }> {
   const ctx = context(project);
   const locked = await lockfile(project, ctx);
   const clipMetadata = new Map<Buffer, {frames: number; sampleRate: number}>();
@@ -381,6 +381,11 @@ async function materializeIr(project: AudioProject): Promise<{ ir: ProjectIR; pr
     const source = clip.audioSource;
     if (!(source instanceof Buffer) || clipMetadata.has(source)
       || (clip.timelineDuration !== undefined && !clip.adaptation?.sourceRangeMs)) continue;
+    // For a plain slice with an authored duration the canonical compiler
+    // can check the range against the locked frame count. dev-prepare
+    // verifies that exact PCM and shape even on a cached master. Inferred
+    // durations and transformed buffers still need native source-info.
+    if (forPlayback && clip.timelineDuration !== undefined && source.transforms.length === 0) continue;
     // A standalone Buffer query verifies decoded post-transform geometry. It
     // never executes a materialization or renders the arrangement during build.
     const sourceProject = standalone(source, {tempoMap: project.tempoMap, meterMap: project.meterMap, executionContext: ctx});
@@ -430,6 +435,22 @@ async function invoke(args: string[], signal?: AbortSignal): Promise<unknown> {
     }
     throw new AudioCodeError("ENGINE_ERROR", failure.stderr?.trim() || failure.message);
   }
+}
+
+interface CacheReport {
+  directory: string;
+  bytesBefore: number;
+  renderBytes: number;
+  renderLimitBytes: number;
+  selectedBytes: number;
+  skippedBusy: number;
+  removedBytes: number;
+  bytesAfter: number;
+}
+
+/** CLI only. Cache maintenance must never load or evaluate the score. */
+export function manageCache(root: string, action: "inspect" | "dry-run" | "clean"): Promise<CacheReport> {
+  return invoke(["cache", "--artifact-root", resolve(root, ".audio"), "--action", action]) as Promise<CacheReport>;
 }
 
 export async function build(project: AudioProject): Promise<BuildResult> {
@@ -645,7 +666,7 @@ async function preparedNativeBuild(
 }
 
 export async function prepareProject(project: AudioProject, onPublished?: (prepared: PreparedProject) => void): Promise<PreparedProjectResult> {
-  const artifact = await materializeIr(project);
+  const artifact = await materializeIr(project, true);
   const prepared: PreparedProject = {
     projectHash: artifact.projectHash,
     irPath: artifact.irPath,

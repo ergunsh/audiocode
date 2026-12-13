@@ -226,9 +226,9 @@ impl Down {
                 span[lane] = sums[lane].map(|value| value * 0.5);
             }
         }
-        for local in batched..frames {
+        for (local, sample) in output.iter_mut().enumerate().skip(batched) {
             let frame = start + local;
-            let mut sum: [f64; CHANNELS] = output[local];
+            let mut sum = *sample;
             for (k, &weight) in weights.iter().enumerate() {
                 for (channel, value) in sum.iter_mut().enumerate() {
                     *value += weight
@@ -236,7 +236,7 @@ impl Down {
                             + prefix[frame + k][channel]);
                 }
             }
-            output[local] = sum.map(|value| value * 0.5);
+            *sample = sum.map(|value| value * 0.5);
         }
     }
 }

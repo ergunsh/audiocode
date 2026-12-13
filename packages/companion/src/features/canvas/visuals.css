@@ -14,6 +14,15 @@
 .visual figcaption span {max-width:54%}
 .visual[aria-busy=true] .visual-plot svg {opacity:.4}
 .visual figcaption {margin-bottom:10px}
+.visual figcaption:has(.wave-loop) {align-items:center}
+.canvas-page .slot .visual button.wave-loop {
+  height:29px; padding:0 8px; gap:5px; font-size:12px; color:var(--dim); box-shadow:inset 0 0 0 1px var(--edge);
+}
+.canvas-page .slot .visual button.wave-loop:enabled:hover {color:var(--ink);background:var(--hover)}
+.canvas-page .slot .visual button.wave-loop[aria-pressed=true] {
+  color:var(--active); background:var(--wash); box-shadow:inset 0 0 0 1px var(--signal);
+}
+.visual .wave-loop svg {width:14px;height:14px}
 .visual strong {font-size:16px;letter-spacing:-.03em;font-weight:560}
 .visual figcaption span,.visual-scale {font:11px var(--mono);letter-spacing:-.025em;color:var(--dim)}
 .visual-scale {margin-top:7px}
@@ -38,6 +47,30 @@
 .visual-plot .signal-waveform {stroke:currentColor;stroke-width:4}
 .visual-plot .signal-envelope {fill-opacity:.12;stroke:currentColor;stroke-width:1.75;vector-effect:non-scaling-stroke}
 .visual-plot .signal-spectrum {stroke:currentColor;stroke-width:12}
+.wave-selector {
+  position:absolute; inset:0; cursor:crosshair; touch-action:pan-y;
+  user-select:none; -webkit-user-select:none;
+}
+.wave-selector:focus-visible {outline:2px solid var(--signal);outline-offset:-2px;border-radius:inherit}
+.wave-range,.wave-caret {position:absolute;inset-block:0;pointer-events:none}
+.wave-range {
+  background:color-mix(in srgb,var(--signal) 12%,transparent);
+  box-shadow:inset 1px 0 var(--signal),inset -1px 0 var(--signal),0 0 0 100vw color-mix(in srgb,var(--paper) 60%,transparent);
+}
+.wave-caret {display:none;border-left:1px dashed var(--active)}
+.wave-selector:focus-visible .wave-caret {display:block}
+.wave-hint {
+  display:none; position:absolute; top:6px; left:50%; transform:translateX(-50%);
+  font:11px/1.5 var(--mono); color:var(--ink); background:var(--paper);
+  border-radius:4px; padding:2px 6px; white-space:nowrap; box-shadow:var(--control-shadow); pointer-events:none;
+}
+@media (hover:hover) { .wave-selector:not(:has(.wave-range)):hover .wave-hint {display:block} }
+.wave-selector:focus-visible .wave-hint,.wave-selector:active .wave-hint {display:block}
+.canvas-page .slot .visual-scale button.wave-restore {
+  font:inherit; letter-spacing:inherit; padding:4px 8px; margin:-4px 0; height:auto;
+  color:var(--active); white-space:nowrap; background:transparent; box-shadow:none;
+}
+.canvas-page .slot .visual-scale button.wave-restore:hover {background:var(--wash)}
 .visual .visual-cursor {position:absolute;inset:0;border-left:1px solid var(--ink);pointer-events:none}
 .visual p {color:var(--dim);margin:0;text-align:center;padding:12px;font-size:13px}
 .visual-sections {display:flex;min-height:50px;align-items:center}

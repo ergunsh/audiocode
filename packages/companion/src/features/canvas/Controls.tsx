@@ -2,10 +2,10 @@ import { nestedToFlat, resolveElementProps, validateSpec } from '@json-render/co
 import { createArea, definePrimitive } from '@ui-sdk/core';
 import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { keysFor, type Control, type Values } from '../../../../sdk/src/canvas';
-import { Knobs, SingleKnob, type KnobSession } from './Knobs';
+import { Knobs, SingleKnob } from './Knobs';
 import { Solo } from './Solo';
 
-type EditorProps = {control: Control; values: Values; change: (patch: Values) => void; step: number; memory?:KnobSession};
+type EditorProps = {control: Control; values: Values; applied?:Values; change: (patch: Values) => void; step: number};
 type PadControl = Extract<Control, {type: 'Pad'}>;
 
 export function describe(c: Control, v: Values) {
@@ -134,36 +134,53 @@ function Steps({control:c, values, change, step}: EditorProps & {control:Extract
   </div>;
 }
 
-function Sequence({control:c, values, change, step}: EditorProps & {control:Extract<Control,{levels:unknown}>}) {
+function Sequence({control:c, values, applied, change, step}: EditorProps & {control:Extract<Control,{levels:unknown}>}) {
   const count=c.keys.length, max=c.levels.length-1;
   const point=(key:string,i:number)=>[(i+.5)*100/count,100-(Number(values[key])+.5)*100/(max+1)];
-  const drag=useRef<number|null>(null);
-  function paint(e:React.PointerEvent<HTMLDivElement>) {
-    if(drag.current!==e.pointerId)return;
+  // Levels belong to the score. A pitched lowest row is still a note, and
+  // a Curve has no rests. Only erase when the roll actually offers silence.
+  const rest=c.type==='PianoRoll'?c.levels.findIndex(level=>/^(?:[-–—]|rest|off|silence)$/i.test(level.trim())):-1;
+  const drag=useRef<{id:number;col:number;row:number}|null>(null);
+  function paint(e:React.PointerEvent<HTMLDivElement>,first=false) {
+    if(!first&&drag.current?.id!==e.pointerId)return;
     const rect=e.currentTarget.getBoundingClientRect();
     const col=Math.max(0,Math.min(count-1,Math.floor(count*(e.clientX-rect.left)/rect.width)));
     const row=Math.max(0,Math.min(max,Math.floor((max+1)*(rect.bottom-e.clientY)/rect.height)));
-    change({[c.keys[col]!]:row});
+    // A little motion within the clicked cell must not put an erased note
+    // back. Crossing a boundary resumes ordinary continuous drawing.
+    if(!first&&drag.current?.col===col&&drag.current.row===row)return;
+    drag.current={id:e.pointerId,col,row};
+    const key=c.keys[col]!;
+    change({[key]:first&&rest>=0&&values[key]===row?rest:row});
+  }
+  function finish(e:React.PointerEvent<HTMLDivElement>){
+    if(drag.current?.id===e.pointerId)drag.current=null;
   }
   return <div className="sequence" data-shape={c.type}
     style={{'--columns':count,'--levels':max+1} as CSSProperties}
     onPointerDown={e=>{
-      if(e.button!==0)return;
+      if(e.button!==0||drag.current)return;
       e.currentTarget.setPointerCapture(e.pointerId);
-      drag.current=e.pointerId;
-      paint(e);
+      paint(e,true);
     }}
-    onPointerMove={paint} onLostPointerCapture={()=>{drag.current=null;}}>
+    onPointerMove={e=>paint(e)} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}>
     {c.type==='Curve'&&<svg aria-hidden viewBox="0 0 100 100" preserveAspectRatio="none">
       <polyline fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke"
         points={c.keys.map((key,i)=>point(key,i).join(',')).join(' ')}/>
     </svg>}
     {c.keys.map((key,i)=>{
       const index=Number(values[key]);
-      return <div key={key} className="sequence-column" data-now={i===Math.floor(step*count/16)||undefined}>
+      return <div key={key} className="sequence-column" data-now={i===Math.floor(step*count/16)||undefined}
+        data-pending={c.type==='PianoRoll'&&applied&&values[key]!==applied[key]||undefined}>
         <input type="range" min={0} max={max} value={index} aria-label={c.label+' '+(i+1)}
-          aria-valuetext={c.levels[index]} onChange={e=>change({[key]:e.target.valueAsNumber})}/>
-        <i style={{bottom:(index+.5)*100/(max+1)+'%'}}/>
+          aria-valuetext={index===rest?'Rest':c.levels[index]} onChange={e=>change({[key]:e.target.valueAsNumber})}
+          onKeyDown={e=>{
+            if(rest>=0&&(e.key==='Backspace'||e.key==='Delete')){
+              e.preventDefault();
+              change({[key]:rest});
+            }
+          }}/>
+        {index!==rest&&<i style={{bottom:(index+.5)*100/(max+1)+'%'}}/>}
         <span>{c.levels[index]}</span>
       </div>;
     })}

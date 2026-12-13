@@ -1,12 +1,10 @@
-import {useRef, useState, type CSSProperties, type PointerEvent} from 'react';
-import {LockKeyhole, LockKeyholeOpen, Shuffle} from 'lucide-react';
+import {useRef, type CSSProperties, type PointerEvent} from 'react';
 import type {Control, Values} from '../../../../sdk/src/canvas';
 
 import './knobs.css';
 
 type Group = Extract<Control, {type:'Knobs'}>;
 type Axis = Group['knobs'][number];
-export type KnobSession = Map<string, string[]>;
 
 function readout(knob: Axis, index: number) {
   return knob.values[index] + (knob.unit === '%' ? '' : ' ') + knob.unit;
@@ -15,12 +13,11 @@ function readout(knob: Axis, index: number) {
 type DialProps = {
   knob: Axis;
   index: number;
-  locked: boolean;
-  lock?: () => void;
+  showLabel?: boolean;
   adjust: (value: number) => void;
 };
 
-function Dial({knob, index, locked, lock, adjust}: DialProps) {
+function Dial({knob, index, showLabel, adjust}: DialProps) {
   const drag = useRef<{id:number; x:number; y:number; start:number} | null>(null);
   const max = knob.values.length - 1;
   const fraction = index / max;
@@ -33,13 +30,7 @@ function Dial({knob, index, locked, lock, adjust}: DialProps) {
     if (drag.current?.id === event.pointerId) drag.current = null;
   }
   return <div className="dial">
-    <div className="dial-title">
-      {lock&&<strong title={knob.label}>{knob.label}</strong>}
-      {lock&&<button className="quiet dial-lock" aria-label={'Lock '+knob.label+' for shuffle'} aria-pressed={locked}
-        title={locked?'Include in shuffle':'Lock for shuffle'} onClick={lock}>
-        {locked?<LockKeyhole/>:<LockKeyholeOpen/>}
-      </button>}
-    </div>
+    {showLabel&&<strong className="dial-title" title={knob.label}>{knob.label}</strong>}
     <div className="dial-wheel" role="slider" tabIndex={0} aria-label={knob.label}
       aria-valuemin={0} aria-valuemax={max} aria-valuenow={index}
       aria-valuetext={label+' · '+knob.low+' to '+knob.high}
@@ -88,34 +79,14 @@ function Dial({knob, index, locked, lock, adjust}: DialProps) {
 }
 
 export function SingleKnob({knob,value,change}:{knob:Axis;value:number;change:(patch:Values)=>void}) {
-  return <Dial knob={knob} index={knob.values.indexOf(value)} locked={false} adjust={next=>change({[knob.key]:next})}/>;
+  return <Dial knob={knob} index={knob.values.indexOf(value)} adjust={next=>change({[knob.key]:next})}/>;
 }
 
-export function Knobs({control,values,change,memory}: {
-  control:Group; values:Values; change:(patch:Values)=>void; memory?:KnobSession;
+export function Knobs({control,values,change}: {
+  control:Group; values:Values; change:(patch:Values)=>void;
 }) {
-  const [locked,setLocked]=useState<string[]>(()=>memory?.get(control.id)??[]);
-  function toggle(key:string) {
-    const next=locked.includes(key)?locked.filter(k=>k!==key):[...locked,key];
-    memory?.set(control.id,next);
-    setLocked(next);
-  }
-  function shuffle() {
-    const patch:Record<string,number>={};
-    for (const knob of control.knobs) {
-      if (locked.includes(knob.key)) continue;
-      const options=knob.values.filter(value=>value!==values[knob.key]);
-      patch[knob.key]=options[Math.floor(Math.random()*options.length)]!;
-    }
-    change(patch);
-  }
-  return <div className="knobs" style={{'--count':control.knobs.length} as CSSProperties}>
-    <div className="dial-row">
-      {control.knobs.map(knob=><Dial key={knob.key} knob={knob} index={knob.values.indexOf(values[knob.key] as number)}
-        locked={locked.includes(knob.key)} lock={()=>toggle(knob.key)} adjust={value=>change({[knob.key]:value})}/>)}
-    </div>
-    <div className="dial-actions">
-      <button disabled={locked.length===control.knobs.length} onClick={shuffle} title="Try new settings on unlocked knobs"><Shuffle/>Shuffle</button>
-    </div>
+  return <div className="dial-row" style={{'--count':control.knobs.length} as CSSProperties}>
+    {control.knobs.map(knob=><Dial key={knob.key} knob={knob} showLabel
+      index={knob.values.indexOf(values[knob.key] as number)} adjust={value=>change({[knob.key]:value})}/>)}
   </div>;
 }

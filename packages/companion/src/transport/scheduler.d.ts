@@ -34,7 +34,7 @@ export interface Transport {
   replay(): Promise<void>;
   selectMode(mode: PlaybackMode): void;
   selectListeningPolicy?(policy: ListeningPolicy): boolean;
-  setLoop(range: LoopRange | null): void;
+  setLoop(range: LoopRange | null, options?: {playFromStart: boolean}): void;
   setMix?(target:Pick<MixAdjustment,'kind'|'id'>,patch:Partial<Pick<MixAdjustment,'trimDb'|'mute'|'solo'>>):void;
   setSolos?(targets:readonly Pick<MixAdjustment,'kind'|'id'>[]):void;
   resetMix?():void;
@@ -47,6 +47,7 @@ export interface Transport {
 export function createTransport(options?: {
   initialMode?: PlaybackMode;
   listeningPolicyForProject?: (path: string) => ListeningPolicy;
+  mixPending?: () => boolean;
   basePath?: string;
   validateState?: (value: unknown) => DevState;
   validateMix?: (value:unknown,expected:{revision:string;projectHash:string})=>MixReply;

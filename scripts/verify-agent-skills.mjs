@@ -1,14 +1,16 @@
+import { scratchDirectory } from '../verification/support/workspace.mjs';
 import { tmpdir } from "node:os";
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {realpath,mkdir,mkdtemp,readFile,rm,stat,symlink,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,rm,stat,symlink,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 const input=JSON.parse(await readFile(resolve('.audio/verification/agent-experience/init.json')));assert(input.pass);
-const root=await mkdtemp(join(await realpath(tmpdir()),'audiocode-skill-acceptance-')),cli=join(input.project,'node_modules/audiocode/dist/cli.js'),run=promisify(execFile);
+await using sandbox=await scratchDirectory(join(tmpdir(),'audiocode-skill-acceptance-'));
+const root=sandbox.path,cli=join(input.project,'node_modules/audiocode/dist/cli.js'),run=promisify(execFile);
 const report={suite:'agent-skills',pass:false,root,cases:[],companionFinalGate:'deterministic lifecycle only; fresh-agent and Codex in-app evidence is recorded separately'};
-const env={...process.env,npm_config_cache:join(input.root,'cache')};delete env.AUDIOCODE_ENGINE;
+const env={...process.env,npm_config_cache:join(root,'cache')};delete env.AUDIOCODE_ENGINE;
 async function call(args,expected=0,cwd=root,selectedCli=cli){let result;try{result=await run(process.execPath,[selectedCli,...args],{cwd,env,timeout:180000,maxBuffer:16*1024*1024});assert.equal(expected,0);}catch(error){if(expected===0||error.code!==expected)throw error;result=error;}return JSON.parse(result.stdout);}
 const mark=name=>report.cases.push(name),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 try{

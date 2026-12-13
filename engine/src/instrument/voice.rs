@@ -13,7 +13,7 @@ pub(crate) use parallel::workspace_bytes as voice_workspace_bytes;
 use super::nonlinear::VoiceOutput;
 use crate::audio::buffer::{AudioBlock, BLOCK_SIZE};
 use crate::dsp::bandlimited::{self, Shape};
-use crate::dsp::control::{VoiceControlState, adsr_shape, evaluate, interpolation};
+use crate::dsp::control::{VoiceControlState, evaluate, interpolation};
 use crate::dsp::filter::svf_coefficients;
 use crate::dsp::shaper::soft_saturate;
 use crate::dsp::stochastic_control as stochastic;
@@ -234,62 +234,7 @@ impl OscillatorSpec {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct AmpEnvelope {
-    pub(crate) attack_seconds: f64,
-    pub(crate) decay_seconds: f64,
-    pub(crate) sustain: f64,
-    pub(crate) release_seconds: f64,
-    pub(crate) exponential: bool,
-}
-
-impl AmpEnvelope {
-    pub(crate) const fn instant() -> Self {
-        Self {
-            attack_seconds: 0.0,
-            decay_seconds: 0.0,
-            sustain: 1.0,
-            release_seconds: 0.0,
-            exponential: false,
-        }
-    }
-
-    fn level(self, time: f64) -> f64 {
-        adsr_shape(
-            time,
-            self.attack_seconds,
-            self.decay_seconds,
-            self.sustain,
-            if self.exponential {
-                "exponential"
-            } else {
-                "linear"
-            },
-        )
-    }
-
-    pub(crate) fn validate(&self) -> Result<()> {
-        for (name, value) in [
-            ("attack_seconds", self.attack_seconds),
-            ("decay_seconds", self.decay_seconds),
-            ("release_seconds", self.release_seconds),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                return Err(EngineError::new(
-                    "INVALID_INSTRUMENT",
-                    format!("{name} must be finite and non-negative"),
-                ));
-            }
-        }
-        if !self.sustain.is_finite() || !(0.0..=1.0).contains(&self.sustain) {
-            return Err(EngineError::new(
-                "INVALID_INSTRUMENT",
-                "sustain must be finite and within 0..=1",
-            ));
-        }
-        Ok(())
-    }
-}
+pub(crate) use crate::dsp::control::Adsr as AmpEnvelope;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SubtractiveSpec {

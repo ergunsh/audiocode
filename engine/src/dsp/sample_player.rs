@@ -10,17 +10,33 @@ use std::sync::Arc;
 
 pub(crate) struct SamplePlayer {
     audio: Arc<DecodedAudio>,
+    start: usize,
+    frames: usize,
 }
 
 impl SamplePlayer {
     pub(crate) fn new(audio: DecodedAudio) -> Self {
-        Self {
-            audio: Arc::new(audio),
-        }
+        Self::shared(Arc::new(audio))
     }
 
     pub(crate) fn shared(audio: Arc<DecodedAudio>) -> Self {
-        Self { audio }
+        let frames = audio.frames();
+        Self {
+            audio,
+            start: 0,
+            frames,
+        }
+    }
+
+    /// Bounds have already been checked against this immutable source by
+    /// clip admission. Trailing timeline frames retain the ordinary silence.
+    pub(crate) fn window(audio: Arc<DecodedAudio>, start: usize, frames: usize) -> Self {
+        debug_assert!(start <= audio.frames() && frames <= audio.frames() - start);
+        Self {
+            audio,
+            start,
+            frames,
+        }
     }
 }
 
@@ -39,10 +55,11 @@ impl Processor for SamplePlayer {
         output: &mut AudioBlock,
     ) -> Result<()> {
         for frame in 0..ctx.frames {
-            let source_frame = ctx.absolute_frame + frame;
-            if source_frame >= self.audio.frames() {
+            let local = ctx.absolute_frame + frame;
+            if local >= self.frames {
                 break;
             }
+            let source_frame = self.start + local;
             output.left[frame] = self.audio.data[0][source_frame];
             output.right[frame] = if self.audio.channels > 1 {
                 self.audio.data[1][source_frame]

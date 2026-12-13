@@ -1,10 +1,4 @@
 /* One bank of dials, laid out against the editor width within its own module. */
-.canvas-page .slot .knobs {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: clamp(14px, 3dvh, 32px);
-}
 .canvas-page .slot .dial-row {
   display: grid;
   grid-template-columns: repeat(var(--count), minmax(0, 1fr));
@@ -25,13 +19,7 @@
   -webkit-user-select: none;
 }
 .canvas-page .slot .dial-title {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding-left: 12px;
   max-width: 100%;
-}
-.canvas-page .slot .dial-title strong {
   font-size: 15px;
   font-weight: 550;
   letter-spacing: -.025em;
@@ -39,8 +27,6 @@
   overflow: hidden;
   white-space: nowrap;
 }
-.canvas-page .slot .dial button.dial-lock {width: 36px; padding: 0; flex: none}
-.canvas-page .slot .dial-lock svg {width: 14px; height: 14px}
 .canvas-page .slot .dial-wheel {
   position: relative;
   width: min(94%, 172px, 20dvh);
@@ -97,17 +83,6 @@
   text-overflow: ellipsis;
 }
 .canvas-page .slot .dial-range button:disabled {opacity: 1}
-.canvas-page .slot .dial-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  padding-block: 2px;
-}
-.canvas-page .slot .dial-actions button:not(.record) {font-size: 13px}
-.canvas-page .slot .dial-actions button:not(.quiet) {margin-inline: 8px; padding-inline: 16px; box-shadow: var(--control-shadow)}
-.canvas-page .slot .dial-actions button:not(.quiet):enabled:hover {background: var(--hover)}
 @container editor (max-width: 760px) {
   .canvas-page .slot .dial-wheel {width: min(92%, 132px)}
   .canvas-page .slot .dial-row:has(.dial:nth-child(5)) {grid-template-columns: repeat(3,minmax(0,1fr))}
@@ -116,13 +91,10 @@
 @container editor (max-width: 510px) {
   .canvas-page .slot .dial-row:has(.dial:nth-child(3)) {grid-template-columns: repeat(2,minmax(0,1fr))}
   .canvas-page .slot .dial-row:has(.dial:nth-child(3)) .dial-wheel {width: min(82%,105px,15dvh); margin-top: 0}
-  .canvas-page .slot .dial-title strong {font-size: 14px}
-  .canvas-page .slot .dial-actions {gap: 1px}
-  .canvas-page .slot .dial-actions button:not(.quiet) {margin-inline: 3px; padding-inline: 9px}
+  .canvas-page .slot .dial-title {font-size: 14px}
 }
 @media (max-height: 760px) {
-  .canvas-page .ac .slot:has(.knobs) {padding-block: 14px}
-  .canvas-page .slot .knobs {gap: 6px}
+  .canvas-page .ac .slot:has(.dial-row) {padding-block: 14px}
   .canvas-page .slot .dial-row {padding-block: 2px}
   @container editor (max-width: 510px) {
     .canvas-page .slot .dial-row:has(.dial:nth-child(3)) .dial-wheel {width: min(80%, 12dvh)}
@@ -130,6 +102,5 @@
   }
 }
 /* Leave room for the audio view above a paired bank of dials. */
-.canvas-page .slot .layout-stack:has(>.visual) .knobs {gap:6px}
 .canvas-page .slot .layout-stack:has(>.visual) .dial-row {padding-block:0}
 .canvas-page .slot .layout-stack:has(>.visual) .dial-wheel {max-width:clamp(86px,14dvh,132px)}

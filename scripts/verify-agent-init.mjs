@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { realpath, cp, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { realpath, cp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { scratchDirectory } from '../verification/support/workspace.mjs';
 import { join, resolve } from 'node:path';
 import { decodeWav as decodeFloatWav, verifyBasicMeasurements } from './production-quality-oracles.mjs';
 const exec=promisify(execFile), repository=resolve('.');
-const root=await mkdtemp(join(await realpath(tmpdir()),'audiocode-init-acceptance-'));
+await using sandbox=await scratchDirectory(join(tmpdir(),'audiocode-init-acceptance-'));
+const root=sandbox.path;
 const reportRoot=resolve('.audio/verification/agent-experience'); await mkdir(reportRoot,{recursive:true});
 const report={suite:'agent-init',root,pass:false,cases:[]};
 const env={...process.env,npm_config_cache:join(root,'cache')}; delete env.AUDIOCODE_ENGINE;
@@ -57,7 +59,7 @@ try {
  const projectCli=join(target,'node_modules/audiocode/dist/cli.js');
  report.project=target; report.identities={build:ready.buildIdentity,docs:ready.docIdentity};
  for(const script of ['check','build','export','docs']) await run('npm',['run',script],target);
- const render=async()=>JSON.parse(await run(process.execPath,[projectCli,'render','master','audiocode.project.ts','--intent','export','--quality','final','--encoding','wav-pcm24','--json'],target));
+ const render=async(extra={})=>JSON.parse(await run(process.execPath,[projectCli,'render','master','audiocode.project.ts','--intent','export','--quality','final','--encoding','wav-pcm24','--json'],target,0,extra));
  const audio=await render(),decoded=decodeWav(await readFile(audio.path));
  assert.equal(decoded.frames,362400); verifyBasicMeasurements(decoded,audio.measurements); assert.equal(audio.measurements.clipping.samples,0);
  assert(decoded.pcm.some(c=>c.some(x=>Math.abs(x)>1e-5)));
@@ -156,6 +158,26 @@ try {
  await writeFile(join(target,'audiocode.project.ts'),original);
  report.audio={path:audio.path,frames:decoded.frames,renderHash:audio.renderHash,nativePcmHash:audio.nativePcmHash,encodedFileHash:audio.encodedFileHash};
  mark('offline-resume-preserves-source-typecheck-build-export-docs-native-wav-repeat-edit');
+ const cache=async(args=[],expected=0)=>JSON.parse(await run(process.execPath,[projectCli,'cache',...args,'--json'],target,expected));
+ const before=await cache();
+ assert(before.renderBytes>0);
+ assert.equal((await cache(['--dry-run'],1)).error.code,'INVALID_COMMAND');
+ const plan=await cache(['clean','--dry-run']);
+ assert.equal(plan.removedBytes,0);
+ assert.equal(plan.selectedBytes,before.bytesBefore);
+ assert.deepEqual(await cache(),before);
+ const cleaned=await cache(['clean']);
+ assert.equal(cleaned.removedBytes,plan.selectedBytes);
+ assert.equal((await cache()).bytesBefore,0);
+ assert.deepEqual(await readFile(audio.path),sourceBytes);
+ assert.deepEqual(await readFile(revision.comparison.wav),originalPair);
+ assert.equal(await readFile(join(target,'audiocode.project.ts'),'utf8'),original);
+ const uncached=await render({AUDIOCODE_RENDER_CACHE_MIB:'0'});
+ assert.equal((await cache()).renderBytes,0);
+ const cold=await render(),restored=await render();
+ assert(!uncached.cached&&!cold.cached&&restored.cached);
+ for(const result of [uncached,cold,restored]) for(const key of ['nativePcmHash','encodedFileHash','renderHash']) assert.equal(result[key],audio[key]);
+ mark('cache-inspect-dry-run-clean-keeps-exports-and-sources-disabled-cold-warm-parity');
  assert.equal((await call(['init',target],1)).error.code,'INIT_COLLISION');
  const agents=await readFile(join(target,'AGENTS.md'),'utf8'); await writeFile(join(target,'AGENTS.md'),agents+'\nUser instructions.\n');
  assert.equal((await call(['init',target],1)).error.code,'INIT_COLLISION'); assert.match(await readFile(join(target,'AGENTS.md'),'utf8'),/User instructions/);
@@ -210,6 +232,24 @@ try {
  await writeFile(join(cancelled,'.audiocode/init.lock'),'2147483647');
  assert.equal((await call(['init',cancelled,'--resume','--offline'])).state,'ready'); mark('live-setup-lock-refusal-and-dead-owner-recovery');
  assert.equal((await call(['init',join(root,'flags'),'--unknown','x'],1)).error.code,'INVALID_COMMAND');
+ // Publish just the starter used by the browser and skill jobs. Neither the
+ // collision fixtures nor the npm install cache belongs in the receipt.
+ await using stage=await scratchDirectory(join(reportRoot,'stage-'));
+ const starter=join(reportRoot,'starter'), marker='AudioCode agent-init fixture v1\n';
+ const next=join(stage.path,'next');
+ await mkdir(next);
+ await writeFile(join(next,'.generated'),marker);
+ await cp(target,join(next,'My müzik'),{recursive:true,verbatimSymlinks:true,
+   filter:path=>!['cache','npm-cache'].some(name=>path===join(target,'.audio',name))});
+ if(await stat(starter).catch(error=>{if(error.code!=='ENOENT')throw error;})){
+   assert.equal(await realpath(starter),starter);
+   assert.equal(await readFile(join(starter,'.generated'),'utf8'),marker);
+   await rename(starter,join(stage.path,'previous'));
+ }
+ await rename(next,starter);
+ report.root=starter;
+ report.project=join(starter,'My müzik');
+ report.audio.path=audio.path.replace(target,report.project);
  report.pass=true;
 } catch(error){report.error={message:error.message,stack:error.stack,stdout:error.stdout,stderr:error.stderr};process.exitCode=1;}
 await writeFile(join(reportRoot,`init-${Date.now()}.json`),JSON.stringify(report,null,2)+'\n');

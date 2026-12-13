@@ -69,56 +69,132 @@ function createNoteCache() {
     clear() { entries.length = 0; count = 0; },
   };
 }
-async function loadNoteView(model:Arrangement,lane:PartLane,start:number,end:number,basePath:string,request:AbortController,cache:ReturnType<typeof createNoteCache>):Promise<NoteView>{
-      const nodes=new Map(model.parts.nodes.map(node=>[node.key,node]));
-      const sources=[...new Set(lane.sources)].map(id=>nodes.get(id)!);
-      if(sources.length>4096)throw Error('This part exceeds the 4096-source inventory limit.');
-      const notes:Note[]=[],unavailableSources:string[]=[],ids=new Set<string>();
-      unavailableSources.push(...sources.filter(source=>source.kind!=='pattern').map(source=>source.id));
-      const patterns = [];
-      const fetched = new Map<string, Note[]>();
-      for (const source of sources) {
-        if (source.kind !== 'pattern') continue;
-        const resident = cache.read(source.id, start, end);
-        if (resident) {
-          for (const note of resident) {
-            if (note.onsetFrame < end && noteEnd(note) > start) notes.push(note);
-          }
-        } else {
-          patterns.push(source);
-          fetched.set(source.id, []);
-        }
+class NoteCoverageError extends Error {}
+const noteLimit = () => new NoteCoverageError('More than 16384 notes in this viewport. Zoom in to inspect this part.');
+
+function createNoteWindow(model: Arrangement, start: number, end: number, basePath: string,
+  request: AbortController, cache: ReturnType<typeof createNoteCache>) {
+  const {signal} = request;
+  const nodes = new Map(model.parts.nodes.map(node => [node.key, node]));
+  const sources = (lane: PartLane) => [...new Set(lane.sources)].map(id => nodes.get(id)!);
+  const resident = (id: string) => cache.read(id, start, end);
+
+  async function readPage(ids: string[], from: number, to: number, offset: number) {
+    const source = ids.length === 1 ? {sourceId: ids[0]!} : {sourceIds: ids};
+    // A dense combined page can reach the byte limit before the note limit.
+    let limit = ids.length === 1 ? 2048 : 1024;
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      const query = {...source, startFrame: from, endFrame: to, offset, limit};
+      const response = await fetch(`${basePath}/api/metadata/notes`, {
+        method: 'POST', credentials: 'same-origin', signal,
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({revision: model.revision, query}),
+      });
+      const body = await response.json();
+      signal.throwIfAborted();
+      if (response.ok) {
+        if (!record(body) || body.projectHash !== model.projectHash || body.revision !== model.revision || !record(body.data)) throw invalid();
+        const page = validateNotePage(body.data, model, ids.length === 1 ? ids[0]! : ids, from, to, offset);
+        if (page.notes.length > limit) throw invalid();
+        return page;
       }
-      if (notes.length > 16384) throw Error('More than 16384 notes in this viewport. Zoom in to inspect this part.');
-      for(let index=0;index<patterns.length;index+=64){
-        const sourceIds=patterns.slice(index,index+64).map(source=>source.id);
-        const sourceQuery=sourceIds.length===1?{sourceId:sourceIds[0]!}:{sourceIds};
-        for(const window of timeWindows(start,end,model.sampleRate)){
-        const windowIds=new Set<string>();let offset:number|null=0;
-        do{
-          const input={revision:model.revision,query:{...sourceQuery,startFrame:window.start,endFrame:window.end,offset,limit:2048}};
-          let data:unknown;
-          for(let attempt=0;;attempt++){
-            request.signal.throwIfAborted();
-            const response=await fetch(`${basePath}/api/metadata/notes`,{method:'POST',credentials:'same-origin',signal:request.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
-            const body=await response.json();request.signal.throwIfAborted();
-            if(!response.ok){
-              if(body.error?.code==='RESOURCE_LIMIT'&&attempt<3){await new Promise<void>((resolve,reject)=>{const abort=()=>{clearTimeout(timer);reject(new DOMException('Aborted','AbortError'));};const timer=setTimeout(()=>{request.signal.removeEventListener('abort',abort);resolve();},150*2**attempt);request.signal.addEventListener('abort',abort,{once:true});if(request.signal.aborted)abort();});continue;}
-              throw Error(body.error?.message??'Effective notes are unavailable.');
-            }
-            if(!record(body)||body.projectHash!==model.projectHash||body.revision!==model.revision||!record(body.data))throw invalid();data=body.data;break;
-          }
-          const page=validateNotePage(data,model,sourceIds.length===1?sourceIds[0]!:sourceIds,window.start,window.end,offset);
-          for(const note of page.notes){const id=JSON.stringify([note.sourceId,note.occurrenceId]);if(windowIds.has(id))throw invalid();windowIds.add(id);if(!ids.has(id)){ids.add(id);notes.push(note);fetched.get(note.sourceId)!.push(note);}}
-          if(notes.length>16384)throw Error('More than 16384 notes in this viewport. Zoom in to inspect this part.');
-          offset=page.nextOffset;
-        }while(offset!==null);
-        }
+      const message = body.error?.message ?? 'Effective notes are unavailable.';
+      if (body.error?.code === 'NOTE_DATA_UNAVAILABLE') throw new NoteCoverageError(message);
+      if (body.error?.code !== 'RESOURCE_LIMIT') throw Error(message);
+      if (attempt === 3) throw new NoteCoverageError(message);
+      if (message === 'companion response exceeds 1 MiB') {
+        limit /= 2;
+        continue;
       }
-      request.signal.throwIfAborted();
-      if (fetched.size) cache.remember({start, end, sources: fetched, count: ids.size});
-      notes.sort((a,b)=>a.onsetFrame-b.onsetFrame||a.midi-b.midi||a.occurrenceId.localeCompare(b.occurrenceId));
-      return Object.freeze({projectPath:model.projectPath,revision:model.revision,generation:model.generation,lane:lane.key,start,end,sampleRate:model.sampleRate,notes:Object.freeze(notes),unavailableSources:Object.freeze(unavailableSources)});
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 150 * 2 ** attempt);
+        signal.addEventListener('abort', abort, {once: true});
+        if (signal.aborted) abort();
+      });
+    }
+  }
+
+  async function fetchSources(patterns: string[], budget: number) {
+    const fetched = new Map(patterns.map(id => [id, [] as Note[]]));
+    const seen = new Set<string>();
+    for (let index = 0; index < patterns.length; index += 64) {
+      const ids = patterns.slice(index, index + 64);
+      for (const window of timeWindows(start, end, model.sampleRate)) {
+        const windowIds = new Set<string>();
+        let offset: number | null = 0;
+        do {
+          const page = await readPage(ids, window.start, window.end, offset);
+          for (const note of page.notes) {
+            const id = JSON.stringify([note.sourceId, note.occurrenceId]);
+            if (windowIds.has(id)) throw invalid();
+            windowIds.add(id);
+            if (seen.has(id)) continue; // An ongoing gate can cross time windows.
+            if (seen.size >= budget) throw noteLimit();
+            seen.add(id);
+            fetched.get(note.sourceId)!.push(note);
+          }
+          offset = page.nextOffset;
+        } while (offset !== null);
+      }
+    }
+    signal.throwIfAborted();
+    if (fetched.size) cache.remember({start, end, sources: fetched, count: seen.size});
+    return fetched;
+  }
+
+  async function view(lane: PartLane): Promise<NoteView> {
+    const all = sources(lane);
+    if (all.length > 4096) throw Error('This part exceeds the 4096-source inventory limit.');
+    const notes: Note[] = [], unavailableSources: string[] = [], missing: string[] = [];
+    for (const source of all) {
+      if (source.kind !== 'pattern') { unavailableSources.push(source.id); continue; }
+      const cached = resident(source.id);
+      if (!cached) { missing.push(source.id); continue; }
+      for (const note of cached) {
+        if (note.onsetFrame < end && noteEnd(note) > start) notes.push(note);
+      }
+      if (notes.length > 16384) throw noteLimit();
+    }
+    if (missing.length) {
+      const fetched = await fetchSources(missing, 16384 - notes.length);
+      for (const entries of fetched.values()) notes.push(...entries);
+    }
+    notes.sort((a,b) => a.onsetFrame - b.onsetFrame || a.midi - b.midi || a.occurrenceId.localeCompare(b.occurrenceId));
+    return Object.freeze({projectPath: model.projectPath, revision: model.revision, generation: model.generation,
+      lane: lane.key, start, end, sampleRate: model.sampleRate, notes: Object.freeze(notes),
+      unavailableSources: Object.freeze(unavailableSources)});
+  }
+
+  // Group adjacent visible lanes only. The selected lane always goes first.
+  // Cache only complete coverage and leave large lanes to their own pages.
+  let combine = true;
+  async function preview(lanes: readonly PartLane[], first: number, beforeFetch: () => void) {
+    const lane = lanes[first]!;
+    if (lane.sources.length > 4096) return view(lane);
+    const missing = (part: PartLane) => sources(part).filter(s => s.kind === 'pattern' && !resident(s.id)).map(s => s.id);
+    const patterns = new Set(missing(lane));
+    if (!patterns.size) return view(lane);
+    beforeFetch();
+    const initial = patterns.size;
+    for (let i = first + 1; combine && i < lanes.length && patterns.size < 64; i++) {
+      if (lanes[i]!.sources.length > 4096) break;
+      const next = missing(lanes[i]!);
+      if (patterns.size + next.filter(id => !patterns.has(id)).length > 64) break;
+      for (const id of next) patterns.add(id);
+    }
+    if (patterns.size > initial) {
+      try { await fetchSources([...patterns], 16384); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof NoteCoverageError)) throw error;
+        // A combined limit or unavailable sibling must not hide a valid lane.
+        combine = false;
+      }
+    }
+    return view(lane);
+  }
+  return {view, preview};
 }
 export function startNoteLoader(domains:Domains,basePath:string){
   let closed=false,key='',controller:AbortController|undefined;
@@ -150,8 +226,9 @@ export function startNoteLoader(domains:Domains,basePath:string){
     domains.waveforms.set({views:[],errors:{}});
     try{
       const matches=(view:NoteView,key:string)=>view.projectPath===model.projectPath&&view.revision===model.revision&&view.generation===model.generation&&view.sampleRate===model.sampleRate&&view.lane===key&&view.start===start&&view.end===end;
+      const viewport = createNoteWindow(model, start, end, basePath, request, cache);
       const selected=!changed&&oldNotes.status==='ready'&&matches(oldNotes.value,lane.key)
-        ? oldNotes.value : await loadNoteView(model,lane,start,end,basePath,request,cache);
+        ? oldNotes.value : await viewport.view(lane);
       request.signal.throwIfAborted();
       if(closed||controller!==request)return;
       domains.notes.set({status:'ready',value:selected});
@@ -162,13 +239,16 @@ export function startNoteLoader(domains:Domains,basePath:string){
         publishedViews=views.length;publishedErrors=Object.keys(errors).length;
         domains.notePreviews.set({views:Object.freeze([...views]),errors:Object.freeze({...errors})});
       };
-      for(const key of previewKeys){
+      const previews = previewKeys.map(key => model.parts.lanes.find(item => item.key === key))
+        .filter((item): item is PartLane => !!item);
+      for(const [index, previewLane] of previews.entries()){
         if(previewQueued)break;
-        const previewLane=model.parts.lanes.find(item=>item.key===key);if(!previewLane)continue;
+        const key = previewLane.key;
         try{
           const cached=matches(selected,key)?selected:(!changed?oldPreviews.views.find(view=>matches(view,key)):undefined);
-          if(!cached&&(changed||!oldPreviews.views.length))publish();
-          const value=cached??await loadNoteView(model,previewLane,start,end,basePath,request,cache);
+          const value=cached??await viewport.preview(previews, index, () => {
+            if (changed || !oldPreviews.views.length) publish();
+          });
           request.signal.throwIfAborted();
           if(count+value.notes.length>16384)throw Error('Visible lane previews exceed 16384 notes. Zoom in for previews.');
           if(previewQueued)break;count+=value.notes.length;views.push(value);

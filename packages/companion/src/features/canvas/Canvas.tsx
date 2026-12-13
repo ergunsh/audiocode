@@ -1,11 +1,12 @@
 import {History} from './History';
 import {followLoop,type SongClock} from './loop';
 import {VisualProvider,visualLanes} from './Visuals';
+import {useWaveformLoop} from './WaveformLoop';
 import { ArrangementView } from '@/features/arrangement/ArrangementView';
 import { PlaybackOptions } from '@/features/transport/TransportControls';
 import { songName } from '@/data/song';
 import { History as HistoryIcon, Grid2X2, Repeat2, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type ComponentProps, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Surface } from './Surface';
 import { Preview, type Layer } from './Preview';
 import type { DevState } from '@/data/contract';
@@ -13,8 +14,8 @@ import { mixKey } from '@/data/mix';
 import { Meter } from './Meter';
 import { SoloContext, useSolo } from './Solo';
 import type { Domains } from '@/state/domains';
-import type { Transport } from '@/transport/scheduler.js';
-import type { KnobSession } from './Knobs';
+import type { Transport, TransportSnapshot } from '@/transport/scheduler.js';
+import type { GridBar } from '@/data/grid';
 import { useAudition } from './audition';
 import './canvas.css';
 
@@ -29,6 +30,45 @@ interface Props {
 
 function time(seconds:number) {
   return Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
+}
+
+// Audio demand and the clock publish much more often than editor state
+// changes. Leave exact cursor updates to the meter and arrangement painters.
+type EditorState = Pick<TransportSnapshot,
+  'revision' | 'duration' | 'playing' | 'ready' | 'mode' | 'requestedMode' | 'loop' | 'status'>;
+function useEditorState(transport: Transport) {
+  const read = useMemo(() => {
+    let previous: EditorState | undefined;
+    return () => {
+      const {revision, duration, playing, ready, mode, requestedMode, loop, status} = transport.getSnapshot();
+      if (previous && previous.revision === revision && previous.duration === duration &&
+        previous.playing === playing && previous.ready === ready && previous.mode === mode &&
+        previous.requestedMode === requestedMode && previous.loop === loop &&
+        previous.status.kind === status.kind && previous.status.label === status.label &&
+        previous.status.detail === status.detail) return previous;
+      return previous = {revision, duration, playing, ready, mode, requestedMode, loop, status};
+    };
+  }, [transport]);
+  return useSyncExternalStore(transport.subscribe, read);
+}
+
+function Elapsed({transport}: {transport: Transport}) {
+  const label = useSyncExternalStore(transport.subscribe, () => time(transport.getSnapshot().position));
+  return <span>{label}</span>;
+}
+
+function PlayingSurface({transport, grid, sampleRate, end, ...props}: Omit<ComponentProps<typeof Surface>, 'step'> & {
+  transport: Transport; grid: readonly GridBar[] | undefined; sampleRate: number; end: number;
+}) {
+  const tracksStep = props.edit.controls.some(c => c.type === 'Steps' || c.type === 'PianoRoll' || c.type === 'Curve');
+  const step = useSyncExternalStore(transport.subscribe, () => {
+    const {position, playing} = transport.getSnapshot();
+    if (!tracksStep || !playing) return -1;
+    const frame = position * sampleRate;
+    const bar = grid?.find(b => frame >= b.startFrame && frame < b.endFrame);
+    return Math.floor(16 * (bar ? (frame - bar.startFrame) / (bar.endFrame - bar.startFrame) : position / end)) % 16;
+  });
+  return <Surface {...props} step={step}/>;
 }
 
 function SongMark() {
@@ -59,7 +99,6 @@ export default function Canvas(props:Props) {
 
 function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior:LoopMemory}) {
   const snapshot=source.canvas;
-  const [knobMemory]=useState<KnobSession>(()=>new Map());
   const [open,setOpen]=useState(false);
   const [map,setMap]=useState(false);
   const [browsing,setBrowsing]=useState(false);
@@ -68,7 +107,8 @@ function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior
   const hasHistory=!!source.canvasHistory?.length||!!snapshot?.variations?.length;
   const inHistory=browsing||!!source.comparing;
   const closeHistory=()=>{setBrowsing(false);historyButton.current?.focus();};
-  const player=useSyncExternalStore(transport.subscribe,transport.getSnapshot);
+  const player=useEditorState(transport);
+  const waveform=useWaveformLoop(transport,player.loop);
   const mix=useSyncExternalStore(domains.mixView.subscribe,domains.mixView.getSnapshot);
   const notes=useSyncExternalStore(domains.notePreviews.subscribe,domains.notePreviews.getSnapshot);
   const model=useSyncExternalStore(domains.arrangement.subscribe,domains.arrangement.getSnapshot);
@@ -91,9 +131,6 @@ function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior
   const solo=useSolo(transport,mix,labels,player.mode==='interactive'&&player.requestedMode==='interactive',
     !active||edit.submitting);
   const grid=clock?.grid?.status==='ready'?clock.grid.value.bars:undefined;
-  const frame=player.position*source.sampleRate;
-  const bar=grid?.find(b=>frame>=b.startFrame&&frame<b.endFrame);
-  const step=player.playing?Math.floor(16*(bar?(frame-bar.startFrame)/(bar.endFrame-bar.startFrame):player.position/end))%16:-1;
   const problem=source.buildError?.message || edit.failure || mix.error || (player.status.kind==='error'?player.status.detail:null);
   const initialLoop=useRef(false);
   const draftLoop=useRef<ReturnType<Transport['getSnapshot']>['loop']|undefined>(undefined);
@@ -205,10 +242,11 @@ function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior
             song={{labels,select:()=>setOpen(false)}}/></div>:
           inHistory?<History source={source} edit={edit} close={closeHistory}/>:
           snapshot?<SoloContext.Provider value={solo.context}>
-            <VisualProvider domains={domains} model={active&&clock?.model.revision===player.revision?clock.model:undefined}
+            <VisualProvider domains={domains} waveform={waveform} model={active&&clock?.model.revision===player.revision?clock.model:undefined}
               layout={snapshot.layout} base={base} transport={transport} notes={notes} ready={edit.ready&&!problem}>
-            <Surface edit={edit} snapshot={snapshot} step={step} held={held}
-              memory={knobMemory} blocked={!!problem} passage={passage}/>
+            <PlayingSurface transport={transport} grid={grid} sampleRate={source.sampleRate} end={end}
+              edit={edit} snapshot={snapshot} held={held}
+              blocked={!!problem} passage={passage}/>
             </VisualProvider>
           </SoloContext.Provider>:
           <div className="slot">
@@ -240,7 +278,7 @@ function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior
         <button className="repeat" aria-pressed={!!loop} aria-label={loop?'Exit loop':'Loop song'}
           title={loop?'Exit loop':'Loop song'} disabled={!player.ready} onClick={()=>transport.setLoop(loop?null:{start:0,end})}><Repeat2/>{passage&&<span>{loopLabel}</span>}</button>
         <div className="scrubber">
-          <span>{time(player.position)}</span>
+          <Elapsed transport={transport}/>
           <Meter passage={!!passage} transport={transport} end={total} views={notes.views} lanes={map?null:overviewLanes}/>
           <span>{time(Math.round(total))}</span>
         </div>

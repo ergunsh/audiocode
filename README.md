@@ -9,7 +9,7 @@ The native engine renders the score and exports a stereo 24-bit WAV on request.
 Paste this into your coding agent in an empty folder.
 
 ```text
-If the AudioCode skill is missing, run `npx skills add ergunsh/audiocode`. Read and follow its SKILL.md. Make a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me.
+Make me a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me. Use the AudioCode skill and follow its SKILL.md. Install it with `npx skills add ergunsh/audiocode` if needed.
 ```
 
 Your agent names the song and creates a folder based on its title.
@@ -23,7 +23,7 @@ The skill stays in this workspace. Run `npx skills update audiocode -p`
 to refresh it. New songs use the latest AudioCode release. Each existing
 song keeps its own pinned version and bundled guide.
 
-## Terminal setup
+## Start a project
 
 [AudioCode 0.1.1](https://www.npmjs.com/package/audiocode/v/0.1.1) is an
 early preview. Use Node.js 24+ and npm on macOS (Intel or Apple silicon)
@@ -35,12 +35,35 @@ based on your song title.
 
 ```sh
 npx --yes audiocode@0.1.1 init night-ferry --json
+cd night-ferry
+npm run dev
 ```
 
-Open the song folder in your coding agent and ask for a track.
-To hear the starter immediately, run `npm run dev` inside that folder.
+Press **Play** to hear the starter. Open the song folder in your coding agent
+and ask for a track. Keep the same preview open as you listen and revise.
 For an example with knobs and audio plots, see
 [Groove and echo](consumer/recipes/groove-and-echo.ts).
+
+## Project storage
+
+In the next preview after 0.1.1, run these from your song folder.
+
+```sh
+npx --no-install audiocode cache
+npx --no-install audiocode cache clean --dry-run
+npx --no-install audiocode cache clean
+```
+
+Add `--json` for byte counts. Cleanup removes recognized, idle objects in
+`.audio/cache`. It keeps your score, samples, saved variations and exported
+WAVs. The next render can take longer. Re-render before querying a removed
+analysis result.
+
+AudioCode keeps up to **512 MiB** of reusable target renders per project by
+default. Set `AUDIOCODE_RENDER_CACHE_MIB` to a whole number of MiB to change
+that budget, or `0` to stop keeping them. Busy entries can put the cache over
+budget until another render. Other derived data and your exported files are
+separate. Keep an eye on `.audio/renders` if you export many versions.
 
 ## Build from source
 
@@ -72,7 +95,7 @@ local package. Keep its hidden files.
 
 ## Preview the website
 
-After building the project, add the WebAssembly target.
+After building the project, install FFmpeg with libmp3lame and add the WebAssembly target.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -80,10 +103,11 @@ npm run build:launch
 npm run preview:launch
 ```
 
-Open the printed loopback address. Play Night Ferry, Neap Tide or Side
-Street. Try a variation in Canvas and listen to individual parts. **Show
-score** reveals the selected music’s TypeScript. Download the full mix
-as a WAV. **Copy prompt** gives your agent the music request and a workspace
+Open the printed loopback address. **Docs** opens the guides, recipes and
+searchable TypeScript reference. Each page has a Markdown version. Play
+Night Ferry, Neap Tide or Side Street and try the Canvas controls for each
+song. **Show score** and the WAV follow the selected phrase. Changes to
+the sound controls and listening mix stay in the preview. **Copy prompt** gives your agent the music request and a workspace
 skill install command. **Terminal** uses `npx skills use` to launch a single
 session with an installed Codex CLI or Claude Code.
 The first run may ask to install the skills CLI. Your own agent handles

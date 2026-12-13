@@ -3,7 +3,11 @@ mod common;
 use audio_engine::{BuildCommand, build};
 use common::{fixture_path, temp_root};
 use serde_json::{Value, json};
-use std::{fs, process::Command};
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Stdio},
+};
 
 #[test]
 fn companion_query_cli_is_revision_bound_read_only_and_bounded() {
@@ -49,6 +53,7 @@ fn companion_query_cli_is_revision_bound_read_only_and_bounded() {
     assert_eq!(page["notes"][0]["midi"], 57);
     assert_eq!(page["nextOffset"], 1);
     assert_eq!(page["projectHash"], built.project_hash);
+    let expected_notes = page;
     assert_eq!(fs::read(&ir).unwrap(), original);
     // Frozen audio is not prepared; the command creates no cache or artifacts.
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
@@ -61,6 +66,7 @@ fn companion_query_cli_is_revision_bound_read_only_and_bounded() {
     assert_eq!(page["spans"][0]["id"], "fade");
     assert_eq!(page["spans"][0]["endFrame"], 96000);
     assert_eq!(page["nextOffset"], 1);
+    let expected_timeline = page;
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     let mut stale = request.clone();
     let grid = json!({"version":"companion-grid-v1","projectHash":built.project_hash,
@@ -71,6 +77,7 @@ fn companion_query_cli_is_revision_bound_read_only_and_bounded() {
     assert_eq!(page["bars"][0]["startFrame"], 0);
     assert_eq!(page["bars"][0]["endFrame"], 96000);
     assert_eq!(page["bars"][0]["beats"][1]["frame"], 24000);
+    let expected_grid = page;
     assert_eq!(fs::read(&ir).unwrap(), original);
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     stale["projectHash"] = json!("sha256:wrong-revision");
@@ -82,5 +89,49 @@ fn companion_query_cli_is_revision_bound_read_only_and_bounded() {
     let (ok, failure) = run("companion-notes");
     assert!(!ok);
     assert_eq!(failure["error"]["code"], "RESOURCE_LIMIT");
+    // The persistent reader must have the same strict query semantics and
+    // output as the three one-shot commands, without preparing the audio.
+    let burst = |lines: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_audio-engine"))
+            .current_dir(&root)
+            .arg("companion-metadata")
+            .arg("--ir")
+            .arg(&ir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(lines.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let pages = burst(&format!(
+        "{request}\n{timeline}\n{grid}\n{stale}\n{{\"version\":\"companion-waveform-v1\"}}\n{{\n{request}\n"
+    ));
+    assert_eq!(pages.len(), 7);
+    assert_eq!(pages[0], expected_notes);
+    assert_eq!(pages[1], expected_timeline);
+    assert_eq!(pages[2], expected_grid);
+    assert_eq!(pages[3]["error"]["code"], "STALE_COMPANION_QUERY");
+    assert_eq!(pages[4]["error"]["code"], "INVALID_COMPANION_QUERY");
+    assert_eq!(pages[5]["ok"], false);
+    assert_eq!(pages[6], expected_notes);
+    for incomplete in [" ".repeat(16385), request.to_string()] {
+        let pages = burst(&incomplete);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0]["error"]["code"], "RESOURCE_LIMIT");
+    }
+    assert_eq!(fs::read(&ir).unwrap(), original);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     fs::remove_dir_all(root).unwrap();
 }

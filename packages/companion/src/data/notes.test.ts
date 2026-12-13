@@ -158,18 +158,77 @@ test('metadata-only rebuilds reuse source waveform bins but publish the current 
  loader.destroy();expect(domains.waveforms.getSnapshot().views).toEqual([]);
 });
 
-test('cached visible note previews publish in one update after a lane-order change',async()=>{
+test('visible lanes share one bounded query after the selection and publish cached reordering once',async()=>{
  const domains=zoomedDomains(),p=model.parts.nodes[0]!;
  const nodes=Array.from({length:3},(_,i)=>({...p,key:`["pattern","p${i}"]`,id:`p${i}`}));
  const lanes=nodes.map(node=>({...model.parts.lanes[0]!,key:node.key,sources:[node.key]}));
  domains.arrangement.set({status:'ready',value:{...model,parts:{nodes,lanes,edges:[]}}});domains.previewLanes.set(lanes.map(l=>l.key));
- const fetcher=vi.fn(async(_url:string,options:RequestInit)=>{const {query}=JSON.parse(String(options.body));return {ok:true,json:async()=>({revision:'r1',projectHash:'hash',data:{...page,sourceId:query.sourceId,notes:[]}})};});
+ const requests:string[][]=[];
+ const fetcher=vi.fn(async(_url:string,options:RequestInit)=>{
+   const {query}=JSON.parse(String(options.body));
+   const ids:string[]=query.sourceIds??[query.sourceId];
+   requests.push(ids);
+   const {sourceId:_,...header}=page;
+   return {ok:true,json:async()=>({revision:'r1',projectHash:'hash',data:{...header,
+     ...(query.sourceIds?{sourceIds:ids}:{sourceId:ids[0]}),
+     notes:ids.map(sourceId=>({...note,sourceId})),
+   }})};
+ });
  vi.stubGlobal('fetch',fetcher);const loader=startNoteLoader(domains,'');
  await vi.waitFor(()=>expect(domains.notePreviews.getSnapshot().views).toHaveLength(3));
+ expect(requests).toEqual([['p0'],['p1','p2']]);
+ expect(domains.notePreviews.getSnapshot().views.map(v=>v.notes.map(n=>n.sourceId))).toEqual([['p0'],['p1'],['p2']]);
  const sizes:number[]=[];const unsubscribe=domains.notePreviews.subscribe(()=>sizes.push(domains.notePreviews.getSnapshot().views.length));
  domains.previewLanes.set(lanes.map(l=>l.key).reverse());
  await vi.waitFor(()=>expect(domains.notePreviews.getSnapshot().views.map(v=>v.lane)).toEqual(lanes.map(l=>l.key).reverse()));
- expect(sizes).toEqual([3]);expect(fetcher).toHaveBeenCalledTimes(3);unsubscribe();loader.destroy();
+ expect(sizes).toEqual([3]);expect(fetcher).toHaveBeenCalledTimes(2);unsubscribe();loader.destroy();
+});
+
+test('visible batches cap unique sources at 64 and split oversized pages without publishing partial coverage',async()=>{
+ const domains=zoomedDomains(),p=model.parts.nodes[0]!;
+ const nodes=Array.from({length:68},(_,i)=>({...p,key:JSON.stringify(['pattern','p'+i]),id:'p'+i}));
+ const lanes=Array.from({length:34},(_,i)=>({...model.parts.lanes[0]!,key:'lane'+i,
+   sources:nodes.slice(2*i,2*i+2).map(node=>node.key)}));
+ domains.arrangement.set({status:'ready',value:{...model,parts:{nodes,lanes,edges:[]}}});
+ domains.previewLanes.set(lanes.map(lane=>lane.key));
+ const requests:number[][]=[];
+ vi.stubGlobal('fetch',vi.fn(async(_url:string,options:RequestInit)=>{
+   const {query}=JSON.parse(String(options.body)),ids:string[]=query.sourceIds;
+   requests.push([ids.length,query.limit]);
+   if(ids.length===64&&query.limit>512)return {ok:false,json:async()=>({error:{code:'RESOURCE_LIMIT',message:'companion response exceeds 1 MiB'}})};
+   const {sourceId:_,...header}=page;
+   return {ok:true,json:async()=>({revision:'r1',projectHash:'hash',data:{...header,
+     sourceIds:ids,notes:ids.map(sourceId=>({...note,sourceId}))}})};
+ }));
+ const sizes:number[]=[];
+ const stop=domains.notePreviews.subscribe(()=>sizes.push(domains.notePreviews.getSnapshot().views.length));
+ const loader=startNoteLoader(domains,'');
+ await vi.waitFor(()=>expect(domains.notePreviews.getSnapshot().views).toHaveLength(34));
+ expect(requests).toEqual([[2,1024],[64,1024],[64,512],[2,1024]]);
+ expect(sizes.filter(Boolean)).toEqual([1,33,34]);
+ expect(domains.notePreviews.getSnapshot().views.flatMap(v=>v.notes.map(n=>n.sourceId))).toEqual(nodes.map(n=>n.id));
+ expect(domains.notePreviews.getSnapshot().errors).toEqual({});
+ stop();loader.destroy();
+});
+
+test('one unavailable source in a preview batch leaves other lanes inspectable',async()=>{
+ const domains=zoomedDomains(),p=model.parts.nodes[0]!;
+ const nodes=['selected','visible','missing'].map(id=>({...p,key:JSON.stringify(['pattern',id]),id}));
+ const lanes=nodes.map(node=>({...model.parts.lanes[0]!,key:node.key,sources:[node.key]}));
+ domains.arrangement.set({status:'ready',value:{...model,parts:{nodes,lanes,edges:[]}}});
+ domains.previewLanes.set(lanes.map(lane=>lane.key));
+ const requests:string[][]=[];
+ vi.stubGlobal('fetch',vi.fn(async(_url:string,options:RequestInit)=>{
+   const {query}=JSON.parse(String(options.body)),ids:string[]=query.sourceIds??[query.sourceId];
+   requests.push(ids);
+   if(ids.includes('missing'))return {ok:false,json:async()=>({error:{code:'NOTE_DATA_UNAVAILABLE',message:'Missing pattern'}})};
+   return {ok:true,json:async()=>({revision:'r1',projectHash:'hash',data:{...page,sourceId:ids[0]}})};
+ }));
+ const loader=startNoteLoader(domains,'');
+ await vi.waitFor(()=>expect(domains.notePreviews.getSnapshot().errors[lanes[2]!.key]).toBe('Missing pattern'));
+ expect(domains.notePreviews.getSnapshot().views.map(v=>v.lane)).toEqual(lanes.slice(0,2).map(lane=>lane.key));
+ expect(requests).toEqual([['selected'],['visible','missing'],['visible'],['missing']]);
+ loader.destroy();
 });
 
 test('scrolled note cache evicts old lanes and invalidates on revision change',async()=>{

@@ -5,9 +5,8 @@ use super::voice::NoteBinding;
 use crate::audio::buffer::{AudioBlock, BLOCK_SIZE, DecodedAudio};
 use crate::audio::sample_rate::PlaybackKernel;
 use crate::audio::sample_region::SampleRegion;
-use crate::dsp::control::{VoiceControlState, evaluate};
+use crate::dsp::control::Adsr;
 use crate::error::{EngineError, Result};
-use crate::ir::types::ControlIr;
 use crate::render::audit;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -88,28 +87,19 @@ impl PreparedSampleEvent {
 
     fn amplitude(
         &self,
-        control: Option<&ControlIr>,
+        envelope: Option<&Adsr>,
         rate: u32,
         frame: usize,
         release_frame: Option<usize>,
-    ) -> Result<f32> {
-        let Some(control) = control else {
-            return Ok(1.0);
-        };
-        evaluate(
-            control,
-            rate,
-            frame as u64,
-            Some(VoiceControlState {
-                stochastic: None,
-                frequency: f64::from(self.binding.frequency_hz),
-                velocity: f64::from(self.binding.velocity),
-                start_frame: self.start_frame as u64,
-                release_frame: release_frame.map(|frame| frame as u64),
-                parameters: &self.binding.parameters,
-            }),
-        )
-        .map(|value| value as f32)
+    ) -> f32 {
+        envelope.map_or(1.0, |envelope| {
+            envelope.value_at(
+                rate,
+                frame as u64,
+                self.start_frame as u64,
+                release_frame.map(|frame| frame as u64),
+            ) as f32
+        })
     }
 
     fn sample(&self, age: usize, envelope: f32) -> [f32; 2] {
@@ -242,7 +232,7 @@ pub(crate) struct SampleProgram {
     identity: String,
     sample_rate: u32,
     gated: bool,
-    amp_envelope: Option<Box<ControlIr>>,
+    amp_envelope: Option<Arc<Adsr>>,
     release_frames: usize,
     events: Vec<PreparedSampleEvent>,
     lookup: BTreeMap<Arc<str>, usize>,
@@ -397,7 +387,7 @@ impl SampleProgram {
         })
     }
 
-    pub(crate) fn configure_amplitude(&mut self, control: Option<Box<ControlIr>>) -> Result<()> {
+    pub(crate) fn configure_amplitude(&mut self, control: Option<Arc<Adsr>>) -> Result<()> {
         if self.cursor != 0 {
             return Err(EngineError::new(
                 "INVALID_INSTRUMENT",
@@ -406,17 +396,9 @@ impl SampleProgram {
         }
         self.release_frames = 0;
         if let Some(control) = &control {
-            crate::ir::control::validate_control(control, true)?;
-            if control.kind != "adsr" || control.unit != "norm" {
-                return Err(EngineError::new(
-                    "INVALID_CONTROL",
-                    "sample amplitude requires a normalized ADSR",
-                ));
-            }
+            control.validate()?;
             if self.gated {
-                let release = crate::value::unit_or_number(&control.parameters["release"])
-                    .expect("validated ADSR release");
-                let frames = (release / 1000.0 * f64::from(self.sample_rate)).ceil();
+                let frames = (control.release_seconds * f64::from(self.sample_rate)).ceil();
                 if !frames.is_finite() || frames >= usize::MAX as f64 {
                     return Err(EngineError::new(
                         "RESOURCE_LIMIT",
@@ -730,6 +712,38 @@ impl SampleProgram {
         Ok(())
     }
 
+    /// The scheduler splits blocks at every event. With no live slots this
+    /// span can only emit the old contents of its alignment delay. Check just
+    /// the cells the scalar renderer would read and overwrite with +0.
+    pub(crate) fn advance_silent(&mut self, frames: usize, absolute_frame: u64) -> bool {
+        let Some(end) = self.cursor.checked_add(frames) else {
+            return false;
+        };
+        if frames > BLOCK_SIZE
+            || absolute_frame != self.cursor as u64
+            || self.voices.iter().any(Option::is_some)
+        {
+            return false;
+        }
+        if !self.alignment.is_empty() {
+            let (before, after) = self.alignment.split_at(self.cursor % self.alignment.len());
+            if after
+                .iter()
+                .chain(before)
+                .take(frames)
+                .flatten()
+                .any(|s| s.to_bits() != 0)
+            {
+                return false;
+            }
+        }
+        self.cursor = end;
+        if audit::enabled() {
+            audit::record_voice_block(frames.saturating_mul(self.voices.len()), 0);
+        }
+        true
+    }
+
     pub(crate) fn render_add(
         &mut self,
         output: &mut AudioBlock,
@@ -792,7 +806,7 @@ impl SampleProgram {
                     self.sample_rate,
                     at,
                     voice.release_frame,
-                )?;
+                );
                 let [left, right] = event.sample(voice.age, amplitude * choke_gain);
                 if !left.is_finite() || !right.is_finite() {
                     return Err(EngineError::new(
@@ -1021,7 +1035,7 @@ impl SampleProgram {
                 self.sample_rate,
                 frame - 1,
                 saved.release_frame,
-            )?;
+            );
             let [left, right] = event.sample(saved.age - 1, amplitude * envelope);
             let detector = left.abs().max(right.abs());
             if !detector.is_finite() || saved.detector_bits != detector.to_bits() {
@@ -1132,6 +1146,54 @@ mod tests {
         .unwrap();
         program.configure_timing(latency, 2000).unwrap();
         program
+    }
+
+    #[test]
+    fn silent_sample_spans_keep_alignment_and_future_notes_bit_exact() {
+        for latency in [0, 7, 37] {
+            let mut reference = program(false, None, 17, latency);
+            let mut skipped = program(false, None, 17, latency);
+            for player in [&mut reference, &mut skipped] {
+                player.reuse_slot(0, binding("first", 0.8), 0).unwrap();
+                assert!(!player.advance_silent(17, 0));
+            }
+            assert_eq!(
+                render(&mut reference, 17, &[17]),
+                render(&mut skipped, 17, &[11, 6])
+            );
+            assert!(!skipped.slot_is_active(0));
+            if latency > 0 {
+                assert!(!skipped.advance_silent(latency, 17));
+                assert_eq!(
+                    render(&mut reference, latency, &[5]),
+                    render(&mut skipped, latency, &[3])
+                );
+            }
+            let span = 127 - skipped.cursor;
+            assert!(!skipped.advance_silent(BLOCK_SIZE + 1, skipped.cursor as u64));
+            assert!(!skipped.advance_silent(span, skipped.cursor as u64 + 1));
+            assert!(skipped.advance_silent(span, skipped.cursor as u64));
+            assert!(
+                render(&mut reference, span, &[13])
+                    .iter()
+                    .all(|pair| *pair == [0, 0])
+            );
+            assert_eq!(
+                skipped.checkpoint().unwrap(),
+                reference.checkpoint().unwrap()
+            );
+            for player in [&mut reference, &mut skipped] {
+                player.reuse_slot(1, binding("second", 0.5), 127).unwrap();
+            }
+            assert_eq!(
+                render(&mut reference, 91, &[7]),
+                render(&mut skipped, 91, &[91])
+            );
+            assert_eq!(
+                skipped.checkpoint().unwrap(),
+                reference.checkpoint().unwrap()
+            );
+        }
     }
 
     #[test]
@@ -1269,10 +1331,10 @@ mod tests {
             .values()
             .flat_map(|graph| graph["nodes"].as_object().unwrap().values())
             .find_map(|node| node["parameters"].get("ampEnvelope"))
-            .unwrap()["control"]
-            .clone();
+            .unwrap();
+        let control = crate::ir::control::parse_modulated(envelope, "norm", true).unwrap();
         value
-            .configure_amplitude(Some(serde_json::from_value(envelope).unwrap()))
+            .configure_amplitude(Some(Arc::new(Adsr::from_control(&control).unwrap())))
             .unwrap();
         value.configure_timing(0, 20000).unwrap();
         value

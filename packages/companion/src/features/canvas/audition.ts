@@ -10,7 +10,7 @@ export function same(a:Values,b:Values) {
   return Object.keys(a).every(k=>a[k]===b[k]);
 }
 
-type Listen = {number:number; values:Values; group?:string};
+type Listen = {number:number; values:Values};
 type History = {past:Values[]; draft:Values; future:Values[]; listen?:Listen; gesture?:symbol};
 const remember = (items:Values[], values:Values) => [...items.slice(-31),values];
 
@@ -64,6 +64,13 @@ export function useAudition(base:string, source:DevState, active:boolean) {
   const session=snapshot?.session;
   const frozen=comparing||incoming!==undefined;
   const target=frozen&&snapshot?snapshot.values:history.target;
+  // The authored event can arrive before its PCM. Keep the last applied
+  // values until the transport actually reaches this revision.
+  const [lastApplied,setLastApplied]=useState(target);
+  const applied=active&&snapshot?snapshot.values:lastApplied;
+  useEffect(()=>{
+    if(active&&snapshot)setLastApplied(old=>same(old,snapshot.values)?old:snapshot.values);
+  },[active,snapshot]);
   const failure=actionError || (previewError?.target===target && previewError.generation===generation ? previewError.message : '');
   useEffect(()=>{if(frozen){setActionError('');setPreviewError(undefined);}},[frozen]);
   const dirty = snapshot && !same(target,snapshot.values);
@@ -108,14 +115,9 @@ export function useAudition(base:string, source:DevState, active:boolean) {
 
   const reset=useCallback(()=>{setActionError('');setPreviewError(undefined);setMessage('');},[]);
   const change = useCallback((patch:Values)=>{reset();history.change(patch);},[reset,history.change]);
-  function compare(number?:number,control?:Control) {
+  function compare(number?:number) {
     reset();
-    const version=versions.find(v=>v.number===number);
-    if(!version){history.compare();return;}
-    if(!control){history.compare(version);return;}
-    history.compare({number:version.number,group:control.id,values:{
-      ...history.draft,...partValues(control,version.values),
-    }});
+    history.compare(versions.find(v=>v.number===number));
   }
   async function save(passage?:Passage) {
     if (!ready || !snapshot || comparing || failure) return;
@@ -133,7 +135,7 @@ export function useAudition(base:string, source:DevState, active:boolean) {
     catch(error){setActionError(error instanceof Error?error.message:String(error));return false;}
     finally{setBusy(false);}
   }
-  return {...history,controls,change,compare,versions,target,ready,save,take,received:!!receipt&&received===receipt,
+  return {...history,controls,change,compare,versions,target,applied,ready,save,take,received:!!receipt&&received===receipt,
     message,failure,submitting,retry:reset,undo:()=>{reset();history.undo();},redo:()=>{reset();history.redo();}};
 }
 export type Audition=ReturnType<typeof useAudition>;

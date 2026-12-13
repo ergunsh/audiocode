@@ -7,6 +7,7 @@ import {MixMemoryBank,type ProjectMixMemory} from './mix-memory.js';
 import {validateAdjustments,type RemovedMixTarget} from './mix.js';
 import { inspectSignal } from "./scope.js";
 import { queryMetadata, type MetadataKind } from "./metadata.js";
+import { MetadataReader } from "./metadata-reader.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
@@ -356,6 +357,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
   let latest = first;
   let evaluationController: AbortController | undefined;
   let metadataController: AbortController | undefined;
+  const metadataReader = new MetadataReader();
   let scopeController: AbortController | undefined;
   let closed = false;
   let excerptBytes = 0;
@@ -1068,7 +1070,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             }
           } else {
             data = await queryMetadata(metadataMatch[1] as MetadataKind, revision.prepared,
-              revision.provenancePath, revision.plan.sampleRate, query, controller.signal);
+              revision.provenancePath, revision.plan.sampleRate, query, controller.signal, metadataReader);
           }
           if (closed || revisions.get(revision.id) !== revision) throw new AudioCodeError("CANCELLED", "metadata revision was replaced");
           json(response, 200, {ok: true, revision: revision.id, projectHash: revision.projectHash, data});
@@ -1483,7 +1485,10 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         response.writeHead(200, {
           "Content-Type": "audio/wav",
           "Content-Length": bytes.byteLength,
-          "Cache-Control": "private, immutable, max-age=31536000",
+          // Interactive commands always publish fresh opaque handles. The
+          // player replays its bounded decoded PCM, never those URLs. Avoid
+          // feeding every short-lived WAV into the browser's disk cache.
+          "Cache-Control": record.playbackMode === "interactive" ? "private, no-store" : "private, immutable, max-age=31536000",
           "X-Content-Type-Options": "nosniff",
           "Content-Security-Policy": "default-src 'none'",
         });
@@ -1543,6 +1548,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       closed = true;
       for(const pending of mixPending.values())pending.controller.abort();
       metadataController?.abort();
+      metadataReader.close();
       scopeController?.abort();
       evaluator.close();
       watcher.close();

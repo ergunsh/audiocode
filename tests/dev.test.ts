@@ -622,6 +622,39 @@ test("reachable voice pools preserve declared polyphony and nonlinear release PC
   }
 });
 
+test("Interactive live-state admission counts dense sample definitions once and keeps every placement", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-sample-plan-"));
+  const voice = player(sine(hz(377)).gain(dB(-24)).freeze({duration: ms(160)}), {
+    mode: "gated",
+    ampEnvelope: env.adsr({attack: ms(2), decay: ms(5), sustain: norm(.6), release: ms(20)}),
+  }).voices(2).id("shared-sample");
+  const pattern = Array(20).fill("x").join(" ");
+  const arrangement = arrange(...Array.from({length: 48}, (_, bar) => section(`bar-${bar}`, {
+    length: beats(4),
+    layers: Array.from({length: 8}, (_, part) =>
+      s(voice).pattern(pattern).cycle(beats(4)).id(`part-${bar}-${part}`)),
+  })));
+  const song = project({tempo: bpm(120), arrangement,
+    master: master({input: bus({id: "main", input: arrangement})}), executionContext: {projectRoot: root}});
+  try {
+    const {prepared} = await prepareProject(song);
+    const ir = JSON.parse(await readFile(prepared.irPath, "utf8")) as {patterns: Record<string, {events: unknown[]}>};
+    assert.equal(Object.values(ir.patterns).reduce((count, item) => count + item.events.length, 0), 7680);
+    const session = await NativeDevSession.open(prepared, 48_000, "interactive");
+    try {
+      assert.ok(session.opened.preparationBytesBound <= 64 * 1024 * 1024);
+      const first = await session.advanceFrames(0, 3600);
+      assert.ok(first.bytes.subarray(44).some(value => value !== 0));
+      for (const seconds of [48, 94, 0]) {
+        const frame = seconds * 48_000;
+        await session.seekFrames(frame);
+        const block = await session.advanceFrames(frame, frame + 3600);
+        assert.deepEqual(block.bytes.subarray(44), first.bytes.subarray(44));
+      }
+    } finally { await session.close(); }
+  } finally { await rm(root, {recursive: true, force: true}); }
+});
+
 test("Interactive live-state admission does not charge unused serialized synth checkpoints", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-state-"));
   const voice = subtractive({
@@ -1594,6 +1627,7 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "s
     assert(delivered.excerpt.work.clipFrames > 0);
     const audio = await fetch(`${origin}${delivered.excerpt.url}`, { headers });
     assert.equal(audio.status, 200);
+    assert.equal(audio.headers.get("cache-control"), "private, immutable, max-age=31536000");
     assert.equal(Buffer.from(await audio.arrayBuffer()).readUInt32LE(40) / 8, 2_400);
   } finally {
     await stopDev(started);
@@ -4447,7 +4481,9 @@ test("project coordinator serves adjacent Interactive audio during repeated harm
         assert.equal(reply.revisionApplication.transportRebased,false);
       }
       assert.equal(reply.excerpt.startFrame,cursor);
-      const wav = Buffer.from(await (await fetch(origin+reply.excerpt.url,{headers})).arrayBuffer());
+      const response = await fetch(origin+reply.excerpt.url,{headers});
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+      const wav = Buffer.from(await response.arrayBuffer());
       assert.equal(wav.toString("ascii",0,4),"RIFF");
       assert.equal(wav.length,44+(reply.excerpt.endFrame-cursor)*8);
       for(let start=44;start<wav.length;start+=960*8){

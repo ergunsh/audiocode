@@ -3,8 +3,13 @@
 //! `audio_engine` library.
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("dev-session") {
-        if let Err(error) = audio_engine::dev_session::run_stdio() {
+    let session = match std::env::args().nth(1).as_deref() {
+        Some("dev-session") => Some(audio_engine::dev_session::run_stdio()),
+        Some("companion-metadata") => Some(audio_engine::cli::run_companion_metadata()),
+        _ => None,
+    };
+    if let Some(result) = session {
+        if let Err(error) = result {
             eprintln!(
                 "{}",
                 serde_json::json!({ "ok": false, "error": { "code": error.code, "message": error.message, "details": error.details } })

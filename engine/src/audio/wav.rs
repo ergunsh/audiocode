@@ -104,6 +104,29 @@ pub(crate) fn decode_wav(bytes: &[u8]) -> Result<DecodedAudio> {
         ));
     }
     let frames = raw.len() / (bytes_per_sample * channels);
+    // Imported objects are float WAVs. Decode directly into the two planar
+    // channels without repeating format dispatch or clearing a scratch copy.
+    if encoding == 3 && channels == 2 {
+        let mut left = Vec::with_capacity(frames);
+        let mut right = Vec::with_capacity(frames);
+        for pair in raw.chunks_exact(8) {
+            let l = f32::from_le_bytes(pair[..4].try_into().unwrap());
+            let r = f32::from_le_bytes(pair[4..].try_into().unwrap());
+            if !l.is_finite() || !r.is_finite() {
+                return Err(EngineError::new(
+                    "INVALID_ASSET",
+                    "WAV contains non-finite samples",
+                ));
+            }
+            left.push(l);
+            right.push(r);
+        }
+        return Ok(DecodedAudio {
+            channels,
+            sample_rate,
+            data: vec![left, right],
+        });
+    }
     let mut output = DecodedAudio {
         channels,
         sample_rate,
@@ -157,5 +180,11 @@ mod tests {
         };
         let decoded = decode_wav(&encode_wav(&audio, "wav-f32").unwrap()).unwrap();
         assert_eq!(hash_pcm(&audio), hash_pcm(&decoded));
+        for index in [0, 1] {
+            let mut invalid = audio.clone();
+            invalid.data[index][3] = f32::NAN;
+            let result = decode_wav(&encode_wav(&invalid, "wav-f32").unwrap());
+            assert_eq!(result.err().unwrap().code, "INVALID_ASSET");
+        }
     }
 }

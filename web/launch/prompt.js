@@ -7,7 +7,7 @@ const agent = document.querySelector('select');
 // loopback server and its private archive override.
 const local = location.hostname === '127.0.0.1' && new URLSearchParams(location.search).get('local') === '1';
 const source = local ? location.origin : 'ergunsh/audiocode';
-const brief = 'Make a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me.';
+const brief = 'Make me a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me.';
 let clipboardText, timer;
 
 function selectTab(tab) {
@@ -24,8 +24,8 @@ function selectTab(tab) {
   panel.setAttribute('aria-labelledby', tab.id);
   const code = document.createElement('code');
   code.textContent = chat ? command : command + ' --agent ' + agent.value;
-  if (install) panel.replaceChildren('If the AudioCode skill is missing, run ', code, '. Read and follow its SKILL.md. ' + brief);
-  else if (chat) panel.replaceChildren('Run ', code, ' and follow the instructions it returns. ' + brief);
+  if (install) panel.replaceChildren(brief + ' Use the AudioCode skill and follow its SKILL.md. Install it with ', code, ' if needed.');
+  else if (chat) panel.replaceChildren(brief + ' Run ', code, ' and follow the instructions it returns.');
   else panel.replaceChildren(code);
   clipboardText = chat ? panel.textContent.replace(command, '`' + command + '`') : code.textContent;
   copy.querySelector('span').textContent = chat ? 'Copy prompt' : 'Copy command';

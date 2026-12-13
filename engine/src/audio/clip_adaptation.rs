@@ -196,6 +196,31 @@ pub(crate) fn stretch_pitch(
     convert_extent(&stretched, frames)
 }
 
+pub(crate) fn selection(source: &DecodedAudio, config: &ClipAdaptation) -> Result<[usize; 2]> {
+    let [start, end] = if let Some([a, b]) = config.source_range_ms {
+        if b > source.frames() as f64 / f64::from(source.sample_rate) * 1000.0 {
+            return Err(EngineError::new(
+                "INVALID_TIME_RANGE",
+                "clip source range lies outside decoded content",
+            ));
+        }
+        [
+            round_ties_even(a / 1000.0 * f64::from(source.sample_rate))? as usize,
+            round_ties_even(b / 1000.0 * f64::from(source.sample_rate))? as usize,
+        ]
+    } else {
+        [0, source.frames()]
+    };
+    if start >= end || end > source.frames() {
+        return Err(EngineError::new(
+            "INVALID_TIME_RANGE",
+            "clip source range must select nonempty content",
+        ));
+    }
+    admit(end - start, source.channels)?;
+    Ok([start, end])
+}
+
 pub(crate) fn prepare(
     source: &DecodedAudio,
     config: &ClipAdaptation,
@@ -233,27 +258,7 @@ pub(crate) fn prepare(
         return Err(invalid("clip fades may not exceed its timeline duration"));
     }
     admit(window_frames, source.channels)?;
-    let [start, end] = if let Some([a, b]) = config.source_range_ms {
-        if b > source.frames() as f64 / f64::from(source.sample_rate) * 1000.0 {
-            return Err(EngineError::new(
-                "INVALID_TIME_RANGE",
-                "clip source range lies outside decoded content",
-            ));
-        }
-        [
-            round_ties_even(a / 1000.0 * f64::from(source.sample_rate))? as usize,
-            round_ties_even(b / 1000.0 * f64::from(source.sample_rate))? as usize,
-        ]
-    } else {
-        [0, source.frames()]
-    };
-    if start >= end || end > source.frames() {
-        return Err(EngineError::new(
-            "INVALID_TIME_RANGE",
-            "clip source range must select nonempty content",
-        ));
-    }
-    admit(end - start, source.channels)?;
+    let [start, end] = selection(source, config)?;
     let mut selected = source
         .data
         .iter()

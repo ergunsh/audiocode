@@ -1,8 +1,23 @@
 import {describe,expect,it,vi} from 'vitest';
 import {playheadPainter} from './arrangement';
 import {waveformCursor} from './waveforms';
+import {token} from './canvas';
 
 describe('retained music canvas buffers',()=>{
+ it('resolves a palette once per canvas and refreshes it when the system changes scheme',()=>{
+  const media={matches:false};
+  vi.stubGlobal('matchMedia',()=>media);
+  const style=vi.spyOn(window,'getComputedStyle').mockImplementation(()=>({color:media.matches?'white':'black'} as CSSStyleDeclaration));
+  try{
+   const first=document.createElement('canvas'),second=document.createElement('canvas');
+   expect(token(first,'--primary')).toBe('black');
+   token(first,'--grid');token(first,'--primary');token(second,'--primary');
+   expect(style).toHaveBeenCalledTimes(3);
+   media.matches=true;
+   expect(token(first,'--primary')).toBe('white');
+   expect(style).toHaveBeenCalledTimes(4);
+  }finally{style.mockRestore();vi.unstubAllGlobals();}
+ });
  for(const kind of ['arrangement','waveform'] as const)it(`${kind} reuses its buffer and clears the previous playhead on recreation`,()=>{
   const canvas=document.createElement('canvas');
   const width=vi.spyOn(canvas,'width','set'),height=vi.spyOn(canvas,'height','set');

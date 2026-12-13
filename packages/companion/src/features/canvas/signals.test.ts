@@ -1,6 +1,7 @@
-import {expect,test} from 'vitest';
+import {act,renderHook} from '@testing-library/react';
+import {expect,test,vi} from 'vitest';
 import type {Arrangement} from '@/data/arrangement';
-import {readSignal} from './signals';
+import {readSignal,useSignals} from './signals';
 
 test('Canvas plots reject stale identity, the wrong sound or range and malformed series',()=>{
   const model={projectHash:'hash',revision:'take1'} as Arrangement;
@@ -16,4 +17,26 @@ test('Canvas plots reject stale identity, the wrong sound or range and malformed
     {min:[0]},{rms:Array(256).fill(NaN)},{spectrum:Array(64).fill(10)}]){
     expect(()=>readSignal({...body,data:{...data,...patch}},model,query)).toThrow();
   }
+});
+
+test('a busy waveform reader retries once and drops the retry if the plot disappears',async()=>{
+  vi.useFakeTimers();
+  const model={projectHash:'hash',revision:'a',parts:{nodes:[]}} as unknown as Arrangement;
+  const layout={type:'Waveform'} as const;
+  const request=vi.fn(async()=>({ok:false,json:async()=>({error:{code:'NATIVE_SESSION_CLOSED'}})}));
+  vi.stubGlobal('fetch',request);
+  try{
+    const open=()=>renderHook(()=>useSignals('/song',model,layout,0,48000,true));
+    const advance=(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms);});
+    const first=open();
+    await advance(1000);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(first.result.current?.get('master')).toBe('Sound unavailable');
+    first.unmount();
+    const next=open();
+    await advance(200);
+    next.unmount();
+    await advance(1000);
+    expect(request).toHaveBeenCalledTimes(3);
+  }finally{vi.unstubAllGlobals();vi.useRealTimers();}
 });

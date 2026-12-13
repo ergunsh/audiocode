@@ -5,10 +5,19 @@ import type {NoteView} from '@/data/notes';
 import type {Transport,TransportSnapshot} from '@/transport/scheduler.js';
 import {Meter} from './Meter';
 
-afterEach(()=>vi.useRealTimers());
+afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 
 function player(){
   vi.useFakeTimers();
+  let resize:(width:number)=>void;
+  const disconnect=vi.fn();
+  vi.stubGlobal('ResizeObserver',class {
+    constructor(callback:(rows:unknown[])=>void){
+      resize=width=>callback([{contentRect:{width}}]);
+    }
+    observe(){resize(400);}
+    disconnect=disconnect;
+  });
   const playback=store({revision:'r1',takeId:'one',position:1,ready:true,playing:true} as TransportSnapshot);
   const peaks=vi.fn(()=>new Float32Array(200));
   const transport={...playback,peaks,currentTime:()=>playback.getSnapshot().position} as unknown as Transport;
@@ -16,8 +25,29 @@ function player(){
   const meter=(views:NoteView[])=><Meter transport={transport} views={views} lanes={lanes} end={20} passage={false}/>;
   const view=render(meter([]));
   const visible=()=>Array.from(view.container.querySelectorAll('.meter>svg path'),(path,i)=>path.getAttribute('opacity')==='1'?i:-1).filter(i=>i>=0);
-  return {playback,peaks,visible,update:(views:NoteView[])=>view.rerender(meter(views))};
+  return {playback,peaks,visible,view,resize:(width:number)=>resize(width),disconnect,
+    update:(views:NoteView[])=>view.rerender(meter(views))};
 }
+
+test('the meter redraws at the next visible pixel and follows resizes while paused',()=>{
+  const {playback,view,resize,disconnect}=player();
+  const needle=view.container.querySelector<HTMLElement>('.needle')!;
+  const fill=view.container.querySelector<HTMLElement>('.meter-played')!;
+  expect(needle.style.transform).toBe('translateX(20px)');
+  expect(fill.style.clipPath).toBe('inset(0 380px 0 0)');
+  const writes=vi.spyOn(needle.style,'transform','set');
+  act(()=>{playback.set({...playback.getSnapshot(),position:1.01});vi.advanceTimersByTime(35);});
+  expect(writes).not.toHaveBeenCalled();
+  act(()=>{playback.set({...playback.getSnapshot(),position:1.04});vi.advanceTimersByTime(35);});
+  expect(needle.style.transform).toBe('translateX(21px)');
+  act(()=>playback.set({...playback.getSnapshot(),position:10,playing:false}));
+  act(()=>resize(500));
+  expect(needle.style.transform).toBe('translateX(250px)');
+  expect(fill.style.clipPath).toBe('inset(0 250px 0 0)');
+  disconnect.mockClear();
+  view.unmount();
+  expect(disconnect).toHaveBeenCalledOnce();
+});
 function lane(revision:string,lane:string,bin:number):NoteView{
   const beat={numerator:'1',denominator:'1'};
   return {revision,lane,projectPath:'/song.ts',generation:1,start:0,end:960000,sampleRate:48000,unavailableSources:[],

@@ -37,7 +37,7 @@ test('one visible save, older versions in History, return to draft with undo int
     const edit=useAudition('',source,true);
     return history?<History edit={edit} source={source} close={()=>set(false)}/>:<>
       <button onClick={()=>set(true)}>History</button>
-      <Surface edit={edit} snapshot={source.canvas!} blocked={false} held={false} step={0} memory={new Map()}/>
+      <Surface edit={edit} snapshot={source.canvas!} blocked={false} held={false} step={0}/>
     </>;
   }
   const state:DevState={canvas,canvasHistory:[earlier],generation:1,buildStatus:'ready',

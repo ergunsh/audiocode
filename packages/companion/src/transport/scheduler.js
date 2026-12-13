@@ -1,6 +1,6 @@
 // The qualified v22 audio-clock scheduler. This module owns the session, never a view.
 // DOM presentation was extracted for DC-0; native scheduling arithmetic is unchanged.
-export function createTransport({ initialMode, listeningPolicyForProject = () => "responsive", basePath = "", validateState = value => value, validateMix = () => {throw new Error("Mix response validator is required");} } = {}) {
+export function createTransport({ initialMode, listeningPolicyForProject = () => "responsive", mixPending = () => false, basePath = "", validateState = value => value, validateMix = () => {throw new Error("Mix response validator is required");} } = {}) {
   const EXACT_PROFILE = "exact-playback-v1";
   const FAST_PROFILE = "limiter-envelope-audition-v1";
   const INTERACTIVE_PROFILE = "interactive-audition-v3";
@@ -10,6 +10,8 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
   const MAX_DECODED_EXCERPTS = 32;
   const MAX_DECODED_BYTES = 64 * 1024 * 1024;
   const MAX_PLAYBACK_DURATIONS = 16;
+  const PACKET_SECONDS = .1;
+  const RESERVE_THRESHOLD = .15;
   const clientId = crypto.randomUUID();
   const listeners = new Set();
   let events;
@@ -22,10 +24,21 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
   let state;
   let activeRevision;
   let activeDuration = 0;
+  let activeSourceDuration = 0;
   let requestedMode = "exact";
   let listeningPolicy = "responsive";
   const interactiveAhead = () => listeningPolicy === "stable" ? 0.35 : 0.15;
   const interactiveCanvas = () => state?.canvas && activeMode === "interactive";
+  // A tempo/length change already needs group initialization. Keep old
+  // packets available during preparation. For compatible edits drain back
+  // to the live cursor so held voices and effect history can migrate.
+  const changingLength = () => preparingCandidate && state.revision !== activeRevision
+    && state.durationSeconds !== activeSourceDuration;
+  const canReadAhead = () => activeMode === "interactive" && !state.canvas && listeningPolicy === "responsive"
+    && (!loop || loop.end - loop.start > interactiveAhead() + RESERVE_THRESHOLD + PACKET_SECONDS)
+    && !activating && !commitBridge && !pendingAdoption && !mixPending()
+    && state.buildStatus === "ready" && (changingLength() || (!preparingCandidate && state.revision === activeRevision));
+  const readFullPackets = () => interactiveCanvas() || (advanced && canReadAhead() && audioContext.currentTime >= readAheadAt);
   const minimumMaintenance = () => listeningPolicy === "stable" && !loopRange() ? interactiveAhead() / (MAX_SCHEDULED_SOURCES - 1) : .02;
   let activeMode = "exact";
   let activeProfile = EXACT_PROFILE;
@@ -34,6 +47,9 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
   let sourceGeneration = 0;
   let transportEpoch = 0;
   let playing = false;
+  let advanced = false;
+  let readAheadAt = 0;
+  let pressureUntil = 0;
   let playhead = 0;
   let pending;
   let activating = false;
@@ -52,6 +68,9 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
   const currentTakes = new Map();
   const targetKey = (revision, mode, profile) => `${revision}\u0000${mode}\u0000${profile}`;
   const excerpts = [];
+  // A decoded or compacted excerpt is immutable. Keep only the most recent
+  // 200-bin projection per entry, without retaining an evicted audio owner.
+  const peakViews = new WeakMap();
   const scheduled = [];
   const retiring = [];
   let transitionPending = false;
@@ -242,6 +261,16 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     publishDebug();
   };
 
+  // An idle read can already have advanced the native cursor even if the
+  // response never reached us. Invalidate the epoch and re-establish that
+  // cursor explicitly before applying a live change.
+  function discardReserve() {
+    if (!pending?.reserve) return;
+    ++transportEpoch;
+    nativeCursor = null;
+    cancelPending();
+  }
+
   async function demand(position, revision = activeRevision, mode = activeMode, requestedEpoch, forceInitialization = false, applyGeneration, applicationFrame, maintenanceEnd, onApplied) {
     if (closed) throw new SupersededError("session closed");
     const profile = profileFor(mode);
@@ -249,13 +278,20 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     if (resident && !forceInitialization && applyGeneration === undefined) return resident;
     const epoch = requestedEpoch ?? ++transportEpoch;
     if (pending && pending.epoch === epoch && identityMatches(pending, revision, mode, profile)
-      && position >= pending.start && position < pending.end) return pending.promise;
+      && position >= pending.start && position < pending.end) {
+      pending.reserve = false;
+      return pending.promise;
+    }
     cancelPending();
     const durationKey = `${revision}\u0000${mode}\u0000${profile}`;
     const revisionState = revision === state.revision ? state : undefined;
     const duration = playbackDurations.get(durationKey) ?? revisionState?.durationSeconds ?? activeDuration;
     const start = Math.max(0, Math.min(position, duration - (1 / state.sampleRate)));
-    const end = Math.min(duration, start + (mode === "interactive" ? (start === 0 ? 0.075 : 0.1) : 2), maintenanceEnd ?? Infinity);
+    const end = Math.min(duration, start + (mode === "interactive" ? (start === 0 ? 0.075 : PACKET_SECONDS) : 2), maintenanceEnd ?? Infinity);
+    const measuring = mode === "interactive" && !forceInitialization && !loop && !interactiveCanvas() && readFullPackets()
+      && nativeCursor?.revision === revision && nativeCursor.frame === Math.round(start * state.sampleRate)
+      && end - start >= PACKET_SECONDS - 1e-9;
+    const requestedAt = measuring ? audioContext.currentTime : undefined;
     if (!playing || scheduled.length === 0) {
       setStatus("busy", "Rendering", `Preparing ${revision} · ${titleMode(mode)} at ${formatTime(start)}…`);
     }
@@ -307,6 +343,12 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
       compactLoopEntries();
       const buffer = await audioContext.decodeAudioData(bytes);
       if (epoch !== transportEpoch) throw new SupersededError("stale decode response");
+      // When an adjacent packet costs at least 75% of its playing time,
+      // keep three extra packets discardable for the next second. A burst
+      // of slow transfers can consume more than the ordinary margin.
+      if (measuring && audioContext.currentTime - requestedAt >= .075) {
+        pressureUntil = audioContext.currentTime + 1;
+      }
       const decodedFrames = Number.isSafeInteger(buffer.length)
         ? buffer.length
         : result.excerpt.endFrame - result.excerpt.startFrame;
@@ -345,7 +387,7 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
         publishDebug();
       }
     });
-    pending = { revision, playbackMode: mode, playbackProfile: profile, epoch, start, end, promise, controller };
+    pending = { revision, playbackMode: mode, playbackProfile: profile, epoch, start, end, promise, controller, adjacent:measuring };
     publishDebug();
     return promise;
   }
@@ -360,6 +402,7 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
   function adoptTarget(next, mode, profile, accuracy, duration = next.durationSeconds) {
     const previousTime = currentTime();
     activeRevision = next.revision;
+    activeSourceDuration = next.durationSeconds;
     activeMode = mode;
 
     activeProfile = profile;
@@ -368,6 +411,22 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     applyActiveDuration(duration);
     updateModeReadout();
     updateClock();
+  }
+
+  function applicationBoundary(queuedEnd, duration) {
+    const resident = containing(queuedEnd);
+    // Completing a partial packet must never commit the discardable margin
+    // to the old owner. Use the same explicit rebase as a cached replay.
+    const tail = scheduled.at(-1);
+    if (resident && !resident.packed && !interactiveCanvas()) {
+      if (listeningPolicy === "stable" || !tail ||
+          tail.contextEnd + resident.end - queuedEnd <= audioContext.currentTime + interactiveAhead() + 1e-9) return resident.end;
+      if (!loop) {
+        const remaining = Math.max(0, audioContext.currentTime + interactiveAhead() - tail.contextEnd);
+        return queuedEnd + Math.floor(remaining * state.sampleRate) / state.sampleRate;
+      }
+    }
+    return replacementBoundary(queuedEnd, duration);
   }
 
   // Keep the full safety margin while the renderer works. Target an earlier
@@ -380,15 +439,31 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
         || scheduled.some((item,index) => item.loopPeriod || item.entry.revision !== activeRevision
           || (index && Math.abs(scheduled[index-1].projectEnd - item.projectStart) > 1e-9)
           || item.entry.takeId !== scheduled.at(-1).entry.takeId)) return queuedEnd;
-    const target = Math.ceil((currentTime() + .065) * state.sampleRate) / state.sampleRate;
+    // Responsive can aim closer to the playhead. The old queue stays intact
+    // until decode, and queueReplacement advances the cut on late delivery.
+    const lead = listeningPolicy === "stable" ? .065 : .032;
+    const target = Math.ceil((currentTime() + lead) * state.sampleRate) / state.sampleRate;
     return queuedEnd - target > .01 ? target : queuedEnd;
   }
 
   function queueReplacement(candidate, entry, oldBoundary, mixRebased = false) {
     pendingAdoption = {candidate, entry, oldBoundary, mixRebased};
+    // The requested time can be the sum of two spans. Compare the native
+    // frames acknowledged by the engine, just as we do for the mix receipt.
+    const sameFrame = Math.round(entry.start * state.sampleRate) === Math.round(oldBoundary * state.sampleRate);
+    // The last bridge can already have played out and been retired while
+    // the replacement was decoding. Preserve its consumed project frames
+    // even when there is no remaining Web Audio source to shorten.
+    if (commitBridge?.extended && !loop && sameFrame) {
+      pruneScheduled();
+      if (!scheduled.length && playhead > oldBoundary) {
+        pendingAdoption = {candidate, entry, oldBoundary:playhead, start:playhead, mixRebased:true};
+        return;
+      }
+    }
     const tail = scheduled.at(-1);
-    if (!tail || !interactiveCanvas() || deferredTransport
-        || oldBoundary >= tail.projectEnd - 1e-9 || Math.abs(entry.start - oldBoundary) > 1e-9) return;
+    if (!tail || (!interactiveCanvas() && !commitBridge?.extended) || deferredTransport
+        || oldBoundary >= tail.projectEnd - 1e-9 || !sameFrame) return;
     // Nothing is stopped until the replacement has been validated and decoded.
     // If playback has passed our target, skip the SAME frames of new audio.
     const start = Math.min(tail.projectEnd, Math.max(entry.start,
@@ -428,14 +503,13 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     let dispatched=false;
     mixCommit=true;activating=true;revisionCommit=true;
     try {
+      if(action === "apply") discardReserve();
       if(pending) await pending.promise;
       if(closed || state.revision!==candidate.revision) throw new SupersededError("mix project was replaced");
       let boundary=null,rebased=false;
       if(action === "apply" && playing && audioContext){
         const queuedEnd=scheduled.at(-1)?.projectEnd ?? currentTime();
-        const resident=containing(queuedEnd);
-        boundary=Math.min(resident && !resident.packed && !interactiveCanvas()
-          ? resident.end : replacementBoundary(queuedEnd,activeDuration),loopRange()?.end ?? activeDuration);
+        boundary=Math.min(applicationBoundary(queuedEnd,activeDuration),loopRange()?.end ?? activeDuration);
         commitBridge={mix:true,revision:activeRevision,takeId:currentTakes.get(targetKey(activeRevision,activeMode,activeProfile)),start:currentTime(),end:boundary};
         const frame=Math.round(boundary*state.sampleRate);
         // Cached replay can be behind the native owner. Rebase under the OLD
@@ -495,6 +569,26 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     }
   }
 
+  // Length changes initialize a new causal group. Before handing over
+  // the single native owner, finish at most two old packets for the wait.
+  // Normal fader/note migrations must stay on the existing cursor.
+  async function coverInitialization(candidate) {
+    const epoch = transportEpoch;
+    for (let count = 0; count < 2; count++) {
+      const tail = scheduled.at(-1);
+      if (!playing || !tail || loop || seekingEpoch !== null || !nativeCursor
+          || nativeCursor.revision !== activeRevision || nativeCursor.takeId !== tail.entry.takeId) return;
+      const cursor = nativeCursor.frame / state.sampleRate;
+      if (cursor < tail.projectEnd - 1e-9 || cursor - currentTime() >= .225
+          || cursor >= activeDuration - 1 / state.sampleRate || containing(cursor)) return;
+      await demand(cursor, activeRevision, activeMode, epoch);
+      if (closed || epoch !== transportEpoch || state.revision !== candidate.revision || requestedMode !== "interactive") {
+        throw new SupersededError("candidate was superseded");
+      }
+      bridgeFromCache(sourceGeneration);
+    }
+  }
+
   async function prepareInteractiveCandidate(candidate) {
     preparingCandidate = true;
     let retry = false;
@@ -515,22 +609,23 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
       // Only the short ready/apply exchange excludes old-audio maintenance.
       // Drain the existing payload so its PCM bridges to the native boundary.
       activating = true;
+      const initializing = !loop && !interactiveCanvas() && listeningPolicy === "responsive" && changingLength();
+      if (!initializing || !pending || pending.start - currentTime() >= .225) discardReserve();
       if (pending) await pending.promise;
       if (closed || state.revision !== candidate.revision || requestedMode !== "interactive") throw new SupersededError("candidate was superseded");
+      if (initializing) await coverInitialization(candidate);
       revisionCommit = true;
-      const loop = loopRange();
       const queuedEnd = scheduled.at(-1)?.projectEnd ?? currentTime();
-      const resident = containing(queuedEnd);
-      // Complete at most the adjacent resident chunk. Cached replay may be
-      // far behind the native cursor, so the native owner explicitly rebases.
       const nextDuration = reply.status.candidate?.durationFrames / state.sampleRate || candidate.durationSeconds;
-      const oldBoundary = playing ? Math.min(resident && !resident.packed && !interactiveCanvas()
-        ? resident.end : replacementBoundary(queuedEnd,nextDuration), loop?.end ?? activeDuration) : currentTime();
+      const oldBoundary = playing ? Math.min(applicationBoundary(queuedEnd,nextDuration),
+        loop?.end ?? activeDuration) : currentTime();
       const destination = Math.min(loop && oldBoundary >= loop.end - 1e-9 ? loop.start : oldBoundary,
         nextDuration - 1 / state.sampleRate);
       const applicationFrame = Math.max(0, Math.round(destination * state.sampleRate));
       commitBridge = {revision:activeRevision, takeId:currentTakes.get(targetKey(activeRevision, activeMode, activeProfile)),
-        start:currentTime(), end:oldBoundary};
+        start:currentTime(), end:oldBoundary, extend:(initializing || nativeCursor?.frame !== applicationFrame)
+          && oldBoundary + PACKET_SECONDS < nextDuration};
+      bridgeFromCache(sourceGeneration);
       const epoch = ++transportEpoch;
       const entry = await demand(currentTime(), candidate.revision, "interactive", epoch, true, reply.generation, applicationFrame, undefined, excerpt => { accepted = excerpt; });
       if (epoch !== transportEpoch || requestedMode !== "interactive") throw new SupersededError("candidate transport was superseded");
@@ -656,21 +751,29 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     }
   }
 
-  function cancelScheduled() {
+  function cancelScheduled(joinSeek = false) {
     for (const item of retiring.splice(0)) {
       try {item.source.stop();} catch {}
     }
     const now = audioContext?.currentTime ?? 0;
+    // Keep room for the incoming source even if the boundary crosses
+    // several short outgoing fragments. Use one future audio timestamp for
+    // both sides so a device quantum between JS calls cannot open a hole.
+    const last = scheduled[Math.min(scheduled.length, MAX_SCHEDULED_SOURCES - 1) - 1];
+    const at = joinSeek && last && scheduled[0].contextStart <= now
+      ? Math.max(now, Math.min(now + .012, last.contextEnd - .003)) : now;
     for (const item of scheduled.splice(0)) {
       item.source.onended = null;
-      if (activeMode === "interactive" && item.gain && item.contextStart <= now && item.contextEnd > now) {
-        if(item.loopPeriod)item.gain.gain.cancelAndHoldAtTime(now);
+      if (item.contextEnd > now && item.contextEnd <= at) {
+        retiring.push(item);
+      } else if (activeMode === "interactive" && item.gain && item.contextStart <= at && item.contextEnd > at) {
+        if(item.loopPeriod || at > now)item.gain.gain.cancelAndHoldAtTime(at);
         else {
           item.gain.gain.cancelScheduledValues(now);
           item.gain.gain.setValueAtTime(item.gain.gain.value, now);
         }
-        item.gain.gain.linearRampToValueAtTime(0, now + 0.003);
-        item.contextEnd = Math.min(item.contextEnd, now + 0.003);
+        item.gain.gain.linearRampToValueAtTime(0, at + 0.003);
+        item.contextEnd = Math.min(item.contextEnd, at + 0.003);
         try {item.source.stop(item.contextEnd);} catch {}
         retiring.push(item);
       } else {
@@ -680,6 +783,7 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     transitionPending = activeMode === "interactive";
     enforceDecodedBounds();
     publishDebug();
+    return at;
   }
 
   function setPlayingStatus() {
@@ -700,6 +804,7 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     while (retiring[0] && retiring[0].contextEnd <= contextNow + 1e-9) retiring.shift();
     while (scheduled[0] && scheduled[0].contextEnd <= contextNow + 1e-9) {
       const [ended] = scheduled.splice(0, 1);
+      advanced = true;
       playhead = ended.projectEnd;
     }
     enforceDecodedBounds();
@@ -844,11 +949,41 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     return item;
   }
 
+  // Cold initialization can take longer than the old scheduled lead. While
+  // the single native owner is busy, cover the wait from the old take only.
+  // This path neither requests PCM nor crosses a loop, take or revision.
+  function bridgeFromCache(generation) {
+    if (!playing || generation !== sourceGeneration || activeMode !== "interactive"
+        || loop || interactiveCanvas() || listeningPolicy !== "responsive"
+        || (seekingEpoch === null && !commitBridge && !changingLength())
+        || !scheduled.length || scheduled.length + retiring.length >= MAX_SCHEDULED_SOURCES) return;
+    const tail = scheduled.at(-1);
+    const left = tail.contextEnd - audioContext.currentTime;
+    if (left <= 0 || tail.loopPeriod || tail.entry.revision !== activeRevision) return;
+    const position = tail.projectEnd;
+    // Complete the old packet up to the accepted cursor even if the new
+    // revision takes longer to arrive. Leave compatible edits prospective.
+    const beforeCursor = commitBridge && position < commitBridge.end - 1e-9;
+    if (!beforeCursor && (left >= .075 || (commitBridge && !commitBridge.mix && !commitBridge.extend))) return;
+    const limit = beforeCursor ? commitBridge.end
+      : commitBridge?.extend ? commitBridge.end + PACKET_SECONDS : Infinity;
+    if (position >= limit - 1e-9) return;
+    const entry = excerpts.find(row => identityMatches(row,activeRevision,activeMode,activeProfile)
+      && row.takeId === tail.entry.takeId && row.start <= position + 1e-9 && row.end > position + 1e-9);
+    if (!entry) return;
+    const bridged = scheduleEntry(entry,position,Math.min(entry.end,limit),tail.contextEnd,generation);
+    if (commitBridge && bridged && bridged.projectEnd > commitBridge.end + 1e-9) commitBridge.extended = true;
+  }
+
   async function fillAhead(generation, epoch) {
     // Candidate preparation owns the one cancellable demand. Keep already
     // scheduled audio playing, but do not let old-revision maintenance replace
     // that demand and cause an epoch/revision cancellation loop.
-    if (activating || seekingEpoch !== null || fillingGeneration === generation) return;
+    if (activating || seekingEpoch !== null) {
+      bridgeFromCache(generation);
+      return;
+    }
+    if (fillingGeneration === generation) return;
     fillingGeneration = generation;
     try {
       while (playing && !activating && seekingEpoch === null && generation === sourceGeneration && epoch === transportEpoch) {
@@ -880,8 +1015,18 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
             // Fetch complete adjacent chunks. Only the scheduled fraction
             // counts towards the committed lead. Small UI ticks should not
             // cause a new engine command, transfer and decode on every tick.
+            const cold = !loop && canReadAhead() && !advanced && !scheduled.length && !containing(position);
             entry = await demand(position, activeRevision, activeMode, epoch, false, undefined, undefined,
-              interactiveCanvas() ? Math.min(activeDuration,loop?.end ?? Infinity) : maintenanceEnd);
+              readFullPackets() ? Math.min(activeDuration,loop?.end ?? Infinity) : maintenanceEnd);
+            // A cold seek can be slower than the first 75–100 ms of sound.
+            // On a slow start get one neighbour before starting the clock.
+            // Resident replay and a stalled mid-song queue must never wait.
+            if (cold && canReadAhead() && playing && generation === sourceGeneration
+                && epoch === transportEpoch && audioContext.currentTime - contextNow >= .05
+                && entry.end < entry.duration - 1 / state.sampleRate
+                && nativeCursor?.takeId === entry.takeId && nativeCursor.frame === Math.round(entry.end * state.sampleRate)) {
+              await demand(entry.end, activeRevision, activeMode, epoch);
+            }
           }
         } catch (error) {
           if (error instanceof SupersededError || generation !== sourceGeneration
@@ -893,6 +1038,7 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
         }
         if (!playing || generation !== sourceGeneration || epoch !== transportEpoch
           || !identityMatches(entry, activeRevision, activeMode, activeProfile)) return;
+        if (activating && commitBridge) return;
         if (entry.duration !== activeDuration) applyActiveDuration(entry.duration);
         pruneScheduled();
         const queuedStart = scheduled[scheduled.length - 1]?.contextEnd ?? audioContext.currentTime;
@@ -934,16 +1080,22 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
   // Only extend adjacent native playback. Never seek, cross a loop or
   // schedule a source to build this reserve. A revision can replace it.
   function reserveAudio(epoch) {
-    if (!interactiveCanvas() || closed || !playing || pending || activating || preparingCandidate
+    if (!readFullPackets() || closed || !playing || pending || activating
       || pendingAdoption || seekingEpoch !== null || epoch !== transportEpoch || !scheduled.length
-      || state.revision !== activeRevision || nativeCursor?.revision !== activeRevision) return;
+      || (interactiveCanvas() && (preparingCandidate || state.revision !== activeRevision))
+      || nativeCursor?.revision !== activeRevision) return;
     const end = loopRange()?.end ?? activeDuration;
     const tail = scheduled.at(-1);
     const cursor = nativeCursor.frame / state.sampleRate;
+    const pressure = !loop && !interactiveCanvas() && audioContext.currentTime < pressureUntil;
+    const threshold = RESERVE_THRESHOLD + (pressure ? PACKET_SECONDS * 3 : 0);
     if (cursor >= end - 1 / state.sampleRate || cursor < tail.projectEnd - 1e-9
-      || cursor - tail.projectEnd > .15 || tail.contextEnd - audioContext.currentTime < .075
+      || cursor - tail.projectEnd > threshold || tail.contextEnd - audioContext.currentTime < .075
       || nativeCursor.takeId !== tail.entry.takeId || containing(cursor)) return;
-    void demand(cursor, activeRevision, activeMode, epoch, false, undefined, undefined, end)
+    const delivery = demand(cursor, activeRevision, activeMode, epoch, false, undefined, undefined, end);
+    const idle = pending;
+    if (idle && !interactiveCanvas()) idle.reserve = true;
+    void delivery.then(() => { if (pressure && idle?.reserve) reserveAudio(epoch); })
       .catch(() => { /* Demand retries at the required position and reports any playback error. */ });
   }
 
@@ -962,15 +1114,22 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     void fillAhead(generation, transportEpoch);
   }
 
-  async function schedule(position, preserveDemand = false) {
-    sourceGeneration += 1;
-    if (!preserveDemand) cancelPending();
-    cancelScheduled();
-    playhead = Math.max(0, Math.min(position, activeDuration));
+  async function schedule(position, preserveDemand = false, seekEntry) {
     const loop = loopRange();
+    sourceGeneration += 1;
+    advanced = false;
+    pressureUntil = 0;
+    // Keep an immediate post-seek trim on the fresh native cursor. For
+    // these first two lead windows maintenance still fills all usable lead.
+    const liveSeek = seekEntry && !loop && !interactiveCanvas() && scheduled.at(-1)?.entry.revision === activeRevision;
+    readAheadAt = liveSeek ? audioContext.currentTime + 2 * interactiveAhead() : 0;
+    if (!preserveDemand) cancelPending();
+    const at = cancelScheduled(liveSeek);
+    playhead = Math.max(0, Math.min(position, activeDuration));
     if (loop && playhead >= loop.end) playhead = loop.start;
     if (!playing) { updateClock(); return; }
     if (!loop && playhead >= activeDuration) { finishPlayback(); return; }
+    if (liveSeek && scheduleEntry(seekEntry, playhead, seekEntry.end, at, sourceGeneration)) setPlayingStatus();
     maintainPlayback();
   }
 
@@ -1050,17 +1209,30 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     adoptPendingCandidate();
     const destination = Math.max(0, Math.min(position, activeDuration));
     const residentReplay = replay && activeMode === "interactive" && containing(destination);
-    const epoch = residentReplay ? transportEpoch : ++transportEpoch;
+    // Interactive cancellation already drains the in-flight native command.
+    // With less than a warmup of coverage, keep its adjacent PCM if it
+    // arrives promptly. A second seek always preempts this wait.
+    const adjacent = !replay && !loop && playing && destination < activeDuration
+      && seekingEpoch === null && (pending?.reserve || pending?.adjacent)
+      && pending.start - currentTime() < .25 ? pending : undefined;
+    let epoch = residentReplay || adjacent ? transportEpoch : ++transportEpoch;
     if (activeMode === "interactive" && audioContext && destination < activeDuration) {
       seekingEpoch = epoch;
-      if (!residentReplay) cancelPending();
       try {
-        await demand(destination, activeRevision, activeMode, epoch, !replay);
+        if (adjacent) {
+          let timeout;
+          await Promise.race([adjacent.promise.catch(() => {}), new Promise(resolve => {timeout = setTimeout(resolve,75);})]);
+          clearTimeout(timeout);
+          if (epoch !== transportEpoch || seekingEpoch !== epoch || closed) return;
+          seekingEpoch = epoch = ++transportEpoch;
+        }
+        if (!residentReplay) cancelPending();
+        const entry = await demand(destination, activeRevision, activeMode, epoch, !replay);
         if (epoch !== transportEpoch) return;
         auditionStart = destination;
         playhead = destination;
         seekingEpoch = null;
-        if (playing) await schedule(destination, !!residentReplay); else updateClock();
+        if (playing) await schedule(destination, !!residentReplay, replay ? undefined : entry); else updateClock();
       } catch (error) {
         if (!(error instanceof SupersededError) && epoch === transportEpoch) {
           setStatus("error", "Seek failed", `${error.message} · current playback remains active`);
@@ -1114,6 +1286,7 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     activeAccuracy = activeMode === "exact" ? "exact" : "approximate";
     activeRevision = state.revision;
     activeDuration = state.durationSeconds;
+    activeSourceDuration = state.durationSeconds;
     updateModeReadout();
     setStatus("ready", "Project ready", `Press Play to listen in ${titleMode(activeMode)} mode`);
     publishDebug();
@@ -1155,16 +1328,23 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
       if (!snapshot?.takeId || !(end > 0)) return result;
       for (const entry of excerpts) {
         if (entry.takeId !== snapshot.takeId || entry.revision !== snapshot.revision || entry.start >= end) continue;
-        const buffer = entry.buffer;
-        for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
-          const samples = buffer.getChannelData(channel);
-          const stride = Math.max(1, Math.ceil(samples.length / 24000));
-          for (let i = 0; i < samples.length; i += stride) {
-            const bin = Math.floor((entry.start + i / buffer.sampleRate) / end * result.length);
-            if (bin >= result.length) break;
-            result[bin] = Math.max(result[bin], Math.abs(samples[i]));
+        let view = peakViews.get(entry);
+        if (view?.end !== end) {
+          const buffer = entry.buffer;
+          const bins = new Float32Array(result.length);
+          for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+            const samples = buffer.getChannelData(channel);
+            const stride = Math.max(1, Math.ceil(samples.length / 24000));
+            for (let i = 0; i < samples.length; i += stride) {
+              const bin = Math.floor((entry.start + i / buffer.sampleRate) / end * bins.length);
+              if (bin >= bins.length) break;
+              bins[bin] = Math.max(bins[bin], Math.abs(samples[i]));
+            }
           }
+          view = {end, bins};
+          peakViews.set(entry, view);
         }
+        for (let bin = 0; bin < result.length; bin++) result[bin] = Math.max(result[bin], view.bins[bin]);
       }
       return result;
     },
@@ -1179,13 +1359,22 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     seek: (position) => Number.isFinite(position) ? command(() => seek(position)) : Promise.resolve(),
     replay: () => command(replay),
     selectMode: (mode) => { if (['exact','fast','interactive'].includes(mode) && state && !closed) selectMode(mode); },
-    setLoop: (range) => {
+    setLoop: (range, options) => {
       if (closed || !state) return;
       if (range && (!Number.isFinite(range.start) || !Number.isFinite(range.end)
         || range.start < 0 || range.end <= range.start || range.end > activeDuration)) throw new Error('Invalid loop range');
+      discardReserve();
       loop = range ? Object.freeze({...range}) : null;
+      const restart = range && options?.playFromStart;
+      if (restart && !playing) {
+        // Cue before starting the audio context, without fetching a second
+        // excerpt or allowing an older paused seek to overwrite this one.
+        if (seekingEpoch !== null) { ++transportEpoch; seekingEpoch = null; cancelPending(); }
+        playhead = auditionStart = range.start;
+      }
       publish();
-      if (playing) void command(() => seek(currentTime(), true));
+      if (playing) void command(() => seek(restart ? range.start : currentTime(), true));
+      else if (restart) void command(play);
     },
     readMix: () => changeMix('state'),
     applyMix: (expectedGeneration,adjustments) => changeMix('apply',expectedGeneration,adjustments),

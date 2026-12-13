@@ -57,12 +57,18 @@ impl Workspace {
         {
             self.parallel_blocks += 1;
         }
-        let jobs = layers.iter_mut().zip(&mut self.outputs).collect();
+        // A sectioned score can have hundreds of placements but only a
+        // handful sounding. Advance drained owners locally, in source order,
+        // so only layers needing DSP enter the bounded worker pool.
+        let jobs = layers
+            .iter_mut()
+            .zip(&mut self.outputs)
+            .filter_map(|(layer, output)| {
+                output.silent = layer.program.advance_silent(frames, at);
+                (!output.silent).then_some((layer, output))
+            })
+            .collect();
         workers::for_each_ordered(jobs, |(layer, output)| {
-            output.silent = layer.program.advance_silent(frames, at);
-            if output.silent {
-                return Ok(());
-            }
             // -0 preserves the contribution's IEEE bits, including both zero signs.
             output.audio.left[..frames].fill(-0.0);
             output.audio.right[..frames].fill(-0.0);

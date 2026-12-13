@@ -35,7 +35,7 @@ export function History({source,edit,close}:Props) {
         <h3>This round</h3>
         {[...saves].reverse().map(v=>
           <button key={v.receipt} type="button" className="history-sound" disabled={!enabled}
-            aria-pressed={!comparing&&edit.listen?.number===v.number&&!edit.listen.group}
+            aria-pressed={!comparing&&edit.listen?.number===v.number}
             onClick={()=>void current(v.number)}>
             <Bookmark/><span>{soundLabel(canvas,v.values)}</span><small>Variation {v.number}</small>
           </button>)}

@@ -1,30 +1,4 @@
-@font-face{font-family:'Geist Variable';font-weight:100 900;font-display:swap;src:url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2')}
-@font-face{font-family:'Geist Mono Variable';font-weight:100 900;font-display:swap;src:url('@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2') format('woff2')}
-:root {
-  color-scheme:light dark;
-  --paper:light-dark(#fff,#0a0a0a);
-  --ink:light-dark(#171717,#f3f3f3);
-  --soft:light-dark(#fafafa,#121212);
-  --dim:light-dark(#666,#a1a1a1);
-  --line:light-dark(#eaeaea,#272727);
-  --edge:light-dark(#dfdfdf,#363636);
-  --muted:light-dark(#ededed,#282828);
-  --note:light-dark(#494949,#bcbcbc);
-  --signal:light-dark(#0070f3,#52a8ff);
-  --active:light-dark(#0068d6,#75baff);
-  --wash:light-dark(#ebf5ff,#10233d);
-  --mono:'Geist Mono Variable',monospace;
-  --shadow:0 1px 2px #0000000a,inset 0 0 0 1px var(--edge);
-}
-* {box-sizing:border-box}
-body {margin:0;color:var(--ink);background:var(--paper);font:14px/1.5 'Geist Variable',sans-serif;letter-spacing:-.012em;-webkit-font-smoothing:antialiased}
-button,a,select {font:inherit;letter-spacing:inherit;color:inherit;cursor:pointer}
-a {text-decoration:none}
-button,select {padding:0;border:0;background:none}
-button,a {display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:500;transition:background .15s,color .15s}
-button:focus-visible,a:focus-visible,select:focus-visible,#prompt:focus-visible,.wave:focus-within,pre:focus-visible {outline:2px solid var(--signal);outline-offset:3px}
-svg {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round;flex:none}
-h1,h2,p {margin:0}
+@import './base.css';
 .wrap {width:min(calc(100% - 64px),1024px);margin-inline:auto}
 header {border-bottom:1px solid var(--line)}
 header .wrap,footer,.bar,.modes,.deck,.setup-bottom,.code-head {display:flex;align-items:center}
@@ -131,7 +105,7 @@ footer a {font-weight:400}
 /* Each channel's waveform is a native bus render in master time. */
 button:disabled {cursor:default}
 #download,.mix-head button {font-size:13px;letter-spacing:-.02em;border-radius:7px;min-height:32px}
-#download {padding:0 11px;box-shadow:var(--shadow)}
+#download {padding:0 11px;box-shadow:var(--shadow);white-space:nowrap}
 #download:hover {background:var(--soft)}
 .arrangement {--rail:177px;--height:42px;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);border-bottom:1px solid var(--line)}
 .mix-head,.channels>div {display:flex;justify-content:space-between;align-items:center;gap:5px;padding:0 12px 0 17px;border-right:1px solid var(--edge)}
@@ -195,12 +169,65 @@ button:disabled {cursor:default}
 /* Canvas and arrangement share the same timeline and transport. */
 .collaboration h2 {font-size:30px;font-weight:600;letter-spacing:-.05em;line-height:1.15}
 .collaboration>p {font-size:16px;letter-spacing:-.02em;color:var(--dim);margin:8px 0 22px}
-.audition {display:flex;align-items:center;gap:16px;padding:18px 24px;border-bottom:1px solid var(--line);background:var(--soft)}
+.audition {display:flex;align-items:center;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:var(--soft)}
 .request {flex:1;display:flex;align-items:flex-start;gap:10px;font-size:15px;line-height:1.45;letter-spacing:-.024em;text-wrap:pretty}
 .request svg {margin-top:3px;color:var(--dim)}
-.choices {display:flex;gap:5px}
+.canvas-page {--hover:light-dark(#f5f5f5,#252525);--control-shadow:var(--shadow);border-bottom:1px solid var(--line);container-type:inline-size}
+.canvas-page .slot {display:grid;grid-template-columns:1fr 1fr;gap:4cqw;padding:24px}
+.phrase,.sound {min-width:0}
+.module-title {display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.module-title h3 {margin:0;font-size:22px;font-weight:575;letter-spacing:-.043em;line-height:1.2}
+.module-title button,.wave-loop {height:29px;gap:5px;padding:0 8px;box-shadow:var(--shadow);border-radius:6px;font-size:12px;color:var(--dim)}
+.module-title button svg {width:14px;height:14px}
+.module-title button:enabled:hover {color:var(--ink);background:var(--hover)}
+.module-title button:disabled {opacity:.55}
+.module-title button[aria-pressed=true] {background:var(--wash);color:var(--active);box-shadow:inset 0 0 0 1px var(--signal)}
+.sound {display:flex;flex-direction:column}
+#editor {display:grid;align-items:center;flex:1}
+.canvas-page .slot #editor .dial-wheel {width:min(97%,138px);margin-top:7px}
+.canvas-page .slot #editor .dial-row {padding:0;gap:1.5cqw}
+.canvas-page .slot #editor .dial-range button {height:30px;color:var(--dim);border-radius:6px}
+.canvas-page .slot #editor .dial-range button:enabled:hover {color:var(--ink);background:var(--hover)}
+#scope {margin-top:18px}
+#scope figcaption {gap:10px}
+#scope figcaption div {display:flex;align-items:center;gap:13px;margin-right:auto}
+#scope figcaption div button {height:29px;font-size:14px;font-weight:520;letter-spacing:-.022em;color:var(--dim)}
+#scope figcaption div button:hover,#scope figcaption [aria-pressed=true]:not(.wave-loop) {color:var(--ink)}
+#scope figcaption div button[aria-pressed=true] {color:var(--ink);box-shadow:inset 0 -1.5px currentColor}
+#scope .visual-plot {height:clamp(96px,23cqw,123px)}
+#scope .visual-plot svg {stroke-linecap:butt}
+#scope .visual-cursor {transform:translateX(var(--position,-100%))}
+.sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#editor .space {position:relative;cursor:crosshair;touch-action:none;user-select:none;border:1px solid var(--edge);
+  height:clamp(184px,21cqw,218px);border-radius:8px;overflow:hidden;
+  background:radial-gradient(var(--edge) .9px,transparent 1px) center/14px 14px var(--soft)}
+#editor .pad {position:absolute;inset:30px 48px;touch-action:none}
+#editor .axis {position:absolute;z-index:1;pointer-events:none;background:var(--soft);color:var(--dim);font:11px var(--mono);padding:3px}
+#editor :is(.x0,.x1) {top:50%;transform:translateY(-50%)}
+#editor .x0 {left:4px}
+#editor .x1 {right:4px}
+#editor :is(.y0,.y1) {left:50%;transform:translateX(-50%)}
+#editor .y0 {bottom:3px}
+#editor .y1 {top:3px}
+#editor .ridge {width:100%;height:100%;color:var(--signal);stroke-width:1.05;pointer-events:none;mask-image:linear-gradient(to right,transparent,#000 10%,#000 90%,transparent)}
+#editor .hline,#editor .vline {position:absolute;pointer-events:none;opacity:.5}
+#editor .hline {top:var(--py);inset-inline:-48px;border-top:1px dashed}
+#editor .vline {left:var(--px);inset-block:-30px;border-left:1px dashed}
+#editor .grab {position:absolute;top:var(--py);left:var(--px);transform:translate(-50%,-50%);border-radius:50%;
+  width:19px;height:19px;border:3px solid white;box-shadow:0 2px 5px #0003,0 0 0 6px #0070f31c;background:var(--signal);cursor:grab}
+#editor .grab:before {content:'';position:absolute;inset:-12px}
+#editor .sequence {height:clamp(126px,14cqw,148px);border-radius:7px}
+#editor .sequence svg {stroke:none}
+#editor .sequence-column:nth-child(5) {border-right-color:var(--edge)}
+#editor .sequence-column:last-child {border:0}
+.accents {display:flex;gap:7px;padding-top:6px}
+.accents button {flex:1;font-size:12px;box-shadow:var(--shadow);border-radius:6px;height:31px}
+.accents button:hover {background:var(--soft)}
+.accents button[aria-pressed=true] {background:var(--wash);color:var(--active);box-shadow:inset 0 0 0 1px var(--signal)}
+.choices {display:flex;gap:7px}
 .choices button,.save {background:var(--paper);box-shadow:var(--shadow);border-radius:7px;padding:0 12px;min-height:35px;font-size:13px;letter-spacing:-.02em}
-.choices button::before {content:"";border-block:4px solid transparent;border-left:6px solid currentColor}
+.choices button {flex:1 1 auto;justify-content:flex-start;gap:9px}
+.choices button::before {content:attr(data-letter);font:11px var(--mono);color:var(--dim)}
 .choices button.kept::after {content:"✓";font-size:12px}
 .choices button[aria-pressed=true] {color:var(--active);background:var(--wash);box-shadow:inset 0 0 0 1px var(--signal)}
 .choices button:hover,.save:hover {color:var(--active)}
@@ -216,26 +243,67 @@ button:disabled {cursor:default}
   .collaboration>p {margin:0;font-size:15px}
   .demo {grid-column:1/-1;min-width:0}
 }
-@media(max-width:930px){
-  .audition {flex-wrap:wrap;justify-content:space-between;gap:12px}
-  .request {flex-basis:100%}
+@media(max-width:1000px){
+  .canvas-page .slot {grid-template-columns:1.13fr 1fr;gap:3cqw;padding:20px}
+  .choices button {font-size:12px;padding:0 7px;gap:5px}
+}
+@media(max-width:850px){
+  .canvas-page .slot {grid-template-columns:1fr;gap:20px}
+  .canvas-page .slot #editor .dial-wheel {width:min(92%,125px)}
+  .choices button {justify-content:center;min-height:38px;font-size:13px;gap:8px}
+  .sound {border-top:1px solid var(--line);padding-top:18px}
+  .module-title h3 {font-size:20px}
+  .audition {gap:10px;padding:12px 20px}
 }
 @media(max-width:610px){
   .collaboration h2 {font-size:25px}
   .collaboration>p {font-size:14px;margin:6px 0 17px}
-  .audition {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 6px;padding:14px 10px}
-  .request {grid-column:1/-1;font-size:14px;gap:7px}
-  .choices {display:grid;grid-template-columns:auto auto 1fr;gap:4px}
+  .audition {padding:12px 14px}
+  .request {font-size:14px;gap:7px}
+  .canvas-page .slot {padding:16px 14px;gap:16px}
+  .choices {gap:5px}
   .choices button,.save {min-height:36px;font-size:12px;line-height:1.2;padding:4px 7px;gap:4px}
+  .choices button::before,.choices button.kept::after {display:none}
   .save {min-width:36px}
   .save span {position:absolute;overflow:hidden;width:1px;height:1px;clip-path:inset(50%)}
-  .choices button::before {border-block-width:3px;border-left-width:5px}
-  .choices button.kept::after {display:none}
+  .save[aria-pressed=true] {color:var(--active)}
+  .canvas-page .slot #editor .dial-title {font-size:13px}
+  .canvas-page .slot #editor .dial-range button {font-size:11px;letter-spacing:-.025em;padding:0}
+  .canvas-page .slot #editor .dial-wheel {width:100%}
+  #scope {margin-top:14px}
+  #scope figcaption div {gap:10px}
+  #scope figcaption div button {font-size:13px}
+  #scope figcaption {gap:6px}
 }
 @media(max-width:380px){
   header .brand {font-size:16px}
   header .brand img {width:20px}
   nav {gap:8px;font-size:12px}
   .choices button {padding:4px;font-size:11px}
-  .choices button::before {display:none}
+  #scope figcaption span {display:none}
+  .canvas-page .slot #editor .dial-range button {font-size:10px}
+}
+
+#editor .sequence[data-shape=PianoRoll] {height:clamp(170px,20cqw,208px)}
+#editor .steps {display:grid;gap:20px}
+#editor .beats,#editor .cells {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(8px,1.3cqw,16px)}
+#editor .beat {display:grid;gap:10px}
+#editor .tiny {color:var(--dim);font:11px var(--mono)}
+#editor .cells {gap:4px}
+#editor .cell {position:relative;box-shadow:var(--shadow);border-radius:5px;height:68px;background:var(--soft)}
+#editor .cell span {position:absolute;inset:auto 25% 7px;height:3px;border-radius:2px;background:var(--edge)}
+#editor .cell:hover {background:var(--edge)}
+#editor [data-hit="1"],#editor .legend span:first-child:before {background:var(--ink)}
+#editor [data-hit="2"],#editor .legend span+span:before {background:var(--signal)}
+#editor .cell:not([data-hit="0"]) span {background:var(--paper)}
+#editor .cell[data-now] {outline:2px solid var(--signal);outline-offset:1px}
+/* The three groove presets already appear beside the waveform. */
+#editor .patterns {display:none}
+#editor .legend,#editor .legend span {display:flex;align-items:center;gap:7px;color:var(--dim);font-size:12px}
+#editor .legend {gap:18px}
+#editor .legend span:before {content:'';width:9px;height:9px;border-radius:2px}
+@container(max-width:480px) {
+  #editor .beats {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  #editor .beat {gap:5px}
+  #editor .cell {height:42px}
 }

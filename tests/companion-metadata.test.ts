@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startWorkspaceServer } from "../packages/sdk/src/dev/workspace-server.js";
 import { queryMetadata } from "../packages/sdk/src/dev/metadata.js";
-import { prepareProject } from "../packages/sdk/src/runtime.js";
+import { MetadataReader } from "../packages/sdk/src/dev/metadata-reader.js";
+import { nativeEnginePath, prepareProject } from "../packages/sdk/src/runtime.js";
 import { hz, ms, sine, standalone } from "../packages/sdk/src/index.js";
 
 test("workspace metadata binds parts, native spans and notes to the selected revision without opening audio", async () => {
@@ -113,6 +114,46 @@ test("metadata worker rejects altered provenance and pre-aborted requests", asyn
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 
+test("viewport bursts reuse one validated native snapshot and retire it on idle or IR replacement", async () => {
+  const root = await mkdtemp(join(tmpdir(), "audiocode-viewport-reader-"));
+  const previous = process.env.AUDIOCODE_ENGINE;
+  const reader = new MetadataReader();
+  try {
+    const make = (frequency: number) => prepareProject(standalone(sine(hz(frequency)), {
+      duration: ms(2000), executionContext: {projectRoot: root},
+    }));
+    const first = await make(220);
+    const second = await make(330);
+    const viewport = {startFrame: 0, endFrame: 96000};
+    const direct = await queryMetadata("grid", first.prepared, first.provenancePath, 48000, viewport, new AbortController().signal);
+    // Count launches while delegating every byte to the real engine.
+    const worker = join(root, "counting-engine");
+    const quoted = nativeEnginePath().replaceAll("'", "'\\''");
+    await writeFile(worker, `#!/bin/sh\nprintf . >> "$0.starts"\nexec '${quoted}' "$@"\n`, {mode: 0o700});
+    process.env.AUDIOCODE_ENGINE = worker;
+    const read = (signal = new AbortController().signal) =>
+      queryMetadata("grid", first.prepared, first.provenancePath, 48000, viewport, signal, reader);
+    const opening = read();
+    reader.close();
+    await assert.rejects(opening, {code: "CANCELLED"});
+    assert.deepEqual(await read(), direct);
+    assert.deepEqual(await read(), direct);
+    assert.equal(await readFile(worker + ".starts", "utf8"), ".");
+    await new Promise(resolve => setTimeout(resolve, 1150));
+    assert.deepEqual(await read(), direct);
+    assert.equal(await readFile(worker + ".starts", "utf8"), "..");
+    await writeFile(first.prepared.irPath, await readFile(second.prepared.irPath));
+    await assert.rejects(read(), {code: "STALE_COMPANION_QUERY"});
+    assert.equal(await readFile(worker + ".starts", "utf8"), "...");
+    await assert.rejects(read(AbortSignal.abort()), {code: "CANCELLED"});
+    await assert.rejects(reader.read(first.prepared, " ".repeat(16385), new AbortController().signal), {code: "RESOURCE_LIMIT"});
+  } finally {
+    reader.close();
+    if (previous === undefined) delete process.env.AUDIOCODE_ENGINE;
+    else process.env.AUDIOCODE_ENGINE = previous;
+    await rm(root, {recursive: true, force: true});
+  }
+});
 
 test("metadata timeout stays bounded and reports a structured error without command paths", async () => {
   const root = await mkdtemp(join(tmpdir(), "audiocode-metadata-timeout-"));
@@ -123,9 +164,19 @@ test("metadata timeout stays bounded and reports a structured error without comm
     await writeFile(worker, `#!${process.execPath}\nsetTimeout(() => {}, 30000);\n`);
     await chmod(worker, 0o700);
     process.env.AUDIOCODE_ENGINE = worker;
-    await assert.rejects(queryMetadata("grid", result.prepared, result.provenancePath, 48000,
-      {startFrame: 0, endFrame: 960}, new AbortController().signal),
-      {code: "COMPANION_QUERY_TIMEOUT", message: "metadata worker exceeded its 5-second deadline"});
+    const reader = new MetadataReader();
+    const read = (owner?: MetadataReader, signal = new AbortController().signal) =>
+      queryMetadata("grid", result.prepared, result.provenancePath, 48000,
+        {startFrame: 0, endFrame: 960}, signal, owner);
+    try {
+      const controller = new AbortController();
+      const pending = read(reader, controller.signal);
+      await assert.rejects(read(reader), {code: "RESOURCE_LIMIT"});
+      controller.abort();
+      await assert.rejects(pending, {code: "CANCELLED"});
+      await Promise.all([undefined, reader].map(owner => assert.rejects(read(owner),
+        {code: "COMPANION_QUERY_TIMEOUT", message: "metadata worker exceeded its 5-second deadline"})));
+    } finally { reader.close(); }
   } finally {
     if (previous === undefined) delete process.env.AUDIOCODE_ENGINE;
     else process.env.AUDIOCODE_ENGINE = previous;

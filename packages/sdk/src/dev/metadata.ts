@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { nativeEnginePath, type PreparedProject } from "../runtime.js";
 import { AudioCodeError } from "../units.js";
+import type { MetadataReader } from "./metadata-reader.js";
 
 export type MetadataKind = "parts" | "timeline" | "notes" | "grid" | "waveform";
 function run(file: string, args: readonly string[], input: string | undefined, signal: AbortSignal, timeoutMs = 5000): Promise<unknown> {
@@ -30,7 +31,9 @@ function run(file: string, args: readonly string[], input: string | undefined, s
 export async function queryMetadata(
   kind: MetadataKind, prepared: PreparedProject, provenancePath: string,
   sampleRate: number, input: Record<string, unknown>, signal: AbortSignal,
+  reader?: MetadataReader,
 ): Promise<unknown> {
+  if (kind === "parts" || kind === "waveform") reader?.close();
   if (kind === "parts") {
     if (Object.keys(input).length) throw new AudioCodeError("INVALID_COMPANION_QUERY", "part projection takes no viewport fields");
     const request = Buffer.from(JSON.stringify({irPath: prepared.irPath, projectHash: prepared.projectHash, provenancePath})).toString("base64url");
@@ -39,6 +42,7 @@ export async function queryMetadata(
   const allowed = new Set(kind === "waveform" ? ["startFrame", "endFrame", "sourceId", "kind", "bins"] : ["startFrame", "endFrame", ...(kind === "grid" ? [] : ["offset", "limit"]), ...(kind === "notes" ? ["sourceId", "sourceIds"] : [])]);
   if (Object.keys(input).some(key => !allowed.has(key))) throw new AudioCodeError("INVALID_COMPANION_QUERY", "unknown metadata query field");
   const query = {...input, version: `companion-${kind}-v1`, projectHash: prepared.projectHash, sampleRate};
+  if (reader && kind !== "waveform") return reader.read(prepared, JSON.stringify(query), signal);
   // Waveforms execute real source DSP, unlike parts and timing projections.
   // Native viewport/history/node-frame and memory limits bound this longer job;
   // disconnects still abort it and the server admits one worker per project.

@@ -14,4 +14,4 @@ pub(crate) use program::{InstrumentProgram, VoiceLifetime};
 pub(crate) use sample::{PreparedSampleEvent, SampleProgram};
 pub(crate) use sample_template::{SampleSource, SampleTemplate};
 pub(crate) use template::{VoiceTemplate, compile_voice_template};
-pub(crate) use voice::{NoteBinding, SubtractiveSpec, stable_voice_seed, voice_workspace_bytes};
+pub(crate) use voice::{NoteBinding, stable_voice_seed, voice_workspace_bytes};
