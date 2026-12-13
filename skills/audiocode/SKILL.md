@@ -9,6 +9,9 @@ Use the listener's brief. Ask what they want to hear if they haven't said.
 For a new track, get the listener to an original 2–4 bar sketch first.
 Open it as soon as it builds, before private auditions or arranging the song.
 
+Only run trusted projects. A local score and its imports run with the
+user’s permissions. Review unfamiliar code and scripts before running them.
+
 For an existing song, stay in its folder and use its installed package.
 Keep the same folder through revisions, even if the title changes.
 

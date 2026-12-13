@@ -13,7 +13,7 @@ const start = "<!-- audiocode:guidance ";
 const end = "<!-- /audiocode:guidance -->";
 const journalName = ".audiocode/guidance-transaction.json";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const guidanceTemplateVersion = 13;
+export const guidanceTemplateVersion = 14;
 export interface GuidanceIdentity { packageVersion: string; buildIdentity: string; docIdentity: string; nativeIdentity: string; templateVersion: number }
 interface Metadata extends GuidanceIdentity { schemaVersion: 1; bodyHash: string }
 interface Transaction { schemaVersion: 1; planId: string; root: string; before: string | null; after: string; identity: GuidanceIdentity; skill: unknown; state: "pending" | "applied" | "rolled-back" }
@@ -56,6 +56,9 @@ export const firstPreview = {
 
 export function guidanceBody(): string {
   return `## Installed AudioCode guidance
+
+Only run trusted projects. A local score and its imports run with the
+user’s permissions. Review unfamiliar code and scripts before running them.
 
 ### First preview
 

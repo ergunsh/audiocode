@@ -15,7 +15,7 @@ extension point is a bus or master effect. The score still defines each
 instrument in TypeScript.
 
 Build this branch from source with the [commands below](#build-from-source).
-The npm release and the standard agent setup use AudioCode 0.1.2, which
+The npm release and the standard agent setup use AudioCode 0.1.3, which
 doesn't include this experiment.
 
 From the built checkout, run one example and press **Play**.
@@ -34,6 +34,9 @@ The examples include compiled processors. To write a new one, run
 guide with `node dist/cli.js docs dsp --json`.
 
 ## Start with your agent
+
+**Only run projects you trust.** Building, previewing or rendering a local
+score runs its TypeScript and imports with your account’s permissions.
 
 Paste this into your coding agent in an empty folder.
 
@@ -59,7 +62,7 @@ song keeps its own pinned version and bundled guide.
 
 ## Start a project
 
-[AudioCode 0.1.2](https://www.npmjs.com/package/audiocode/v/0.1.2) is an
+[AudioCode 0.1.3](https://www.npmjs.com/package/audiocode/v/0.1.3) is an
 early preview. Use Node.js 24+ and npm on macOS (Intel or Apple silicon)
 or Linux (x64 or arm64, glibc 2.35+ with libstdc++6). The package includes
 the native engine and listening companion.
@@ -68,7 +71,7 @@ For manual setup, replace `night-ferry` with an unused folder name
 based on your song title.
 
 ```sh
-npx --yes audiocode@0.1.2 init night-ferry --json
+npx --yes audiocode@0.1.3 init night-ferry --json
 cd night-ferry
 npm run dev
 ```
@@ -193,9 +196,17 @@ Use [GitHub Issues](https://github.com/ergunsh/audiocode/issues) to report
 problems. Include the OS, Node version and a small example. Omit private
 listening links, credentials and any music you cannot share.
 
+## Security
+
+[Report a vulnerability privately](https://github.com/ergunsh/audiocode/security/advisories/new).
+Keep local preview links and the contents of `.audio` private.
+
 ## License
 
 [MIT](LICENSE). Third-party licenses are collected in
 `dist/THIRD_PARTY_NOTICES.txt` at build time. See the [sample credits](stock/README.md)
 for the CC0 recordings and the [stretch adapter](engine/crates/stretch/README.md)
 for Signalsmith acknowledgements.
+
+For AudioCode 0.1.0 through 0.1.2, see the
+[corrected third-party notices](https://audiocode.dev/THIRD_PARTY_NOTICES-0.1.0-0.1.2.txt).

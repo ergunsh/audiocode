@@ -6,4 +6,18 @@ The included MIT license is copied verbatim from its upstream license revision,
 The npm metadata declares MIT, but its `gitHead` is unavailable on GitHub;
 the pinned upstream notice supplies the omitted text and attribution.
 The notices generator requires this version and includes the text in the
-distributable. Other notices come from installed packages and vendored sources.
+distributable.
+
+## shadcn/ui
+
+The companion adapts [shadcn/ui components](https://github.com/shadcn-ui/ui/tree/c666d3cf934de461faf5ebfb24717cf06ab3bbd5/apps/v4/registry/new-york-v4/ui)
+under `packages/companion/src/components/ui` and uses the mobile hook.
+[shadcn-ui-LICENSE](shadcn-ui-LICENSE) preserves the
+[upstream MIT notice](https://github.com/shadcn-ui/ui/blob/c666d3cf934de461faf5ebfb24717cf06ab3bbd5/LICENSE.md).
+The revision identifies the notice checked for this release. The generator
+includes it in the package and web notices.
+
+## Generated browser code
+
+The notices include Vite and Rolldown for their generated browser helpers
+and TypeScript's supplemental notices for the compiler used by the web player.

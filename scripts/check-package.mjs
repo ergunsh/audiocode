@@ -37,6 +37,10 @@ for (const target of targets) {
 for (const name of ['LICENSE', 'dist/index.js', 'dist/index.d.ts', 'dist/dev/companion/index.html', 'dist/THIRD_PARTY_NOTICES.txt']) {
   assert((await readFile(name)).length > 0, `missing package artifact: ${name}`);
 }
+const notices = await readFile('dist/THIRD_PARTY_NOTICES.txt', 'utf8');
+for (const required of ['Copyright (c) 2023 shadcn', 'ThirdPartyNoticeText.txt', '## vite@', '## rolldown@', 'THIRD-PARTY-LICENSE']) {
+  assert(notices.includes(required), `missing bundled notice: ${required}`);
+}
 assert((await readFile('dist/cli.js', 'utf8')).startsWith('#!/usr/bin/env node'));
 for (const name of pkg.bundleDependencies) {
   const installed = JSON.parse(await readFile(`node_modules/${name}/package.json`, 'utf8'));
