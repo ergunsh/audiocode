@@ -12,8 +12,8 @@ const groups = [...new Set(sounds.map(sound => sound.name.split("/")[0]!))];
 
 // A search can lead directly to an editable score, even without importing a kit.
 export const stockRecipes = [
-  { title: "Hard techno kick", file: "hard-techno.ts", tags: "ingredients club hardtechno industrial rumble punch offbeat bass tail" },
-  { title: "Gabber kick", file: "gabber.ts", tags: "ingredients club hardcore hardstyle distorted distortion pitch dive rasp attack tail" },
+  { title: "Hammer · layered kick", file: "hammer.ts", tags: "ingredients club hard techno kick hardtechno industrial rumble punch offbeat bass tail" },
+  { title: "Rivet · pitched tail", file: "rivet.ts", tags: "ingredients club gabber kick hardcore hardstyle distorted distortion pitch dive rasp attack tail" },
   { title: "Metal and wood", file: "percussion.ts", tags: "ingredients percussion breakbeat sub bass snare hat metallic noise wire steel" },
   { title: "Side Street", file: "stock.ts", tags: "club hands keys bass tone air piano house jazz sax" },
   { title: "Neap Tide", file: "tide.ts", tags: "dust hands keys bass tone air ambient downtempo piano harp" },

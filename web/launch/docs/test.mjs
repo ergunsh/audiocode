@@ -56,6 +56,14 @@ export async function checkArticles(origin) {
   for (const target of targets) assert(anchors.has(target), target);
   for (const file of recipes) assert(paths.has(`/docs/recipes/${parse(file).name}/`), file);
   const index = await (await fetch(origin + '/docs/search.json')).json();
+  assert.doesNotMatch(JSON.stringify(index), /hard[- ]techno|gabber/i);
+  for (const [old, current] of [['hard-techno', 'hammer'], ['gabber', 'rivet']]) {
+    const alias = origin + '/docs/recipes/' + old;
+    const target = '/docs/recipes/' + current;
+    assert(paths.has(target + '/'));
+    assert((await (await fetch(alias + '/')).text()).includes(`content="0;url=${target}/"`));
+    assert.equal(await (await fetch(alias + '.md')).text(), await (await fetch(origin + target + '.md')).text());
+  }
   const urls = new Set(index.map(entry => entry.url));
   for (const path of paths) assert(urls.has(path), path);
   for (const url of urls) assert(paths.has(url) || anchors.has(url), url);

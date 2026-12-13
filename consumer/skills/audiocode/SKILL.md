@@ -62,9 +62,10 @@ Once the last revision is playable and checked, run
 
 ## Develop the music in the open preview
 
-Use the local `docs --json` and `docs <topic-or-symbol> --json`. Read
-`docs sound-design --json`, search `samples stock` by style or role and
-import suitable hits with `samples add`. Develop the arrangement and mix.
+Use the local `docs --json` and `docs <topic-or-symbol> --json`. For a new
+track, read `docs sound-design --json` and design the sound of the part
+that defines the sketch. Audition it in the loop before expanding the
+arrangement. Use `samples stock` and `samples add` for useful ingredients.
 Check and build each playable revision and verify the same preview updates.
 
 Use `npm run audition -- 1 2` and listen in stereo. When given local audio,

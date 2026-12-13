@@ -124,7 +124,7 @@ async function checkLaunch() {
     const trial = localSkill(skill, '/tmp/AudioCode trial.tgz');
     assert.match(trial, /audiocode init "\$slug" --package '\/tmp\/AudioCode trial\.tgz' --offline --json/);
     assert.match(skill, /audiocode@latest init "\$slug" --json/);
-    assert.match(skill, /AGENTS\.md[\s\S]*npx --no-install audiocode docs --json[\s\S]*Canvas/);
+    assert.match(skill.replace(/\s+/g,' '), /AGENTS\.md.*Play.*npx --no-install audiocode docs sound-design --json.*Audition.*arrangement.*Canvas/);
     // verify-agent-init checks the detailed Canvas workflow in the generated AGENTS.md.
     assert(!skill.includes('--package') && !skill.includes('skill-install.json'));
     // A real drag catches user-select:all, which a scripted selection bypasses.

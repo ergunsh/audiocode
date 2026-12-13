@@ -94,11 +94,17 @@ check playback immediately. The project includes agent guidance and a pinned
 local package. Keep its hidden files.
 
 - [Writing music with an agent](consumer/README.md)
-- [Choosing a sound](consumer/topics/sound-design.md)
+- [Designing a sound](consumer/topics/sound-design.md)
 - [Preview and playback](consumer/topics/dev.md)
 - [Optional project skill](consumer/skills.md)
 - [Stock samples and credits](stock/README.md)
 - [Examples](examples/)
+
+While the first sketch loops, try shaping the sound that defines it.
+Search for ingredients with `npx --no-install audiocode samples stock kick attack`.
+See how to [layer a kick](consumer/recipes/hammer.ts) or
+[shape a pitched tail](consumer/recipes/rivet.ts). Compare the same bars
+before extending the arrangement.
 
 ## Preview the website
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Marked } from 'marked';
 import { build } from 'vite';
@@ -104,6 +104,14 @@ export async function buildDocs(site, base) {
     await writeFile(resolve(site, '.' + alternate), markdown.trimEnd() + '\n');
   }
   await writeFile(resolve(outDir, 'search.json'), JSON.stringify(search));
+  // Keep old bookmarks and Markdown links working outside the current index.
+  for (const [old, current] of [['hard-techno', 'hammer'], ['gabber', 'rivet']]) {
+    const alias = resolve(outDir, 'recipes', old);
+    await mkdir(alias, { recursive: true });
+    await writeFile(resolve(alias, 'index.html'),
+      `<!doctype html><meta http-equiv="refresh" content="0;url=/docs/recipes/${current}/"><a href="/docs/recipes/${current}/">Open recipe</a>`);
+    await copyFile(resolve(outDir, 'recipes', current + '.md'), alias + '.md');
+  }
   console.log(`Built ${pages.length} documentation pages and Markdown alternatives.`);
 }
 

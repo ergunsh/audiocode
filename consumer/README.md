@@ -4,8 +4,9 @@ For a new song, adapt the [two-bar sketch](recipes/sketch.ts) or starter
 to the brief. Run `npm run check` and `npm run build`. Immediately open the
 [visible preview](topics/dev.md) and tell the listener they can press Play
 and loop the idea. Keep writing in the same tab without waiting for feedback.
-Now refine the [sound](topics/sound-design.md), browse [stock sounds](topics/samples.md)
-and develop the arrangement. Export when requested.
+Now [design the defining sound](topics/sound-design.md) in the loop before
+developing the arrangement. Use [stock sounds](topics/samples.md) where
+they fit. Export when requested.
 
 For a listener who wants hands-on sound choices, offer a
 [Canvas](topics/foundations.md#listening-canvas) alongside the score.

@@ -7,15 +7,15 @@ Use the installed CLI in the project. No network or account is required.
 ```sh
 npx --no-install audiocode samples stock
 npx --no-install audiocode samples stock piano C4
-npx --no-install audiocode samples stock hard techno kick
+npx --no-install audiocode samples stock kick attack
 npx --no-install audiocode samples stock ingredients A1
 npx --no-install audiocode samples add club keys/grand
 ```
 
 `stock` returns sounds, matching editable score paths in `recipes`, the WAV
 directory and a local browser path. Search matches all words across names,
-descriptions, root notes and tags. Search by role, such as `kick attack`,
-or style, such as `gabber`. The browser plays the original WAVs, offers
+descriptions, root notes and tags. Search by role, style or pitch.
+The browser plays the original WAVs, offers
 the scores and copies sound selections into a music request. Previewing
 leaves the project alone.
 

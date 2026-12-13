@@ -58,7 +58,7 @@ try {
  const ready=await call(['init',target,'--resume','--offline','--yes','--json']); assert.equal(ready.state,'ready');
  assert.match(await readFile(join(target,'audiocode.project.ts'),'utf8'),/Preserve this authored comment/);
  const {recipe,steps}=ready.firstPreview;
- assert.equal(ready.templateVersion,10);
+ assert.equal(ready.templateVersion,11);
  assert.equal(recipe,'node_modules/audiocode/dist/agent-docs/recipes/sketch.ts');
  assert.match(await readFile(join(ready.commandDirectory,recipe),'utf8'),/export const songTitle/);
  assert.equal(steps.length,5);
@@ -70,6 +70,8 @@ try {
  const managed=await readFile(join(target,'AGENTS.md'),'utf8');
  assert(managed.includes(steps.map((step,i)=>`${i+1}. ${step}`).join('\n')));
  assert.match(steps[4],/audiocode progress before you audition/);
+ assert.match(steps[4],/For a new track, design .*loop before .*arrangement/);
+ assert.match(managed.replace(/\s+/g,' '),/docs sound-design --json.*synthesis.*sampled layers.*same bars.*samples stock/);
  assert.match(managed,/audiocode progress "[^"]+"[\s\S]*export const takeNote[\s\S]*audiocode progress --done/);
  assert(managed.indexOf(steps[4])<managed.indexOf('npm run audition'));
  assert.equal(await stat(join(target,'.audio/dev-instance')).catch(()=>null),null);

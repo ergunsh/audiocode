@@ -21,6 +21,7 @@ try{
   assert.match(skillText.replace(/\s+/g,' '),/original 2–4 bar sketch.*before private auditions/i);
   assert.match(skillText.replace(/\s+/g,' '),/audiocode progress "[^"]+".*export const takeNote.*audiocode progress --done/);
   assert.match(skillText.replace(/\s+/g,' '),/firstPreview.*npm run check.*npm run build.*Play.*loop.*without waiting.*audition/i);
+  assert.match(skillText.replace(/\s+/g,' '),/Play.*without waiting.*docs sound-design --json.*design .*Audition .*loop before .*arrangement/);
  }
  mark('bootstrap-and-installed-skills-open-original-sketch-before-private-audition');
  assert.match(source.replace(/\s+/g,' '),/working title.*unused kebab-case.*songTitle.*same folder through revisions/);

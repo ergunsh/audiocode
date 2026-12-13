@@ -17,7 +17,7 @@ const sections = {
   'Make music': {
     foundations: 'Foundations and Canvas',
     authoring: 'Write a track',
-    'sound-design': 'Choose a sound',
+    'sound-design': 'Design a sound',
     patterns: 'Rhythm and harmony',
     arrangement: 'Arrangement',
     synthesis: 'Synthesis',
@@ -51,8 +51,8 @@ const recipes = {
   'Sample-based tracks': {
     'stock.ts': 'Side Street · jazz house',
     'tide.ts': 'Neap Tide · ambient',
-    'hard-techno.ts': 'Hammer · hard techno',
-    'gabber.ts': 'Rivet · gabber',
+    'hammer.ts': 'Hammer · layered kick',
+    'rivet.ts': 'Rivet · pitched tail',
     'percussion.ts': 'Metal and wood · percussion',
     'samples.ts': 'Stretch a sample',
     'prepare-sample.mjs': 'Prepare the sample',

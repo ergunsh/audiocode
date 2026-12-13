@@ -32,8 +32,9 @@ Read the song's AGENTS.md and README.md. For a new track, follow
    open a visible preview as described in AGENTS.md. Confirm the song
    and Play control. Tell the listener they can press Play and loop it.
 3. Keep the same tab and server running. Continue without waiting for
-   feedback. Now use `npx --no-install audiocode docs --json` for deeper
-   sound design, audition, arrangement and mixing. Check the live revision.
+   feedback. For a new track, use `npx --no-install audiocode docs sound-design --json`
+   to design the sound that defines the sketch. Audition it in the loop
+   before expanding the arrangement. Check the live revision.
 
 When the installed guide supports progress, send a short musical update with
 `npx --no-install audiocode progress "Shaping the bass"` as soon as the

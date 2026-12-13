@@ -1,9 +1,27 @@
-# Choose a sound in the music
+# Design a sound for the track
 
 For a new track, [open the original sketch](authoring.md) before exploring
-sounds or running private auditions. Give each defining part a job you
-can hear. A sound might answer the bass in the gap before the next kick. Use
-the listener's reference to choose what to try before extending the arrangement.
+sounds or running private auditions. While the sketch loops, choose the
+part that gives the music its identity. Design its sound as part of the
+first draft, even when the listener only described a mood or genre.
+
+## Shape the defining part
+
+Translate the brief into an audible detail. What starts the note, what
+holds it together, and what changes as it fades? For a rhythm-led track
+that might be how a kick gives way to the bass. For a sustained chord
+it might be how the voices drift apart.
+
+Build that detail into a [new instrument](#build-or-isolate-a-part) or
+shape sampled layers with different envelopes, tuning or processing.
+Use the recipes for techniques. Choose the sources and timing for this
+particular phrase. Keep stock sounds that already fit the music and
+honor any instruments or recordings the listener requested.
+
+[Compare the same bars](#hear-the-same-bars-after-an-edit) with the
+groove playing. Hold the notes and backing steady so you can judge the
+sound. Adjust what gets lost or sticks out, then develop the arrangement.
+Use the take note to point out the audible change.
 
 If the listener wants to explore, let them try the sound in context.
 Compose a [listening Canvas](foundations.md#listening-canvas) around the
@@ -11,9 +29,11 @@ musical question. The listener can combine changes across the score, save
 several variations and compare them by ear. [Window Seat](../recipes/variations.ts)
 uses a pad, texture switches, harmony options, a melody grid and a curve.
 
+## Find ingredients
+
 The starter sounds are placeholders. Search the [offline library](samples.md)
 by style and role. For example, run
-`npx --no-install audiocode samples stock gabber kick`. Read the matching
+`npx --no-install audiocode samples stock kick tail`. Read the matching
 score in `recipes` and choose the layers yourself. Run its line 2 import
 command with the installed CLI if you copy the score into the project.
 The first bar of each kick study is a reference. Use the rebuilt sound in
@@ -25,10 +45,10 @@ Start with one attack and one body. Listen with the bass playing. If the
 attack disappears under distortion, route it around the distortion. If
 the next hit loses weight, shorten the tail. Change one layer at a time.
 
-- [Hard techno](../recipes/hard-techno.ts) cuts `club/drive` short, adds
+- [Hammer](../recipes/hammer.ts) cuts `club/drive` short, adds
   `ingredients/skin` and moves `ingredients/pulse` behind the hit. Adjust
   `off` to place the swell and the `concrete` send to change the room.
-- [Gabber](../recipes/gabber.ts) holds `tick` and `punch` fixed while
+- [Rivet](../recipes/rivet.ts) holds `tick` and `punch` fixed while
   the body changes. Edit the sine's pitch curve and `level` for a new
   drop and decay, or play `ingredients/dive` and `ingredients/rasp`
   together at the same pitch. Try less rasp before raising drive. The

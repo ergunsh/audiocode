@@ -28,12 +28,12 @@
   },
   {
     "id": "sound-design",
-    "summary": "Layer ingredients for hard techno and gabber kicks or percussion, compare bars and isolate instruments",
+    "summary": "Design an instrument for the sketch, shape sampled layers and compare the same bars in context",
     "modules": [],
     "examples": [
       "recipes/passage.mjs",
-      "recipes/hard-techno.ts",
-      "recipes/gabber.ts",
+      "recipes/hammer.ts",
+      "recipes/rivet.ts",
       "recipes/percussion.ts",
       "recipes/palette.ts",
       "recipes/audition.mjs"

@@ -13,7 +13,7 @@ const start = "<!-- audiocode:guidance ";
 const end = "<!-- /audiocode:guidance -->";
 const journalName = ".audiocode/guidance-transaction.json";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const guidanceTemplateVersion = 12;
+export const guidanceTemplateVersion = 13;
 export interface GuidanceIdentity { packageVersion: string; buildIdentity: string; docIdentity: string; nativeIdentity: string; templateVersion: number }
 interface Metadata extends GuidanceIdentity { schemaVersion: 1; bodyHash: string }
 interface Transaction { schemaVersion: 1; planId: string; root: string; before: string | null; after: string; identity: GuidanceIdentity; skill: unknown; state: "pending" | "applied" | "rolled-back" }
@@ -50,7 +50,7 @@ export const firstPreview = {
     "Run npm run check and npm run build. Fix errors, then immediately open a visible preview.",
     "For an in-app tab run npm run dev -- --no-open and open its one-use URL with visible: true. Otherwise npm run dev opens the system browser.",
     "Confirm the song and enabled Play control. Tell the listener they can press Play and loop the sketch.",
-    "Keep the same tab and server running. Continue without waiting for feedback. Send a short musical update with npx --no-install audiocode progress before you audition, design sounds, arrange and mix.",
+    "Keep the same tab and server running. Continue without waiting for feedback. Send a short musical update with npx --no-install audiocode progress before you audition. For a new track, design the sound of the defining part in this loop before extending the arrangement.",
   ],
 } as const;
 
@@ -88,9 +88,13 @@ is unavailable. Never delay opening the preview to send progress.
 
 Use this project's installed CLI. Run \`npx --no-install audiocode docs --json\`
 and look up only the topics or symbols you need. For a new track, read
-\`npx --no-install audiocode docs sound-design --json\`. Find sounds with
-\`npx --no-install audiocode samples stock\` and import suitable groups or
-individual hits with \`samples add\`. Choose them yourself unless asked.
+\`npx --no-install audiocode docs sound-design --json\`. Choose the part
+someone would recognize and decide how it should feel from the brief.
+Build a voice for it with synthesis or shape sampled layers into a new
+sound. Give it a distinct attack, body or movement. Compare it with the
+sketch over the same bars, then refine it in the mix. Keep stock sounds
+that fit. Find ingredients with \`npx --no-install audiocode samples stock\`
+and import them with \`samples add\`. Respect requested sounds and samples.
 Name the parts the listener can point to. Save playable revisions, check
 and build again, and verify the same preview updates.
 

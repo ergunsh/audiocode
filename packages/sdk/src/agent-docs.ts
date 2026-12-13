@@ -2,6 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { semanticHash } from "./canonical.js";
+import { stockRecipes } from "./stock.js";
 import { AudioCodeError } from "./units.js";
 
 interface Family {
@@ -83,8 +84,12 @@ export async function lookupAgentDocs(topic?: string, search?: string): Promise<
   const identity = { schemaVersion: 1, packageVersion: manifest.packageVersion, buildIdentity: manifest.buildIdentity, docIdentity: manifest.docIdentity };
   if (search !== undefined) {
     const query = search.toLowerCase();
+    const recipes = stockRecipes.filter(r => `${r.title} ${r.tags}`.toLowerCase().includes(query));
     const matches = [
-      ...index.families.filter(f => `${f.id} ${f.summary} ${f.symbols.join(" ")}`.toLowerCase().includes(query)).map(f => ({ kind: "topic", name: f.id, summary: f.summary })),
+      ...index.families.filter(f =>
+        `${f.id} ${f.summary} ${f.symbols.join(" ")}`.toLowerCase().includes(query)
+        || recipes.some(r => f.examples.includes(`recipes/${r.file}`))
+      ).map(f => ({ kind: "topic", name: f.id, summary: f.summary })),
       ...symbols.filter(s => s.name.toLowerCase().includes(query)).map(s => ({ kind: "symbol", name: s.name, family: s.family })),
     ];
     return { ok: true, ...identity, matches: matches.slice(0, 20), total: matches.length, truncated: matches.length > 20 };

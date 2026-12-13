@@ -87,7 +87,7 @@ try {
  assert.equal((await call(['samples','stock','unheard-of'])).sounds.length, 0);
  const browser = await readFile(stock.browser, 'utf8');
  for (const {name} of stock.sounds) assert(browser.includes('"' + name + '"'));
- const studies = new Map([['hard-techno.ts', [155,4]], ['gabber.ts', [180,6]], ['percussion.ts', [132,4]]]);
+ const studies = new Map([['hammer.ts', [155,4]], ['rivet.ts', [180,6]], ['percussion.ts', [132,4]]]);
  const scores = ['stock.ts','tide.ts', ...studies.keys()];
  assert.deepEqual(stock.recipes.map(r => r.path).sort(), scores.map(file => join(index.root,'recipes',file)).sort());
  for (const {path} of stock.recipes) {
@@ -95,9 +95,9 @@ try {
   assert(browser.includes('data:text/plain;charset=utf-8,' + encodeURIComponent(source)), path);
  }
  for (const [query, name, file] of [
-  ['Hard Techno Kick', 'ingredients/pulse', 'hard-techno.ts'],
-  ['hard-techno kick', 'ingredients/skin', 'hard-techno.ts'],
-  ['gabber kick', 'ingredients/rasp', 'gabber.ts'],
+  ['Hard Techno Kick', 'ingredients/pulse', 'hammer.ts'],
+  ['hard-techno kick', 'ingredients/skin', 'hammer.ts'],
+  ['gabber kick', 'ingredients/rasp', 'rivet.ts'],
   ['metallic hat', 'ingredients/steel', 'percussion.ts'],
  ]) {
   const found = await call(['samples','stock',...query.split(' ')]);
@@ -110,7 +110,11 @@ try {
  assert.deepEqual(layers.sounds.filter(s => s.rootNote).map(s => [s.name, s.rootNote]), [
   ['ingredients/dive','A1'], ['ingredients/rasp','A1'], ['ingredients/pulse','F1'], ['ingredients/sub','A1'],
  ]);
- assert((await call(['docs','--search','gabber'])).matches.some(m => m.name === 'sound-design'));
+ for (const query of ['gabber','hard techno','Hammer','Rivet']) {
+  const {matches}=await call(['docs','--search',query]);
+  assert.equal(matches.filter(m=>m.name==='sound-design').length,1,query);
+ }
+ assert.doesNotMatch(JSON.stringify(index.index.families),/hard[- ]techno|gabber/i);
  assert.equal((await call(['samples','add','club','../stock'],1)).error.code, 'MISSING_SAMPLE');
  assert.equal((await call(['samples','add'],1)).error.code,'INVALID_COMMAND');
  assert.equal((await call(['samples','stock','--unknown','foo'],1)).error.code,'INVALID_COMMAND');

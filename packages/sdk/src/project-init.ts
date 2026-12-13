@@ -13,7 +13,7 @@ import { AudioCodeError } from "./units.js";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const metadataName = ".audiocode/init.json";
 const archiveName = ".audiocode/audiocode.tgz";
-const templateVersions = [10, 9, 8, 7, 6, 5, 4, 3] as const;
+const templateVersions = [11, 10, 9, 8, 7, 6, 5, 4, 3] as const;
 interface InitState {
   schemaVersion: 1;
   templateVersion: typeof templateVersions[number];

@@ -58,7 +58,9 @@ Tell the listener they can press Play and loop it while you keep writing.
 Use the same tab for private audition follow-up, sound design and arrangement.
 On resume, preserve existing music. A pending install omits `firstPreview`.
 Template 10 adds [live progress](topics/dev.md#keep-listeners-informed)
-between saves. Send the first update after opening the preview.
+between saves. Send the first update after opening the preview. Template 11
+asks the agent to [design the defining sound](topics/sound-design.md) in
+that loop before extending a new track.
 
 ### Setup and recovery
 

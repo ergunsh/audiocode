@@ -6,7 +6,7 @@ kit and a piano. See the [sample guide](../consumer/topics/samples.md).
 
 ## Ingredients
 
-Run `audiocode samples stock gabber kick` for matching layers and an editable
+Run `audiocode samples stock pitch dive` for matching layers and an editable
 score. Import a pair with `audiocode samples add ingredients/dive ingredients/rasp`
 or use `audiocode samples add ingredients` for all twelve. The two A1 layers
 share a pitch dive. Start them together and change their notes together.
