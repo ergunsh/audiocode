@@ -4,15 +4,39 @@ Make music with your coding agent. Describe a track, listen in the local
 companion and ask for changes. Your agent writes the music in TypeScript.
 The native engine renders the score and exports a stereo 24-bit WAV on request.
 
-> Make an eight-bar house groove with a round bass and a glassy melody.
-> Give the sections names and open the preview.
+## Start with your agent
+
+Paste this into your coding agent in an empty folder.
+
+```text
+Run `npx skills use ergunsh/audiocode` and follow the instructions it returns. Make a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me.
+```
 
 Press **Play**. Then try “Keep the bass. Drop the melody an octave in the
 second half.” The same preview picks up the revision.
 
-## Try it from source
+## Terminal setup
 
-This is an early source release. The public npm package is pending.
+[AudioCode 0.1.0](https://www.npmjs.com/package/audiocode/v/0.1.0) is an
+early preview. Use Node.js 24+ and npm on macOS (Intel or Apple silicon)
+or Linux (x64 or arm64, glibc 2.35+ with libstdc++6). The package includes
+the native engine and listening companion.
+
+In an empty directory, ask your agent to run the following command and
+follow the generated project’s AGENTS.md.
+
+```sh
+npx --yes audiocode@0.1.0 init my-track --json
+```
+
+Open **my-track** in your coding agent and ask for a track.
+To hear the starter immediately, run `npm run dev` inside **my-track**.
+For options, try “Keep the bass and drums. Give me three ways to play
+the hook in Canvas.” Press **Save variation** and tell the agent which
+version to keep.
+
+## Build from source
+
 Use Node.js 24+ with npm, Rust with Cargo, and a C++14 compiler. Target
 platforms are macOS on Intel or Apple silicon and Linux on x64 or arm64
 with glibc 2.35+ and libstdc++6.
@@ -28,8 +52,7 @@ cd ../my-track
 npm run dev
 ```
 
-Open the new **my-track** folder in your coding agent and paste the request
-above. Keep the companion open. It starts with a short example so you can
+Open the new **my-track** folder in your coding agent and describe the music. Keep the companion open. It starts with a short example so you can
 check playback immediately. The project includes agent guidance and a pinned
 local package. Keep its hidden files.
 
@@ -42,25 +65,26 @@ local package. Keep its hidden files.
 
 ## Preview the website
 
-From the repository root after building, add the WebAssembly target.
-For local use before the npm release, supply the archive from your own build.
+After building the project, add the WebAssembly target.
 
 ```sh
 rustup target add wasm32-unknown-unknown
 npm run build:launch
-npm pack
-AUDIOCODE_PREVIEW_ARCHIVE="$PWD/audiocode-0.1.0.tgz" npm run preview:launch
+npm run preview:launch
 ```
 
-Open the printed loopback address. Play **Blue Hour**, switch to **Add melody**
-and open the demo to hear individual parts. **Copy prompt** gives your agent
-a complete music request and a one-time skill command. Use it on the same
-machine in a new folder. The Terminal option starts an installed Codex CLI
-or Claude Code. The first run of `npx skills` may ask to install the skills CLI.
-Your own agent handles generation and any model usage.
+Open the printed loopback address. Play Night Ferry, Neap Tide or Side
+Street and select **Show score** to see its TypeScript. **Open demo** plays
+Blue Hour in a browser with per-part controls, a read-only score and WAV
+export. **Copy prompt** gives your agent a music request and a one-time
+skill command. The Terminal tab starts an installed Codex CLI or Claude Code.
+The first run may ask to install the skills CLI. Your own agent handles
+generation and model usage.
 
-The private rehearsal uses the local archive only on loopback. The standalone
-static output in `web/launch/dist` expects the public npm release.
+To try a local build, run `npm pack` and set `AUDIOCODE_PREVIEW_ARCHIVE`
+to the absolute tarball path when starting the preview. The override works
+on the same machine. Open the preview with `?local=1` to use the archive.
+The default copyable prompt always uses the public GitHub skill.
 
 ## Development
 

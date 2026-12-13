@@ -33,5 +33,11 @@ If a tab cannot connect, get a new link with
 `npx --no-install audiocode dev-attach audiocode.project.ts --json` on the same
 server. Leave it running. Tell the listener where to press Play.
 
-Save their revisions in the song and verify that the same preview updates.
+If they ask for options, use the installed foundations guide to build an
+auditionCanvas with named choices. Loop the requested passage and keep
+unrelated parts fixed. Let the listener audition the options and save a
+variation. When asked to apply it, read the matching Canvas receipt and
+check the project, source hash and chosen values before updating the song.
+
+Save their requested revisions and verify that the same preview updates.
 Preserve the parts they liked. Export a WAV only if requested.

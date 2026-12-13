@@ -92,15 +92,16 @@ async function checkLaunch() {
     const {skills} = await (await fetch(directory + 'index.json')).json();
     assert.deepEqual(skills.map(s => [s.name, s.files]), [['audiocode', ['SKILL.md']]]);
     const skill = await (await fetch(directory + 'audiocode/SKILL.md')).text();
-    assert.equal(skill, await readFile('web/launch/audiocode/SKILL.md', 'utf8'));
+    assert.equal(skill, await readFile('skills/audiocode/SKILL.md', 'utf8'));
     assert(!skill.includes('--package') && !skill.includes('skill-install.json'));
     // Capture the browser's clipboard call without changing the user's clipboard.
     await evaluate(`Object.defineProperty(navigator,'clipboard',{value:{
       async writeText(text){window.copied=text;}
     }}) && true`);
     await browser('click','#copy');
-    const command = 'npx skills use ' + origin;
+    const command = 'npx skills use ergunsh/audiocode';
     const prompt = await evaluate('window.copied');
+    assert((await readFile('README.md', 'utf8')).includes('\n'+prompt+'\n'), 'README must contain the exact copied prompt');
     assert(prompt.includes(command) && prompt.includes('house track') && prompt.includes('preview'));
     await browser('click','#terminal');
     await browser('click','#copy');
@@ -114,32 +115,38 @@ async function checkLaunch() {
     await evaluate('navigator.clipboard.writeText=async()=>{throw Error("unavailable")}');
     await browser('click','#copy');
     await wait("getSelection().toString().includes('house track')");
-    await evaluate(`(() => {
-      const start = AudioBufferSourceNode.prototype.start;
-      window.takes = [];
-      AudioBufferSourceNode.prototype.start = function(...args) {
-        takes.push({source:this, args});
-        return start.apply(this,args);
-      };
-    })()`);
-    await browser('click','#play');
-    await wait("takes.length===2 && Number(document.querySelector('input').value)>.2");
-    assert(await evaluate('takes[0].args[0]===takes[1].args[0] && takes.every(t=>t.source.buffer.getChannelData(0).some(x=>Math.abs(x)>.01))'));
-    assert.equal(new Set(hits.filter(path => path.endsWith('.wav'))).size,2);
-    await browser('click','.takes button:last-child');
-    await wait(`document.querySelector('.takes button:last-child').getAttribute('aria-pressed')==='true' && Number(document.querySelector('input').value)>.4`);
-    assert.equal(await evaluate('takes.length'),2,'changing takes must keep the original clock');
-    assert.equal(await evaluate("document.querySelector('.score').dataset.take"),'b');
-    assert.equal(await evaluate("document.querySelectorAll('.keys i').length"),20);
-    await browser('click','#play');
-    await browser('click','.wave');
-    assert(await evaluate("Number(document.querySelector('input').value)>4"));
+    assert.equal(await evaluate("document.querySelectorAll('.songs button').length"),3);
+    const examples = ['web/launch/night-ferry.ts','consumer/recipes/tide.ts','consumer/recipes/stock.ts'];
+    for (const [index,file] of examples.entries()) {
+      await browser('click', '.songs button:nth-child('+(index+1)+')');
+      const code=await readFile(file,'utf8');
+      assert(await evaluate("document.querySelector('#music').hidden && !document.querySelector('#music').textContent"));
+      await browser('click','.code-head button');
+      assert(await evaluate("!!document.querySelector('#music').offsetHeight"));
+      assert.equal(await evaluate("document.querySelector('#music').textContent"),code);
+      await browser('click','.code-head button');
+      assert(await evaluate("document.querySelector('#music').hidden"));
+      assert.equal(new Set(hits.filter(path => path.endsWith('.wav'))).size,index);
+      await browser('click','#play');
+      await wait("document.querySelector('#play').classList.contains('playing') && Number(document.querySelector('.wave input').value)>.2");
+      assert.equal(new Set(hits.filter(path => path.endsWith('.wav'))).size,index+1);
+      await browser('click','#play');
+      await browser('click','.wave input');
+      assert(await evaluate("Number(document.querySelector('.wave input').value)>4"));
+      await browser('click','#play');
+      await wait("document.querySelector('#play').classList.contains('playing') && Number(document.querySelector('.wave input').value)>4");
+      await browser('click','#play');
+    }
     await browser('click','.primary');
     await wait(ready);
     const {project} = await resolveProject('web/launch/blue-hour.ts');
     assert.equal(await evaluate("document.querySelector('main').dataset.projectHash"),compileProjectIr(project).projectHash);
     assert.equal(await evaluate("document.querySelector('h1').textContent"),'Blue Hour');
     assert.equal(await evaluate("document.querySelectorAll('textarea,input[type=file],.score-choice select').length"),0);
+    await browser('click','.studio-actions button[aria-pressed]');
+    assert.equal(await evaluate("document.querySelector('.score-source').textContent"),await readFile('web/launch/blue-hour.ts','utf8'));
+    assert.equal(await evaluate("document.querySelectorAll('textarea').length"),0);
+    await browser('click','[aria-label="Close score"]');
     await browser('click','#play');
     await wait("document.querySelector('#elapsed').textContent!=='00:00.00'");
     await browser('click','#play');
@@ -150,6 +157,8 @@ async function checkLaunch() {
     assert(hits.includes('/play/engine.wasm') && hits.every(path=>!path.includes('/api/')));
     await browser('click','.back');
     await wait("document.querySelector('#agent')?.getAttribute('aria-selected')==='true'");
+    await browser('open', origin + '/?local=1');
+    assert(await evaluate("document.querySelector('#prompt').textContent.includes('npx skills use '+location.origin)"));
   } finally {
     await site.close();
   }

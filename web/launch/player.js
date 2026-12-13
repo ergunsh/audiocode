@@ -1,126 +1,108 @@
 import './prompt.js';
 
-const takes = __TAKES__;
+const tracks = __TRACKS__;
 const play = document.querySelector('#play');
-const picker = document.querySelectorAll('.takes button');
-const seek = document.querySelector('input');
+const songs = document.querySelector('.songs');
+const seek = document.querySelector('.wave input');
 const time = document.querySelector('output');
-const wave = document.querySelector('#wave');
 const message = document.querySelector('#message');
-const score = document.querySelector('.score');
-const head = document.querySelector('.playhead');
-const seconds = __DURATION__;
-const lanes = __LANES__;
-const percent = t => (100*t/seconds) + '%';
-const bar = percent(4*60/100);
-score.style.setProperty('--bar', bar);
-for (const label of document.querySelectorAll('.bars span')) label.style.width = bar;
-for (const name of ['keys','bass','hat','snare','kick']) {
-  const lane = document.createElement('div');
-  lane.className = 'lane ' + name;
-  const pitches = lanes[name].map(event => event[2]);
-  const high = Math.max(...pitches);
-  const range = high - Math.min(...pitches);
-  for (const [at, duration, pitch] of lanes[name]) {
-    const note = document.createElement('i');
-    note.style.left = percent(at);
-    note.style.width = percent(range ? duration : Math.min(duration, .11));
-    if (range) note.style.top = (12 + 60*(high-pitch)/range) + '%';
-    lane.append(note);
-  }
-  document.querySelector('.notes').append(lane);
-}
-let context, buffers, sources = [], start, position = 0, selected = 0, loading = false;
-let frame;
-seek.max = seconds;
+const expand = document.querySelector('.code-head button');
+const music = document.querySelector('#music code');
+const audio = new Audio();
+audio.preload = 'none';
+let track, frame, loading = false;
+const clock = t => Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
 
-function draw() {
-  const path = takes[selected].peaks.map((h,i) => {
-    const size = Math.max(2, h*.61);
-    return 'M' + ((4*i+1)*takes[selected].width/960) + ' ' + (50-size) + 'v' + (2*size);
-  }).join(' ');
-  wave.innerHTML = '<defs><clipPath id="progress"><rect height="100"/></clipPath></defs>' +
-    '<path id="signal" stroke-width="2.4" d="'+path+'"/>' +
-    '<use href="#signal" clip-path="url(#progress)"/>';
-  score.dataset.take = selected ? 'b' : 'a';
-  display();
+// Only display tokens from the score. Never insert source as HTML.
+function showSource(full) {
+  expand.textContent = full ? 'Hide score' : 'Show score';
+  music.parentElement.hidden = !full;
+  expand.setAttribute('aria-expanded',String(full));
+  music.replaceChildren();
+  if (!full) return;
+  const code = track.code;
+  const tokens = /\/\/[^\n]*|"[^"\n]*"|`[^`]*`|\b(?:const|export|default|import|from)\b|\b\w+(?=\()/g;
+  let offset = 0;
+  for (const match of code.matchAll(tokens)) {
+    const part = document.createElement('span');
+    const text = part.textContent = match[0];
+    part.className = text.startsWith('//') ? 'comment' : /^["`]/.test(text) ? 'string'
+      : code[match.index+text.length]==='(' ? 'call' : 'keyword';
+    music.append(code.slice(offset,match.index),part);
+    offset=match.index+text.length;
+  }
+  music.append(code.slice(offset));
+  music.parentElement.scrollTo(0,0);
 }
-function display() {
-  seek.value = position;
-  head.style.left = percent(position);
-  wave.querySelector('rect').setAttribute('width', 960*position/seek.max);
-  time.textContent = '0:' + String(Math.floor(position)).padStart(2,'0');
-}
-function stop() {
-  cancelAnimationFrame(frame);
-  for (const {source} of sources) source.stop();
-  sources = [];
-  play.classList.remove('playing');
-  play.setAttribute('aria-label','Play Blue Hour');
+expand.onclick = () => showSource(expand.getAttribute('aria-expanded') !== 'true');
+function display(t) {
+  seek.value = t;
+  document.querySelector('#progress rect').setAttribute('width', 960*t/track.duration);
+  time.textContent = clock(t)+' / '+clock(track.duration);
+  seek.setAttribute('aria-valuetext',time.textContent);
 }
 function tick() {
-  if (!sources.length) return;
-  position = Math.max(0,context.currentTime - start);
-  if (position >= Number(seek.max)) { stop(); position = 0; }
-  else frame = requestAnimationFrame(tick);
-  display();
+  display(audio.currentTime);
+  if (!audio.paused) frame=requestAnimationFrame(tick);
 }
-// Share one audio clock. Changing takes crossfades at the current beat.
-function begin() {
-  const when = context.currentTime + .02;
-  start = when-position;
-  sources = buffers.map((buffer,i) => {
-    const source = context.createBufferSource();
-    source.buffer = buffer;
-    const gain = context.createGain();
-    gain.gain.value = Number(i===selected);
-    source.connect(gain).connect(context.destination);
-    source.start(when,position);
-    return {source,gain};
-  });
-  play.classList.add('playing');
-  play.setAttribute('aria-label','Pause Blue Hour');
-  frame = requestAnimationFrame(tick);
+function state(playing) {
+  play.classList.toggle('playing', playing);
+  play.setAttribute('aria-label',(playing?'Pause ':'Play ')+track.title);
+  cancelAnimationFrame(frame);
+  if (playing) tick();
 }
-play.onclick = async () => {
-  if (sources.length) return stop();
-  if (loading) return;
-  loading = true;
-  try {
-    context ??= new AudioContext();
-    await context.resume();
-    if (!buffers) {
-      message.textContent = 'Loading both takes…';
-      buffers = await Promise.all(takes.map(async ({name}) => {
-        const response = await fetch(name);
-        if (!response.ok) throw Error();
-        return context.decodeAudioData(await response.arrayBuffer());
-      }));
-    }
-    message.textContent = '';
-    if (position >= Number(seek.max)) position = 0;
-    begin();
-  } catch {
-    message.textContent = 'Could not play the takes. Check your connection and try again.';
-  } finally { loading = false; }
-};
-picker.forEach((button,index) => button.onclick = () => {
-  selected = index;
-  picker.forEach((el,i) => el.setAttribute('aria-pressed',String(i===index)));
-  sources.forEach(({gain},i) => gain.gain.setTargetAtTime(Number(i===index),context.currentTime,.008));
-  draw();
+function select(next) {
+  if (track===next) return;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  track=next;
+  message.textContent='';
+  loading=false;
+  state(false);
+  [...songs.children].forEach((el,i)=>el.setAttribute('aria-pressed',String(tracks[i]===track)));
+  seek.max=track.duration;
+  seek.setAttribute('aria-label',track.title+' position');
+  document.querySelector('#signal').setAttribute('d',track.peaks.map((h,i)=>{
+    const size = Math.max(2,h*.54);
+    return 'M'+(4*i+1)+' '+(50-size)+'v'+(2*size);
+  }).join(' '));
+  display(0);
+  showSource(expand.getAttribute('aria-expanded') === 'true');
+}
+tracks.forEach(item=>{
+  const button = document.createElement('button');
+  const label = document.createElement('b'), meta = document.createElement('span');
+  label.textContent=item.title;
+  const dot = document.createElement('em'), bpm = document.createElement('i');
+  dot.textContent=' · ';
+  bpm.textContent=item.tempo+' BPM';
+  meta.append(item.genre,dot,bpm);
+  button.append(label,meta);
+  button.onclick=()=>select(item);
+  songs.append(button);
 });
-seek.oninput = () => {
-  const playing = sources.length > 0;
-  stop();
-  position = Number(seek.value);
-  display();
-  if (playing && position < Number(seek.max)) begin();
+play.onclick=async()=>{
+  if (!audio.paused) return audio.pause();
+  if (loading) return;
+  const requested=track;
+  loading=true;
+  message.textContent='';
+  try {
+    if (!audio.hasAttribute('src') || audio.error) audio.src=track.name;
+    audio.currentTime=+seek.value>=track.duration ? 0 : +seek.value;
+    await audio.play();
+  } catch (error) {
+    if (track===requested && error.name!=='AbortError') message.textContent='Could not load this song. Try again.';
+  } finally { if(track===requested) loading=false; }
 };
-window.addEventListener('pagehide',stop);
-document.querySelector('.wave').onclick = event => {
-  const bounds = event.currentTarget.getBoundingClientRect();
-  seek.value = (event.clientX - bounds.left) / bounds.width * seconds;
-  seek.dispatchEvent(new Event('input'));
+audio.onplaying=()=>state(true);
+audio.onpause=()=>state(false);
+audio.onended=()=>display(0);
+seek.oninput=()=>{
+  const seconds=Number(seek.value);
+  if (audio.hasAttribute('src')) audio.currentTime=seconds;
+  display(seconds);
 };
-draw();
+window.addEventListener('pagehide',()=>audio.pause());
+select(tracks[0]);

@@ -167,6 +167,7 @@ function Studio() {
         }}/>
         <button aria-pressed={editing} onClick={() => setEditing(!editing)}><CodeXml/>Score</button>
         </>}
+        {demo && <button aria-pressed={editing} onClick={() => setEditing(!editing)}><CodeXml/>Score</button>}
         <button className="export" aria-label="Export WAV" disabled={!result?.wav.length || stale || busy || !!error}
           title="Download the authored mix as a 24-bit WAV"
           onClick={() => result && download(draft.name.replace(/\.ts$/, '') + '.wav', new Blob([result.wav], {type:'audio/wav'}))}>
@@ -212,18 +213,18 @@ function Studio() {
           <button title="Download TypeScript" onClick={() => download('audiocode.project.ts', new Blob([draft.source], {type:'text/plain'}))}><FileDown/>Save .ts</button>
           <button aria-label="Close score" onClick={() => setEditing(false)}><X/></button>
         </div>
-        <textarea value={draft.source} aria-label="Score source" spellCheck={false} autoCapitalize="off" autoCorrect="off"
+        {demo ? <pre className="score-source" tabIndex={0}><code>{draft.source}</code></pre> : <textarea value={draft.source} aria-label="Score source" spellCheck={false} autoCapitalize="off" autoCorrect="off"
           onChange={event => edit({...draft, source:event.target.value})}
           onKeyDown={event => {
             if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); void run(draft); }
-          }}/>
+          }}/>}
         {diagnostics}
-        <div className="editor-bottom">
+        {!demo && <div className="editor-bottom">
           <p>One TypeScript file · Synthesized audio up to 60 s. Use the local package for samples and clips.</p>
           <div><small>{example ? 'Example score' : inMemory ? 'Draft in memory' : 'Draft saved in this browser'}</small>
             <button className="export" aria-label={busy ? 'Cancel rendering' : 'Render edited score'} onClick={() => busy ? cancel() : void run(draft)}>{busy ? 'Cancel' : 'Render score'}</button>
           </div>
-        </div>
+        </div>}
       </aside>}
     </div>
   </div></TooltipProvider>;

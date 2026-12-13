@@ -1,4 +1,4 @@
-// Blue Hour · 4 bars in F minor. Switch the lead off at the bottom to hear take A.
+// Blue Hour · 4 bars in F minor.
 import {
   beats, bpm, cents, dB, dbtp, degrees, env, hat, hz, key, kick808, ms, norm,
   octaves, projectContext, s, snare909, standalone, subtractive,
@@ -19,7 +19,7 @@ const keys = subtractive({
   ampEnvelope: env.adsr({ attack: ms(6), decay: ms(200), sustain: norm(.18), release: ms(345) }),
 }).voices(6).id("keys");
 
-export function blueHour(withLead: boolean) {
+function blueHour() {
   const rhythm = [
     s(kick).pattern("x ~ ~ x ~ ~ x ~").gain(dB(-8)).cycles(4).id("pulse"),
     s(snare909().id("snare")).pattern("~ x ~ x").gain(dB(-16)).cycles(4).id("backbeat"),
@@ -30,9 +30,9 @@ export function blueHour(withLead: boolean) {
   const lead = degrees("~ <4 5 6 8> 7 <9 7 11 9> ~ 4 ~ <2 0 7 3>", {
     key: scale, octave: 4, duration: beats(.36),
   }).sound(keys).gain(dB(-16)).cycles(4).id("melody");
-  return standalone(withLead ? [...rhythm, lead] : rhythm, {
+  return standalone([...rhythm, lead], {
     tempo: bpm(100), ceiling: dbtp(-1), executionContext: projectContext(import.meta.url),
   });
 }
 
-export default blueHour(true);
+export default blueHour();

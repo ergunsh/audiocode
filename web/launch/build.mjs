@@ -3,17 +3,27 @@ import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { render } from '../../dist/index.js';
-import { compileProjectIr } from '../../dist/ir.js';
-import { blueHour } from './blue-hour.ts';
+import { addStock } from '../../dist/stock.js';
+import nightFerry from './night-ferry.ts';
+import neapTide from '../../consumer/recipes/tide.ts';
+import sideStreet from '../../consumer/recipes/stock.ts';
 
-// The landing page plays two short native takes. Only the editor needs Wasm.
+// The score and its source come from the same file. Import its bundled
+// recordings in an isolated registry so the user's music stays untouched.
 const root = resolve('web/launch');
-const artifactRoot = resolve('.audio/verification/launch');
-await mkdir(artifactRoot, {recursive:true});
-const takes = [];
-for (const lead of [false, true]) {
-  const score = blueHour(lead);
-  const result = await render({...score, executionContext: {projectRoot:root, artifactRoot}},
+const projectRoot = resolve('.audio/verification/launch/showcase');
+await mkdir(projectRoot, {recursive:true});
+const tracks = [];
+for (const [title, genre, file, score] of [
+  ['Night Ferry', 'Deep house', 'web/launch/night-ferry.ts', nightFerry],
+  ['Neap Tide', 'Ambient', 'consumer/recipes/tide.ts', neapTide],
+  ['Side Street', 'Jazz house', 'consumer/recipes/stock.ts', sideStreet],
+]) {
+  const code = await readFile(file, 'utf8');
+  const imports = code.match(/^\/\/ audiocode samples add (.+)$/m);
+  assert(imports);
+  await addStock(projectRoot, imports[1].split(' '));
+  const result = await render({...score, executionContext: {projectRoot}},
     'master', {intent:'export', encoding:'wav-pcm24', sampleRate:48000});
   const wav = await readFile(result.path);
   assert.equal(wav.readUInt16LE(22), 2);
@@ -27,33 +37,24 @@ for (const lead of [false, true]) {
     }
     return Math.round(100 * Math.sqrt(peak / 8388608));
   });
-  assert(Math.max(...peaks) > 10);
-  takes.push({wav, peaks, duration:frames/48000, name:result.encodedFileHash.slice(-16)+'.wav'});
+  assert(Math.max(...peaks) > 10 && frames > 15*48000);
+  const tempo = code.match(/tempo:\s*bpm\((\d+)\)/)[1];
+  const name = result.encodedFileHash.slice(-16)+'.wav';
+  console.log({title, tempo, frames, name, peak:result.measurements.peak.truePeak.value.value,
+    lufs:result.measurements.loudness.integrated.value.value});
+  tracks.push({wav, name, title, genre, tempo, peaks, duration:frames/48000, code});
 }
-// The lead rings out after the last beat. Play through the longer tail.
-assert(takes.every(take => take.duration >= 9.6 && take.duration < 11));
-assert(!takes[0].wav.equals(takes[1].wav));
-const duration = Math.max(...takes.map(take => take.duration));
-// Display the actual notes in the second take. The first omits the keys.
-const {ir} = compileProjectIr(blueHour(true));
-const seconds = beat => 60 / ir.tempoMap.points[0].bpm.value * Number(beat.numerator) / Number(beat.denominator);
-const lanes = Object.fromEntries(Object.values(ir.patterns).map(pattern => [
-  pattern.instrument,
-  pattern.events.map(({onset, duration, pitch}) => [seconds(onset), seconds(duration), pitch.midi]),
-]));
 await build({root, base:'./', configFile:false, define:{
-  __LANES__: JSON.stringify(lanes),
-  __DURATION__: JSON.stringify(duration),
-  __TAKES__: JSON.stringify(takes.map(({name, peaks, duration: length}) => ({
-    name, peaks, width: 960*length/duration, duration,
-  }))),
+  __TRACKS__: JSON.stringify(tracks.map(({wav, ...info}) => info)),
 }});
-for (const {wav,name} of takes) await writeFile(resolve(root,'dist',name), wav);
+for (const {wav,name} of tracks) await writeFile(resolve(root,'dist',name), wav);
 await cp('web/dist',resolve(root,'dist/play'),{recursive:true});
+await cp('stock/README.md', resolve(root,'dist/SAMPLES.md'));
+await cp('stock/CC0.txt', resolve(root,'dist/CC0.txt'));
 
 // One public, standalone skill. The installed skill is paired with an
 // existing CLI and its installation record, which a first visit won't have.
-const skill = await readFile(resolve(root, 'audiocode/SKILL.md'), 'utf8');
+const skill = await readFile('skills/audiocode/SKILL.md', 'utf8');
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
 assert(skill.includes(`npx --yes ${pkg.name}@${pkg.version} init my-track --json`));
 const description = skill.match(/^description: (.+)$/m)?.[1];

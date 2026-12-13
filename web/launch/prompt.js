@@ -3,7 +3,10 @@ const panel = document.querySelector('#prompt');
 const copy = document.querySelector('#copy');
 const feedback = document.querySelector('#feedback');
 const agent = document.querySelector('select');
-const command = 'npx skills use ' + new URL('.', location.href).href.replace(/\/$/, '');
+// Keep the default portable. Explicit local rehearsal can point to the
+// loopback server and its private archive override.
+const local = location.hostname === '127.0.0.1' && new URLSearchParams(location.search).get('local') === '1';
+const command = 'npx skills use ' + (local ? location.origin : 'ergunsh/audiocode');
 const brief = 'Make a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me.';
 let clipboardText, timer;
 

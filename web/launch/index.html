@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Make music with your coding agent. Describe the track, listen to the first take and ask for changes.">
+  <meta name="description" content="Make music with your coding agent. Describe the sound. Your agent writes the music in TypeScript.">
   <link rel="icon" href="./mark.svg">
   <title>AudioCode — Make music with your agent</title>
   <link rel="stylesheet" href="./style.css">
@@ -22,7 +22,7 @@
   <main class="wrap">
     <section class="intro">
       <h1>Make music with your agent.</h1>
-      <p>Describe a track. Listen to the first take. Ask for changes.</p>
+      <p>Describe the sound. Your agent writes the music in TypeScript.</p>
       <div class="setup">
         <div class="bar">
           <div class="modes" role="tablist" aria-label="Start making music">
@@ -51,31 +51,31 @@
         </div>
       </div>
     </section>
-    <section class="demo" aria-label="Compare two takes of Blue Hour">
+    <section class="demo" aria-label="Music and source">
+      <div class="songs" role="group" aria-label="Choose a track"></div>
       <div class="deck">
-        <button id="play" aria-label="Play Blue Hour">
+        <button id="play" aria-label="Play Night Ferry">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5v17L21 12Z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
         </button>
-        <div class="track"><h2>Blue Hour</h2><span>100 BPM · F minor</span></div>
-        <div class="wave"><svg id="wave" viewBox="0 0 960 100" preserveAspectRatio="none" aria-hidden="true"></svg></div>
-        <output>0:00</output>
-        <div class="takes" role="group" aria-label="Switch takes">
-          <button aria-pressed="true"><b>A</b>First take</button>
-          <button aria-pressed="false"><b>B</b>Add melody</button>
+        <div class="wave">
+          <svg id="wave" viewBox="0 0 960 100" preserveAspectRatio="none" aria-hidden="true">
+            <defs><clipPath id="progress"><rect height="100"/></clipPath></defs>
+            <path id="signal" stroke-width="2.4" d=""/>
+            <use href="#signal" clip-path="url(#progress)"/>
+          </svg>
+          <input type="range" min="0" value="0" step="0.01" aria-label="Track position">
         </div>
+        <output></output>
         <span role="status" id="message"></span>
       </div>
-      <div class="score" data-take="a">
-        <div class="captions" aria-hidden="true"><span>Melody</span><span>Bass</span><span>Hi-hat</span><span>Snare</span><span>Kick</span></div>
-        <div class="timeline">
-          <div class="bars" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span></div>
-          <div class="notes" aria-hidden="true"></div>
-          <i class="playhead"></i>
-          <input type="range" min="0" value="0" step="0.01" aria-label="Blue Hour position">
+      <div class="source">
+        <div class="code-head"><span>audiocode.project.ts</span>
+          <button type="button" aria-controls="music" aria-expanded="false">Show score</button>
         </div>
+        <pre hidden tabindex="0" id="music" aria-label="TypeScript source"><code></code></pre>
       </div>
     </section>
   </main>
-  <footer class="wrap"><a href="./play/LICENSE">MIT License</a><a href="./play/THIRD_PARTY_NOTICES.txt">Third-party notices</a></footer>
+  <footer class="wrap"><a href="./play/LICENSE">MIT License</a><a href="./SAMPLES.md">Samples</a><a href="./play/THIRD_PARTY_NOTICES.txt">Third-party notices</a></footer>
 </body>
 </html>
