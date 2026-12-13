@@ -14,7 +14,7 @@ score runs its TypeScript and imports with your account’s permissions.
 Paste this into your coding agent in an empty folder.
 
 ```text
-Make me a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me. Use the AudioCode skill and follow its SKILL.md. Install it with `npx skills add ergunsh/audiocode` if needed.
+Make me a late-night house track with warm bass, soft drums and a glassy melody. Use the AudioCode skill and follow its SKILL.md. Install it with `npx skills add ergunsh/audiocode` if needed.
 ```
 
 Your agent names the song and creates a folder based on its title.

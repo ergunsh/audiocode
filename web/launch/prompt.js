@@ -83,7 +83,7 @@ function selectTab(tab) {
   } else {
     const code = document.createElement('code');
     code.textContent = 'npx skills use ' + source + (chat ? '' : ' --agent ' + agent.value);
-    if (chat) panel.replaceChildren(line, ' Open the preview for me. Run ', code, ' and follow the instructions it returns.');
+    if (chat) panel.replaceChildren(line, ' Run ', code, ' and follow the instructions it returns.');
     else panel.replaceChildren(code);
   }
   copy.querySelector('span').textContent = chat ? 'Copy prompt' : 'Copy command';

@@ -156,7 +156,8 @@ async function checkLaunch() {
     const prompt = await evaluate('window.copied');
     assert.match(prompt,/^Make me a late-night house track/);
     assert((await readFile('README.md', 'utf8')).includes('\n'+prompt+'\n'), 'README must contain the exact copied prompt');
-    assert(prompt.includes(command) && prompt.includes('SKILL.md') && prompt.includes('house track') && prompt.includes('preview'));
+    assert(prompt.includes(command) && prompt.includes('SKILL.md') && prompt.includes('house track'));
+    assert.doesNotMatch(prompt, /open the preview/i);
     const first = await evaluate(idea);
     const seen = new Set([first]);
     const height = () => evaluate("document.querySelector('#prompt').offsetHeight");
@@ -522,6 +523,7 @@ async function checkLaunch() {
     await wait("document.querySelector('#agent')?.getAttribute('aria-selected')==='true'");
     await browser('open', origin + '/?local=1');
     assert(await evaluate("document.querySelector('#prompt').textContent.includes('npx skills use '+location.origin)"));
+    assert.doesNotMatch(await evaluate("document.querySelector('#prompt').textContent"), /open the preview/i);
     await checkTrackLinks({browser,evaluate,wait});
     await checkDocs(origin, prompt, { browser, evaluate, wait });
   } finally {
