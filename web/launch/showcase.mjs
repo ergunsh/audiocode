@@ -116,8 +116,7 @@ export async function makeShowcase(projectRoot,alternate=false){
     return name;
   }
 
-  // The full arrangement is a separate approved recording. The eight-bar
-  // Canvas uses the original project's choice, trims, knobs and clean stems.
+  // The eight-bar Canvas uses the original project's choice, trims, knobs and clean stems.
   async function arrangeSurge(){
     assert(validSpec(surge));
     const [choice,control]=surge.controls;
@@ -129,12 +128,6 @@ export async function makeShowcase(projectRoot,alternate=false){
     const sections=[{title:'Lock',start:0,end:duration/2},{title:'Lift',start:duration/2,end:duration}];
     const panel={request:'I love the groove. Can we try a few different synth patterns?',
       choice:choice.title,control,plots:['Waveform','Envelope']};
-    const fullPath=await recording(projectRoot,'master');
-    const fullWav=await readFile(fullPath), fullFrames=(fullWav.length-44)/6;
-    assert.equal(fullFrames,Math.round(24*240/tempo*48000));
-    const full={title:title+' full track',request:'Make it sound like 4 AM in Berlin. Heavy kicks, deep rumble, hypnotic synths.',
-      name:hash(fullWav).slice(0,20)+'.wav',duration:fullFrames/48000,peaks:waveform(fullWav,fullFrames,240)};
-    files.set(full.name,fullPath);
     const samples=registry(projectRoot);
     for(const tag of ['kick','rumble','factory','hats','grind',...choice.options.map(name=>name.toLowerCase())]){
       await samples.import(await recording(projectRoot,tag),{as:'surge/'+tag});
@@ -161,7 +154,7 @@ export async function makeShowcase(projectRoot,alternate=false){
     assert.equal(new Set(variants.map(v=>v.part.src)).size,choice.options.length);
     console.log({title,frames,variants:variants.map(v=>v.label)});
     return {title,genre:'Techno',tempo,code,sections,lanes,variants,duration,panel,partIndex,loopBars:surge.loopBars,
-      full,passage,initialChoice,balance:parts.map(([,key])=>key)};
+      passage,initialChoice,balance:parts.map(([,key])=>key)};
   }
 
   async function arrangeTrack([title,genre,file,canvas,panel,parts]) {

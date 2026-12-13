@@ -450,7 +450,7 @@ async function checkLaunch() {
     }
     await checkSurge(outDir,{browser,evaluate,wait});
     const assets=await readdir(outDir);
-    assert.equal(assets.filter(path=>path.endsWith('.wav')).length,13);
+    assert.equal(assets.filter(path=>path.endsWith('.wav')).length,12);
     assert(!assets.some(path=>path.endsWith('.flac')));
     assert(await evaluate("Array.from(document.querySelectorAll('nav a')).every(a=>!a.hash||document.getElementById(a.hash.slice(1)))"));
     assert(!hits.some(path=>path.includes('/api/')||path.endsWith('engine.wasm')));

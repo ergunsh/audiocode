@@ -58,32 +58,6 @@
       <p>Pick a track to see how your agent can turn a request into playable controls.</p>
       <div class="demo">
       <div class="songs" role="group" aria-label="Choose a track"></div>
-      <div class="recording" hidden>
-        <div class="audition">
-          <div class="request">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-4.5 2.4V11a2 2 0 0 1-1-1.6v-5a2 2 0 0 1 2-1.9Z"/></svg>
-            <span id="opening"></span>
-          </div>
-        </div>
-        <div class="deck">
-          <button id="full-play" aria-label="Play Surge full track">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5v17L21 12Z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
-          </button>
-          <span class="deck-label">Full track</span>
-          <div class="wave">
-            <svg viewBox="0 0 960 100" preserveAspectRatio="none" aria-hidden="true">
-              <defs><clipPath id="full-progress"><rect height="100"/></clipPath></defs>
-              <path id="full-signal" stroke-width="2.4" d=""/>
-              <use href="#full-signal" clip-path="url(#full-progress)"/>
-            </svg>
-            <input type="range" min="0" value="0" step="0.01" aria-label="Full track position">
-          </div>
-          <output></output>
-          <a id="master-wav" aria-label="Download full track WAV" download>
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8M4.5 6.5 8 10l3.5-3.5M2 10.5v3h12v-3"/></svg>Full WAV
-          </a>
-        </div>
-      </div>
       <div class="audition">
         <div class="request">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-4.5 2.4V11a2 2 0 0 1-1-1.6v-5a2 2 0 0 1 2-1.9Z"/></svg>
@@ -121,7 +95,6 @@
         <button id="play" aria-label="Play Surge loop">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5v17L21 12Z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
         </button>
-        <span class="deck-label" hidden>Canvas loop</span>
         <div class="wave">
           <svg id="wave" viewBox="0 0 960 100" preserveAspectRatio="none" aria-hidden="true">
             <defs><clipPath id="progress"><rect height="100"/></clipPath></defs>

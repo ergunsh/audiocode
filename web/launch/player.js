@@ -7,9 +7,6 @@ const play = document.querySelector('#play');
 const songs = document.querySelector('.songs');
 const seek = document.querySelector('.demo > .deck input');
 const time = document.querySelector('.demo > .deck output');
-const recording = document.querySelector('.recording');
-const fullSeek = recording.querySelector('input');
-const fullTime = recording.querySelector('output');
 const message = document.querySelector('#message');
 const expand = document.querySelector('.code-head button');
 const music = document.querySelector('#music code');
@@ -32,37 +29,8 @@ const saved=new Map();
 let selected=0;
 let track, section, region, slice, previous, sound, rows=[], pending='';
 const player=transport(play,{
-  display, status(text) {pending=text; describe();},
-  beforePlay(){if(track.full)full.stop();}
+  display, status(text) {pending=text; describe();}
 });
-const full=transport(document.querySelector('#full-play'),{
-  beforePlay:()=>player.stop(),
-  display(t){
-    if(!track?.full)return;
-    const {duration}=track.full;
-    fullSeek.value=t;
-    fullSeek.setAttribute('aria-valuetext',clock(t)+' of '+clock(duration));
-    recording.querySelector('#full-progress rect').setAttribute('width',960*t/duration);
-    fullTime.textContent=clock(t)+' / '+clock(duration);
-  },
-  status(text){if(text)fullTime.textContent=text;},
-});
-fullSeek.oninput=()=>full.seek(+fullSeek.value);
-function setupRecording(){
-  recording.hidden=!track.full;
-  document.querySelector('#play + .deck-label').hidden=!track.full;
-  if(!track.full)return;
-  recording.querySelector('#opening').textContent=track.full.request;
-  recording.querySelector('#full-signal').setAttribute('d',wavePath(track.full.peaks));
-  const wav=recording.querySelector('#master-wav');
-  wav.href=track.full.name;
-  wav.download=track.title+'.wav';
-  fullSeek.max=track.full.duration;
-  full.load(track.full,[track.full.name],[]);
-  // Match the headroom of the interactive loop without changing the WAV.
-  void full.mix([10**(-6/20)],[0],{});
-}
-
 // Only display tokens from the score. Never insert source as HTML.
 function baseline(){return track.variants[selected].values;}
 function target(){return track.passage??track.sections[track.focus];}
@@ -250,10 +218,12 @@ function updatePanel(){
 function refreshChoice(){
   const variant=track.variants[selected];
   download.href=variant.name;
-  download.querySelector('span').textContent=track.full?'Loop WAV':'Source WAV';
-  download.download=track.full?track.title+' - '+variant.label+' loop.wav':track.title+(selected?' - '+variant.label:'')+'.wav';
+  download.querySelector('span').textContent=track.passage?'Loop WAV':'Source WAV';
+  const suffix=track.passage?track.title!==variant.label:selected!==0;
+  const name=track.title+(suffix?' - '+variant.label:'')+(track.passage?' loop':'');
+  download.download=name+'.wav';
   download.title='Download '+variant.label+' without listening adjustments';
-  download.setAttribute('aria-label','Download '+track.title+' '+variant.label+' WAV without listening adjustments');
+  download.setAttribute('aria-label','Download '+name+' WAV without listening adjustments');
   document.querySelector('#signal').setAttribute('d',wavePath(variant.peaks));
   rows[track.partIndex].plot.firstChild.setAttribute('d',wavePath(variant.part.peaks));
   showSource(expand.getAttribute('aria-expanded')==='true');
@@ -336,7 +306,7 @@ function setupCanvas(){
   const files=[...track.variants.flatMap(v=>v.preview?[v.preview]:[]),...track.lanes.map(l=>l.src),
     ...track.variants.slice(1).map(v=>v.part.src)];
   const first=track.variants.length;
-  player.load(track.full?{...track,title:track.title+' loop'}:track,files,
+  player.load(track.passage?{...track,title:track.title+' loop'}:track,files,
     track.balance?[]:[first+track.partIndex,...track.variants.slice(1).map((_,i)=>first+rows.length+i)]);
   if(region)player.seek(0,region,false);
   mix();
@@ -345,9 +315,7 @@ function setupCanvas(){
 function select(next){
   if(track===next)return;
   player.stop();
-  if(track?.full)full.stop();
   track=next;
-  setupRecording();
   section=null;
   [...songs.children].forEach((el,i)=>el.setAttribute('aria-pressed',String(tracks[i]===track)));
   seek.max=scrub.max=track.duration;

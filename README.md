@@ -108,9 +108,9 @@ npm run preview:launch
 Open the printed loopback address. **Docs** opens the guides, recipes and
 searchable TypeScript reference. Each page has a Markdown version.
 
-Play the full Surge recording, then switch between Tunnel, Steel and Surge
-in the eight-bar Canvas loop. Adjust Grit, Rumble, Pulse and Hats while it
-plays. **Show score** reflects the current balance. **Loop WAV** downloads
+In the Surge demo, switch between Tunnel, Steel and Surge while the
+eight-bar Canvas loop plays. Adjust Grit, Rumble, Pulse and Hats.
+**Show score** reflects the current balance. **Loop WAV** downloads
 the selected pattern at its starting balance. Night Ferry, Neap Tide and
 Side Street each offer a different set of Canvas controls.
 

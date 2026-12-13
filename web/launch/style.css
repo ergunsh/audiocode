@@ -40,7 +40,6 @@ code {font:450 .87em/1.6 var(--mono);letter-spacing:-.025em}
 .deck > button svg {width:21px;height:21px;fill:currentColor;stroke:none}
 .deck > button:not(.playing) path+path,.deck > button.playing path:first-child {display:none}
 .songs {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--line)}
-.deck-label {font-size:13px;font-weight:550;min-width:78px}
 .songs button {align-items:flex-start;flex-direction:column;gap:4px;padding:17px 24px;color:var(--dim);position:relative;text-align:left}
 .songs button+button {border-left:1px solid var(--line)}
 .songs button:hover {background:var(--soft)}
@@ -84,7 +83,6 @@ footer a {font-weight:400}
   #copy {padding:0 9px;font-size:12px;gap:5px}
   #prompt {font-size:14px;line-height:1.65;min-height:138px;padding:14px 14px 8px}
   .setup-bottom {font-size:11px;padding:0 14px 9px;min-height:34px}
-  .deck-label {display:none}
   .songs {grid-template-columns:repeat(2,minmax(0,1fr))}
   .songs button:nth-child(3) {border-left:0}
   .songs button:nth-child(n+3) {border-top:1px solid var(--line)}
