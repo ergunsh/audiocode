@@ -1,0 +1,64 @@
+.canvas-page .visual {
+  min-width:0;
+  margin:0;
+  container:plot / inline-size;
+}
+.visual figcaption,.visual-scale {
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:4px 12px;
+}
+.visual figcaption>*,.visual-scale span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.visual figcaption strong {flex:1}
+.visual figcaption span {max-width:54%}
+.visual[aria-busy=true] .visual-plot svg {opacity:.4}
+.visual figcaption {margin-bottom:10px}
+.visual strong {font-size:16px;letter-spacing:-.03em;font-weight:560}
+.visual figcaption span,.visual-scale {font:11px var(--mono);letter-spacing:-.025em;color:var(--dim)}
+.visual-scale {margin-top:7px}
+.visual-plot,.visual-sections {
+  position:relative;
+  border-radius:8px;
+  overflow:hidden;
+  border:1px solid var(--edge);
+  background:var(--soft);
+}
+.visual-plot {
+  height:clamp(100px,24cqw,152px);
+  display:grid;
+  align-items:center;
+  background-image:linear-gradient(to right,var(--line) 1px,transparent 1px),
+    linear-gradient(to top,var(--line) 1px,transparent 1px);
+  background-size:12.5% 100%,100% 25%;
+  background-position:-1px 0,0 1px;
+}
+.visual-plot.roll-plot {background-size:6.25% 100%,100% 12.5%}
+.visual-plot svg {position:absolute;inset:0;width:100%;height:100%;color:var(--signal);fill:currentColor}
+.visual-plot .signal-waveform {stroke:currentColor;stroke-width:4}
+.visual-plot .signal-envelope {fill-opacity:.12;stroke:currentColor;stroke-width:1.75;vector-effect:non-scaling-stroke}
+.visual-plot .signal-spectrum {stroke:currentColor;stroke-width:12}
+.visual .visual-cursor {position:absolute;inset:0;border-left:1px solid var(--ink);pointer-events:none}
+.visual p {color:var(--dim);margin:0;text-align:center;padding:12px;font-size:13px}
+.visual-sections {display:flex;min-height:50px;align-items:center}
+.canvas-page .visual-sections button {
+  flex:1 1 0;
+  border-radius:0;
+  height:48px;
+  min-width:0;
+  padding:0;
+  letter-spacing:-.01em;
+  font-size:13px;
+  color:var(--ink);
+  justify-content:flex-start;
+}
+.visual-sections button+button {border-left:1px solid var(--edge)}
+.visual-sections button span {display:block;padding:0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.visual-sections button:hover {background:var(--hover)}
+.visual-sections button:focus-visible {outline-offset:-3px}
+.canvas-page .visual-sections button[aria-pressed=true] {
+  background:var(--wash);color:var(--active);box-shadow:inset 0 -2px var(--signal)
+}
+@container plot (max-width:480px) {
+  .visual-sections button span {font-size:12px;padding:0 6px}
+}

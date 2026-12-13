@@ -127,10 +127,10 @@ export function useAudition(base:string, source:DevState, active:boolean) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {setBusy(false);}
   }
-  async function take(action:'open'|'previous'|'current') {
+  async function take(action:'open'|'previous'|'current'|'history',id?:string) {
     setBusy(true);
-    try {await submit(base,'take',{generation,action});reset();}
-    catch(error){setActionError(error instanceof Error?error.message:String(error));}
+    try {await submit(base,'take',{generation,action,id});reset();return true;}
+    catch(error){setActionError(error instanceof Error?error.message:String(error));return false;}
     finally{setBusy(false);}
   }
   return {...history,controls,change,compare,versions,target,ready,save,take,received:!!receipt&&received===receipt,

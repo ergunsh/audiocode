@@ -142,7 +142,7 @@
   .module-heading .readout { display:none }
   .canvas-page .slot .choice button { padding:10px; gap:6px }
 }
-.slot .module-heading .quiet:disabled { display:none }
+.slot .module-heading .borrow:has(select:disabled) {opacity:.42}
 .slot .module-heading { min-height:30px }
 .canvas-page .canvas-message:not(:has(strong)) { pointer-events:none }
 @container editor (max-width:335px) {
@@ -166,4 +166,15 @@
     .canvas-page .composition .sequence { height:clamp(98px,16dvh,132px) }
     .canvas-page .module-heading { margin-bottom:7px }
   }
+}
+
+/* A single listening decision should fit in one glance on a wide display. */
+.surface .sheet[data-focused] {max-width:660px}
+.sheet[data-focused] .auto-grid {grid-template-columns:1fr}
+.canvas-page .sheet[data-focused] .choice {gap:10px}
+.canvas-page .sheet[data-focused] .choice button {
+  min-height:56px; padding:14px 18px; font-size:15px;
+}
+@container editor (max-width:480px) {
+  .canvas-page .sheet[data-focused] .choice button {flex-basis:100%; min-height:46px}
 }

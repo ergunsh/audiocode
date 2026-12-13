@@ -47,11 +47,12 @@ export function createDomains(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
     }
   } catch { /* Storage may be denied; preferences remain usable in memory. */ }
   let initializedWorkspacePresentation=false;
-  const openedViews = new Set<string>();
+  const openedViews = new Map<string,number>();
   const preferences = store<Preferences>(Object.freeze(initial));
   const authored = store<DevState | null>(null);
   const arrangement = store<ArrangementState>({status:'idle'});
   const notes = store<NoteState>({status:'idle'});
+  const canvasOverview=store(false);
   const previewLanes=store<readonly string[]>([]);
   const waveforms=store<WaveformState>({views:[],errors:{}});
   const notePreviews=store<LanePreviewState>({views:[],errors:{}});
@@ -59,17 +60,19 @@ export function createDomains(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
   const listening = store<ListeningState | null>(null);
   const mixView=store<MixView>(emptyMix);
   return {
-    preferences, authored, listening, workspace, arrangement, notes, previewLanes, notePreviews, waveforms, mixView,
+    preferences, authored, listening, workspace, arrangement, notes, canvasOverview, previewLanes, notePreviews, waveforms, mixView,
     setPreferences(patch: Partial<Preferences>) {
       const next = Object.freeze({...preferences.getSnapshot(), ...patch,...(patch.sidebarWidth!==undefined?{sidebarWidth:dimension(patch.sidebarWidth,160,480,220)}:{}),...(patch.sidebarHeight!==undefined?{sidebarHeight:dimension(patch.sidebarHeight,80,320,120)}:{}),...(patch.listeningPolicies?{listeningPolicies:listeningPolicies(patch.listeningPolicies)}:{}),...(patch.projects?{projects:projectPreferences(patch.projects)}:{})});
       preferences.set(next);
       try { storage?.setItem('audiocode.companion.preferences.v1', JSON.stringify(next)); } catch { /* In-memory fallback. */ }
     },
     initializeProjectView(path: string, durationFrames: number) {
-      if(openedViews.has(path))return;
-      openedViews.add(path);
-      if(openedViews.size>32)openedViews.delete(openedViews.values().next().value!);
+      const extent=openedViews.get(path);
+      openedViews.set(path,durationFrames);
+      if(openedViews.size>32)openedViews.delete(openedViews.keys().next().value!);
       const current=preferences.getSnapshot();
+      const last=current.projects[path];
+      if(extent!==undefined&&(durationFrames===extent||last?.start!==0||last.end!==extent))return;
       this.setPreferences({projects:{...current.projects,[path]:{selection:current.projects[path]?.selection??null,start:0,end:durationFrames}}});
     },
     acceptWorkspace(value: WorkspaceState) {

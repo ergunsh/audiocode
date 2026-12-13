@@ -9,6 +9,7 @@
     ],
     "examples": [
       "recipes/groove.ts",
+      "recipes/groove-and-echo.ts",
       "recipes/canvas.ts",
       "recipes/knobs.ts",
       "recipes/variations.ts"

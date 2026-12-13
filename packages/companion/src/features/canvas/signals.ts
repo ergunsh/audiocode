@@ -1,0 +1,76 @@
+import {useEffect,useMemo,useRef,useState} from 'react';
+import {scopeSources,type CanvasLayout} from '../../../../sdk/src/canvas';
+import type {Arrangement} from '@/data/arrangement';
+
+export interface Signal {
+  min:number[];
+  max:number[];
+  rms:number[];
+  spectrum:number[];
+}
+type Results=Map<string,Signal|string>;
+const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const series=(v:unknown,count:number,lo:number,hi:number):v is number[]=>
+  Array.isArray(v)&&v.length===count&&v.every(x=>Number.isFinite(x)&&x>=lo&&x<=hi);
+interface Query {source:string;kind:string;startFrame:number;endFrame:number}
+
+export function readSignal(body:unknown,model:Arrangement,query:Query):Signal {
+  if(record(body)&&body.ok===true&&body.revision===model.revision&&body.projectHash===model.projectHash){
+    const d=body.data;
+    if(record(d)&&d.source===query.source&&d.kind===query.kind&&d.startFrame===query.startFrame&&d.endFrame===query.endFrame
+      &&series(d.min,256,-Infinity,0)&&series(d.max,256,0,Infinity)&&series(d.rms,256,0,Infinity)&&series(d.spectrum,64,-90,0)){
+      return {min:d.min,max:d.max,rms:d.rms,spectrum:d.spectrum};
+    }
+  }
+  throw Error('Could not read this sound');
+}
+
+// The visual is optional. Give playback and note queries a head start, then
+// inspect each distinct target once, serially, even if several plots use it.
+async function request(base:string,model:Arrangement,query:Query,signal:AbortSignal){
+  for(let i=0;;i++){
+    signal.throwIfAborted();
+    const response=await fetch(base+'/api/metadata/scope',{
+      method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision:model.revision,query}),signal,
+    });
+    const body=await response.json();
+    if(response.ok)return readSignal(body,model,query);
+    if(body.error?.code!=='RESOURCE_LIMIT'||i===3)throw Error('Sound unavailable');
+    await new Promise(resolve=>setTimeout(resolve,150*2**i));
+  }
+}
+
+export function useSignals(base:string,model:Arrangement|undefined,layout:CanvasLayout|undefined,
+  startFrame:number,endFrame:number,ready:boolean) {
+  const sources=useMemo(()=>Array.from(scopeSources(layout)),[layout]);
+  const key=JSON.stringify(sources);
+  const identity=JSON.stringify([base,model?.revision,model?.generation,key,startFrame,endFrame]);
+  const cache=useRef<{identity:string;data:Results}>(undefined);
+  const [results,set]=useState<{identity:string;data:Results}>();
+  useEffect(()=>{
+    if(!ready||!model||!sources.length||endFrame<=startFrame)return;
+    const controller=new AbortController();
+    // Solo and Save temporarily block edits without changing the score.
+    if(cache.current?.identity!==identity)cache.current={identity,data:new Map()};
+    const data=cache.current.data;
+    const load=async()=>{
+      for(const source of sources) {
+        if(typeof data.get(source)==='object')continue;
+        const matches=model.parts.nodes.filter(node=>node.id===source&&node.kind!=='master');
+        const kind=source==='master'?'master':matches.length===1?matches[0]!.kind:null;
+        try {
+          const result=kind?await request(base,model,{kind,source,startFrame,endFrame},controller.signal):'Check the source ID';
+          if(!controller.signal.aborted)data.set(source,result);
+        } catch {
+          if(!controller.signal.aborted)data.set(source,'Sound unavailable');
+        }
+        if(controller.signal.aborted)return;
+        set({identity,data:new Map(data)});
+      }
+    };
+    const timer=setTimeout(()=>void load(),180);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[identity,base,model,ready,startFrame,endFrame,key]);
+  return results?.identity===identity?results.data:undefined;
+}

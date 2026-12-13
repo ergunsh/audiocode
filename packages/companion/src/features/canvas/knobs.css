@@ -129,3 +129,7 @@
     .canvas-page .slot .dial .dial-range button.quiet {height: 30px}
   }
 }
+/* Leave room for the audio view above a paired bank of dials. */
+.canvas-page .slot .layout-stack:has(>.visual) .knobs {gap:6px}
+.canvas-page .slot .layout-stack:has(>.visual) .dial-row {padding-block:0}
+.canvas-page .slot .layout-stack:has(>.visual) .dial-wheel {max-width:clamp(86px,14dvh,132px)}

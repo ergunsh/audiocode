@@ -1,6 +1,6 @@
 {
   "name": "audiocode",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Make music with a coding agent, a TypeScript score and a local audio engine.",
   "type": "module",
   "exports": {

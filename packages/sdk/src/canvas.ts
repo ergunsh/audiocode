@@ -26,8 +26,24 @@ export type Control = {
   | { readonly type: "Steps"; readonly key: string; readonly presets: Readonly<Record<string, string>> }
 );
 
+/** Read-only projections of the active revision. Sources are explicit audio IDs. */
+export type CanvasView =
+  | { readonly type: "Arrangement"; readonly title?: string }
+  | { readonly type: "PianoRoll"; readonly source: string; readonly title?: string }
+  | { readonly type: "Waveform" | "Spectrum" | "Envelope"; readonly source?: string; readonly title?: string };
+
+export function scopeSources(layout?: CanvasLayout, result = new Set<string>()): Set<string> {
+  if (!layout || typeof layout === "string") return result;
+  if ("children" in layout) {
+    for (const child of layout.children) scopeSources(child, result);
+  } else if (layout.type === "Waveform" || layout.type === "Spectrum" || layout.type === "Envelope") {
+    result.add(layout.source ?? "master");
+  }
+  return result;
+}
+
 /** A string mounts a control by ID. Actions can only write declared values. */
-export type CanvasLayout = string
+export type CanvasLayout = string | CanvasView
   | { readonly type: "Row" | "Stack"; readonly children: readonly CanvasLayout[]; readonly title?: string }
   | { readonly type: "Text"; readonly text: string }
   | { readonly type: "Button"; readonly label: string; readonly patch: Values };
@@ -56,6 +72,43 @@ export interface CanvasSnapshot extends CanvasSpec {
   readonly values: Values;
   readonly kept: Values;
   readonly variations?: readonly Variation[];
+}
+
+export const historyLimit = 12;
+export interface CanvasHistoryItem {
+  readonly id: string;
+  readonly take: number;
+  readonly round: number;
+  readonly label: string;
+  readonly note?: string;
+  readonly variation?: number;
+}
+
+// A partial patch is a named sound only when applying it to the initial
+// settings would reproduce the entire selection.
+export function presetName(spec: CanvasSpec, values: Values): string | undefined {
+  function visit(node: CanvasLayout): string | undefined {
+    if (typeof node === "string") return;
+    if ("children" in node) {
+      for (const child of node.children) {
+        const name = visit(child);
+        if (name) return name;
+      }
+    } else if (node.type === "Button" && Object.keys(values).every(key =>
+      (node.patch[key] ?? spec.initial[key]) === values[key])) return node.label;
+  }
+  const only = spec.controls[0];
+  return (spec.layout && visit(spec.layout)) ||
+    (spec.controls.length === 1 && only?.type === "Choice" ? only.options[Number(values[only.key])] : undefined);
+}
+
+export function soundLabel(spec: CanvasSpec, values: Values): string {
+  const name = presetName(spec, values);
+  if (name) return name;
+  const changed = spec.controls.filter(c => keysFor(c).some(k => values[k] !== spec.initial[k]));
+  if (!changed.length) return "Original";
+  const labels = changed.slice(0, 3).map(c => c.type === "Choice" ? c.options[Number(values[c.key])] : c.label);
+  return labels.join(" · ") + (changed.length > 3 ? " +" + (changed.length - 3) : "");
 }
 
 export function keysFor(control: Control): string[] {
@@ -166,12 +219,21 @@ export function validSpec(v: unknown): v is CanvasSpec {
   }
   const initial = v.initial;
   if (keys.size > 32 || !validValues(controls, initial)) return false;
-  let budget = 64;
+  let budget = 64, views = 8;
   function visit(node: unknown, depth: number): boolean {
     if (--budget < 0 || depth > 6) return false;
     if (typeof node === "string") return ids.delete(node);
     if (!object(node)) return false;
     switch (node.type) {
+      case "Arrangement":
+        return --views >= 0 && fields(node, ["type","title"]) && (node.title === undefined || label(node.title, 64));
+      case "Waveform":
+      case "Spectrum":
+      case "Envelope":
+      case "PianoRoll":
+        return --views >= 0 && fields(node, ["type","title","source"]) &&
+          (node.title === undefined || label(node.title, 64)) &&
+          (node.source === undefined ? node.type !== "PianoRoll" : id(node.source));
       case "Text": return fields(node, ["type","text"]) && label(node.text, 256);
       case "Button": return fields(node, ["type","label","patch"]) && label(node.label, 32) &&
         object(node.patch) && Object.keys(node.patch).length > 0 && validValues(controls, {...initial as Values, ...node.patch});
@@ -181,7 +243,7 @@ export function validSpec(v: unknown): v is CanvasSpec {
       default: return false;
     }
   }
-  return v.layout === undefined || (visit(v.layout, 0) && ids.size === 0);
+  return v.layout === undefined || (visit(v.layout, 0) && ids.size === 0 && scopeSources(v.layout as CanvasLayout).size <= 4);
 }
 
 export function validPassage(v: unknown): v is Passage {
@@ -195,6 +257,22 @@ function feedback(v: Record<string, unknown>) {
 }
 const uuid = (v: unknown) => typeof v === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 const ordinal = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
+
+export function validHistory(items: unknown, selected: unknown): boolean {
+  const positive = (v:unknown) => Number.isSafeInteger(v) && Number(v) > 0;
+  if (items === undefined) return selected === undefined;
+  if (!Array.isArray(items) || items.length > historyLimit) return false;
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!object(item) || !fields(item, ["id","take","round","label","note","variation"]) ||
+      typeof item.id !== "string" || !uuid(item.id) || seen.has(item.id) ||
+      !positive(item.take) || !positive(item.round) || !label(item.label, 128) ||
+      (item.note !== undefined && (typeof item.note !== "string" || item.note.length > 128)) ||
+      (item.variation !== undefined && !positive(item.variation))) return false;
+    seen.add(item.id);
+  }
+  return selected === undefined || (typeof selected === "string" && seen.has(selected));
+}
 
 export function validSnapshot(v: unknown): v is CanvasSnapshot {
   if (!object(v) || !(v.phase === undefined && v.passages === undefined || feedback(v)) ||

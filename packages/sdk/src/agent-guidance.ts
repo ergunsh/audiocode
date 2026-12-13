@@ -13,7 +13,7 @@ const start = "<!-- audiocode:guidance ";
 const end = "<!-- /audiocode:guidance -->";
 const journalName = ".audiocode/guidance-transaction.json";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const guidanceTemplateVersion = 8;
+export const guidanceTemplateVersion = 10;
 export interface GuidanceIdentity { packageVersion: string; buildIdentity: string; docIdentity: string; nativeIdentity: string; templateVersion: number }
 interface Metadata extends GuidanceIdentity { schemaVersion: 1; bodyHash: string }
 interface Transaction { schemaVersion: 1; planId: string; root: string; before: string | null; after: string; identity: GuidanceIdentity; skill: unknown; state: "pending" | "applied" | "rolled-back" }
@@ -72,6 +72,21 @@ link from \`dev-attach <entry> --json\`.
 
 Leave the foreground server running. Never stop a borrowed server or close
 the human's tab. The listener presses Play. Mix and solo controls are temporary.
+
+Make a specific requested edit directly. For an open-ended revision or a
+request for options, read \`npx --no-install audiocode docs foundations --json\`.
+Update \`auditionCanvas\` in the same song and preview. Focus on one musical
+question. Offer two or three named starting points over the same bars.
+Let the listener combine them. Use knobs for amounts, a pad for two related
+parameters or steps for rhythm. Pair controls with a useful view, such as
+a waveform for hat accents, an envelope for echoes or Arrangement for form.
+Keep accepted decisions fixed and leave open questions adjustable.
+Retire unrelated controls and old presets.
+
+Let the listener play and **Save variation**. Only when asked to keep it, read
+\`npx --no-install audiocode canvas <file> --json\`. Check the project, source
+hash, passage and chosen values before acknowledging and applying the receipt.
+
 Save requested changes in source and check the same preview updates.
 For a requested export, run \`npm run export -- --summary\` and report the WAV
 and measurements.

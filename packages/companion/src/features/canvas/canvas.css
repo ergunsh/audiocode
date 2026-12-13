@@ -314,7 +314,8 @@
 .meter input { opacity:0; margin:0; touch-action:pan-y; cursor:pointer }
 .meter:has(input:focus-visible) { outline:2px solid var(--signal); outline-offset:4px }
 .meter .loop-tint { position:absolute; inset-block:-3px; border-inline:1px solid var(--signal); background:var(--wash) }
-.meter .needle { position:absolute; width:2px; background:var(--signal); inset-block:-3px; left:var(--cursor,0%) }
+.meter .needle { position:absolute; inset:-3px -2px -3px 0; pointer-events:none;
+  background:linear-gradient(var(--signal),var(--signal)) var(--cursor,0%) 0 / 2px 100% no-repeat }
 .deck .metadata { display:flex; align-items:center; gap:16px; flex:none; font-size:12px }
 .deck .metadata span+span { border-left:1px solid var(--edge); padding-left:16px }
 .deck .playback-options { margin:0 0 0 4px }

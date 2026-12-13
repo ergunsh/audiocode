@@ -1,9 +1,11 @@
-import { validValues, type CanvasSnapshot } from "../canvas.js";
+import { CanvasHistory } from "./canvas-history.js";
+import { validValues, type CanvasHistoryItem, type CanvasSnapshot } from "../canvas.js";
 import { stableStringify } from "../canonical.js";
 import { hasAcknowledgement } from "./canvas-feedback.js";
 import { canvasSpec, keepChoice, openCanvas } from "./canvas.js";
 import {MixMemoryBank,type ProjectMixMemory} from './mix-memory.js';
 import {validateAdjustments,type RemovedMixTarget} from './mix.js';
+import { inspectSignal } from "./scope.js";
 import { queryMetadata, type MetadataKind } from "./metadata.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -62,6 +64,8 @@ export interface DevState {
   take: number;
   previous?: boolean;
   comparing?: boolean;
+  canvasHistory?: readonly CanvasHistoryItem[];
+  historyId?: string;
   incoming?: string;
   canvas?: CanvasSnapshot;
   readonly protocol: "excerpt-player-v22";
@@ -338,6 +342,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
   const initial = embedded?.initialPrepared ?? await evaluate(projectPath, watchRoots, embedded?.signal);
   const first = revisionFrom(1, initial);
   let canvasBusy = false;
+  const history = new CanvasHistory();
   // Retain one prior authored take and the current audition. Gestures are
   // revisions of the same take, and never advance the displayed number.
   let authored = initial, audition = initial;
@@ -351,6 +356,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
   let latest = first;
   let evaluationController: AbortController | undefined;
   let metadataController: AbortController | undefined;
+  let scopeController: AbortController | undefined;
   let closed = false;
   let excerptBytes = 0;
   let largestNativeResponseBytes = 0;
@@ -476,8 +482,8 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
 
   let openingNative=0;
   const restoreNotices=new WeakMap<NativeDevSession,readonly RemovedMixTarget[]>();
-  const openNative = async (revision:Revision,playbackMode:PlaybackMode,selectedProfile:PlaybackProfile,clientId:string):Promise<NativeDevSession> => {
-    if(playbackMode==='interactive')mixMemory(clientId).admit([]);
+  const openNative = async (revision:Revision,playbackMode:PlaybackMode,selectedProfile:PlaybackProfile,clientId?:string):Promise<NativeDevSession> => {
+    if(playbackMode==='interactive'&&clientId!==undefined)mixMemory(clientId).admit([]);
     if(ownedNativeSessions.size+openingNative>=MAX_PLAYBACK_CLIENTS)throw new AudioCodeError('RESOURCE_LIMIT','native playback ownership exceeds eight clients');
     openingNative++;
     let owner:NativeDevSession;
@@ -487,7 +493,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
       if(owner.opened.sourceDurationFrames!==revision.plan.sourceDurationFrames||owner.opened.sampleRate!==revision.plan.sampleRate
         ||owner.opened.playbackMode!==playbackMode||owner.opened.playbackProfile!==selectedProfile)throw new AudioCodeError('INVALID_SESSION_FRAME','native session plan differs from the prepared revision');
-      const saved=mixMemory(clientId).read();
+      const saved=clientId===undefined?undefined:mixMemory(clientId).read();
       if(playbackMode==='interactive'&&saved&&saved.state.generation>0){
         const restored=await owner.restoreMix(revision.projectHash,saved.state);
         if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
@@ -785,14 +791,29 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     }
   };
 
-  const applyRevision = async (nextGeneration: number, evaluated: EvaluatedProject, preview?: CanvasSnapshot, compare?: boolean): Promise<void> => {
+  const applyRevision = async (nextGeneration: number, evaluated: EvaluatedProject, preview?: CanvasSnapshot, compare?: boolean | string): Promise<void> => {
     if (!preview && compare === undefined) await watcher.replace(evaluated.watchFiles);
     if (closed || nextGeneration !== generation) return;
     const publishCanvas = () => {
-      if (compare !== undefined) {state.comparing = compare; return;}
+      if (compare !== undefined) {
+        state.comparing = !!compare;
+        if (typeof compare === "string") state.historyId = compare;
+        else delete state.historyId;
+        return;
+      }
+      if (preview) {
+        audition = evaluated;
+        state.canvas = preview;
+        history.preview(evaluated, state.take, preview);
+        return;
+      }
+      const changed = authored.prepared.projectHash !== evaluated.prepared.projectHash;
+      history.replace(authored, audition, state.take, state.canvas, changed);
+      const items = history.items;
+      if (items.length) state.canvasHistory = items;
+      delete state.historyId;
       audition = evaluated;
-      if (preview) {state.canvas = preview; return;}
-      if (authored.prepared.projectHash !== evaluated.prepared.projectHash) {
+      if (changed) {
         previous = authored;
         state.previous = true;
         state.take++;
@@ -833,6 +854,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       }
       evictRevision(disposable);
     }
+    scopeController?.abort();
     latest = next;
     publishCanvas();
     state.projectHash = next.projectHash;
@@ -878,7 +900,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       evaluationController = undefined;
       // Never replace a decision in progress or start playing a new take
       // over a finished round. Keep watching the newest source while waiting.
-      if (state.canvas && (Object.keys(state.canvas.kept).length ||
+      if (state.comparing || state.canvas && (Object.keys(state.canvas.kept).length ||
           stableStringify(state.canvas.initial) !== stableStringify(state.canvas.values))) {
         await watcher.replace(evaluated.watchFiles);
         if (closed || nextGeneration !== generation) return;
@@ -941,14 +963,15 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/canvas/take") {
-        const {action,generation:expected} = await bodyJson(request);
-        const next = action === "open" ? incoming : action === "previous" ? previous :
-          action === "current" && state.comparing ? audition : undefined;
+        const {action,generation:expected,id} = await bodyJson(request);
+        const archived = action === "history" && !incoming ? history.find(id) : undefined;
+        const next = archived?.project ?? (action === "open" ? incoming : action === "previous" ? previous :
+          action === "current" && state.comparing ? audition : undefined);
         if (!next || canvasBusy || expected !== state.generation || state.buildStatus !== "ready")
           throw new AudioCodeError("UNKNOWN_REVISION", "Take unavailable");
         canvasBusy = true;
         try {
-          await applyRevision(++generation,next,undefined,action === "open" ? undefined : action === "previous");
+          await applyRevision(++generation,next,undefined,action === "open" ? undefined : (archived?.item.id ?? (action === "previous")));
           json(response,200,{ok:true});
         } finally { canvasBusy = false; }
         return;
@@ -964,6 +987,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           if (url.pathname === "/api/canvas/keep") {
             const updated = await keepChoice(projectPath, snapshot, body, state, current);
             if (!current()) throw new AudioCodeError("UNKNOWN_REVISION", "Canvas was replaced");
+            if (body.action === "capture") history.capture(audition, state.take, updated);
             state.canvas = updated;
             sendState();
           } else {
@@ -1013,23 +1037,44 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         } finally { canvasBusy = false; }
         return;
       }
-      const metadataMatch = /^\/api\/metadata\/(parts|timeline|notes|grid|waveform)$/.exec(url.pathname);
+      const metadataMatch = /^\/api\/metadata\/(parts|timeline|notes|grid|waveform|scope)$/.exec(url.pathname);
       if (request.method === "POST" && metadataMatch) {
         const body = await bodyJson(request);
         const revision = typeof body.revision === "string" ? revisions.get(body.revision) : undefined;
         if (!revision) throw new AudioCodeError("UNKNOWN_REVISION", "metadata revision is no longer retained");
-        if (metadataController) throw new AudioCodeError("RESOURCE_LIMIT", "one metadata query may run per selected project");
+        // An optional projection must not block arrangement or note reads.
+        const scope = metadataMatch[1] === "scope";
+        if (scope ? scopeController : metadataController) throw new AudioCodeError("RESOURCE_LIMIT", "one query of this class may run per selected project");
         if (body.query === null || typeof body.query !== "object" || Array.isArray(body.query)) throw new AudioCodeError("INVALID_COMPANION_QUERY", "metadata query must be an object");
-        const controller = new AbortController(); metadataController = controller;
+        const controller = new AbortController();
+        if (scope) scopeController = controller;
+        else metadataController = controller;
         const disconnected = (): void => { if (!response.writableEnded) controller.abort(); };
         response.once("close", disconnected);
         try {
-          const data = await queryMetadata(metadataMatch[1] as MetadataKind, revision.prepared,
-            revision.provenancePath, revision.plan.sampleRate, body.query as Record<string, unknown>, controller.signal);
+          const query = body.query as Record<string, unknown>;
+          let data: unknown;
+          if (scope) {
+            if (revision !== latest || !state.canvas || state.comparing) throw new AudioCodeError("UNKNOWN_REVISION","Canvas revision was replaced");
+            let owner: NativeDevSession | undefined;
+            const timeout = setTimeout(()=>controller.abort(), 5000);
+            try {
+              data = await inspectSignal(query, state.canvas.layout, revision.plan.sourceDurationFrames, revision.plan.sampleRate,
+                async () => owner = await openNative(revision,"interactive",INTERACTIVE_PLAYBACK_PROFILE), controller.signal);
+              if (revision !== latest || controller.signal.aborted) throw new AudioCodeError("CANCELLED","Canvas audio was replaced");
+            } finally {
+              clearTimeout(timeout);
+              if (owner) ownedNativeSessions.delete(owner);
+            }
+          } else {
+            data = await queryMetadata(metadataMatch[1] as MetadataKind, revision.prepared,
+              revision.provenancePath, revision.plan.sampleRate, query, controller.signal);
+          }
           if (closed || revisions.get(revision.id) !== revision) throw new AudioCodeError("CANCELLED", "metadata revision was replaced");
           json(response, 200, {ok: true, revision: revision.id, projectHash: revision.projectHash, data});
         } finally {
           response.off("close", disconnected);
+          if (scopeController === controller) scopeController = undefined;
           if (metadataController === controller) metadataController = undefined;
         }
         return;
@@ -1498,6 +1543,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       closed = true;
       for(const pending of mixPending.values())pending.controller.abort();
       metadataController?.abort();
+      scopeController?.abort();
       evaluator.close();
       watcher.close();
       evaluationController?.abort();

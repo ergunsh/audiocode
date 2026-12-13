@@ -1,6 +1,7 @@
 // Night Ferry · G minor · 117 BPM
 // audiocode samples add air/haze club/kick dust/hat dust/open hands/lift hands/mute hands/shaker keys/tine room/clap tone/vibes
 import {
+  type AuditionCanvas,
   arrange, bank, bars, beats, bipolar, bpm, bus, dB, delayFx, env, hz,
   master, ms, norm, note, notes, NotePattern, pitch, player, project,
   projectContext, reverb, s, sample, section, seq, silence as _, subtractive,
@@ -59,33 +60,52 @@ const glassPhrase = (octave: 3 | 4) => NotePattern.from(seq(
   _,ring(`G${octave}`),_,_, ring(`A${octave}`,.7),_,_,ring(`C${octave+1}`,.56),
 )).cycle(bars(4)).sound(bell).gain(dB(-6));
 const hook = glassPhrase(4).id("glass");
-const lowHook = glassPhrase(3).id("low-glass");
-const reply = NotePattern.from(seq(
-  _,_,_,_, _,_,_,ring("G5",.63),  _,_,ring("D5"),_, _,_,_,_,
-  _,_,_,_, _,_,_,ring("F5"),  _,_,ring("C5"),_, _,ring("A4"),_,_,
-)).cycle(bars(4)).sound(bell).gain(dB(-10)).id("reflections");
 
-const groove = [pulse,clap,hats,bass,piano];
-const song = arrange(
-  section("boarding", {length:bars(4),layers:[pulse,hats,piano,reply]}),
-  section("cast-off", {length:bars(4),layers:[...groove,drum]}),
-  section("glass-water", {length:bars(8),layers:[...groove,shaker,drum,lowHook]}),
-  section("drift", {length:bars(4),layers:[piano,glow,hook]}),
-  section("city-lights", {length:bars(4),layers:[...groove,glow,drum,hook,shaker]}),
-  section("crossing", {length:bars(4),layers:[...groove,shaker,hook,reply]}),
-  section("home", {length:bars(4),layers:[hats,piano,bass,reply]}),
-).id("night-ferry");
+const initial = { variation: 0 };
+export const auditionCanvas: AuditionCanvas<typeof initial> = {
+  initial, loopBars: [9, 16],
+  controls: [{
+    type: "Choice", id: "phrase", label: "Bells", title: "Bells", key: "variation",
+    options: ["Low bells", "High bells", "Call and response"],
+    solo: [{kind: "bus", id: "bells"}],
+  }],
+  preview({ variation }) {
+    const answering = NotePattern.from(seq(
+      _,ring("D4"),_,ring("F4",.7), _,ring("A4"),_,_,
+      _,_,ring("F5",.65),_, ring("D5",.76),_,_,ring("Bb4",.58),
+      _,ring("D4"),_,ring("F4",.7), _,ring("A4"),_,ring("F4",.63),
+      _,ring("C5",.69),_,ring("A4",.74), _,ring("G4",.8),_,_,
+    )).cycle(bars(4)).sound(bell).gain(dB(-6));
+    const lowHook = (variation === 2 ? answering : glassPhrase(variation === 1 ? 4 : 3)).id("low-glass");
+    const reply = NotePattern.from(seq(
+      _,_,_,_, _,_,_,ring("G5",.63),  _,_,ring("D5"),_, _,_,_,_,
+      _,_,_,_, _,_,_,ring("F5"),  _,_,ring("C5"),_, _,ring("A4"),_,_,
+    )).cycle(bars(4)).sound(bell).gain(dB(-10)).id("reflections");
 
-const kit = bus({id:"kit",input:[pulse,clap,hats]});
-const hands = bus({id:"hands",input:[shaker,drum],pan:bipolar(-.27)});
-const harmony = bus({id:"chords",input:[piano,glow],pan:bipolar(-.08),chain:[
-  reverb({size:norm(.52),decay:ms(1200),damping:norm(.6),mix:norm(.19),maxTail:ms(1800)}),
-]});
-const glass = bus({id:"bells",input:[hook,lowHook,reply],pan:bipolar(.14),chain:[
-  delayFx({time:beats(.75),feedback:norm(.29),mix:norm(.24),damping:norm(.36),maxTail:ms(1900)}),
-  reverb({size:norm(.67),decay:ms(1600),damping:norm(.47),mix:norm(.25),maxTail:ms(2300)}),
-]});
-export default project({
-  tempo:bpm(117), arrangement:song, executionContext:projectContext(import.meta.url),
-  master:master({input:bus({id:"main",input:[kit,hands,bass,harmony,glass],gain:dB(-5)})}),
-});
+    const groove = [pulse,clap,hats,bass,piano];
+    const song = arrange(
+      section("boarding", {length:bars(4),layers:[pulse,hats,piano,reply]}),
+      section("cast-off", {length:bars(4),layers:[...groove,drum]}),
+      section("glass-water", {length:bars(8),layers:[...groove,shaker,drum,lowHook]}),
+      section("drift", {length:bars(4),layers:[piano,glow,hook]}),
+      section("city-lights", {length:bars(4),layers:[...groove,glow,drum,hook,shaker]}),
+      section("crossing", {length:bars(4),layers:[...groove,shaker,hook,reply]}),
+      section("home", {length:bars(4),layers:[hats,piano,bass,reply]}),
+    ).id("night-ferry");
+
+    const kit = bus({id:"kit",input:[pulse,clap,hats]});
+    const hands = bus({id:"hands",input:[shaker,drum],pan:bipolar(-.27)});
+    const harmony = bus({id:"chords",input:[piano,glow],pan:bipolar(-.08),chain:[
+      reverb({size:norm(.52),decay:ms(1200),damping:norm(.6),mix:norm(.19),maxTail:ms(1800)}),
+    ]});
+    const glass = bus({id:"bells",input:[hook,lowHook,reply],pan:bipolar(.14),chain:[
+      delayFx({time:beats(.75),feedback:norm(.29),mix:norm(.24),damping:norm(.36),maxTail:ms(1900)}),
+      reverb({size:norm(.67),decay:ms(1600),damping:norm(.47),mix:norm(.25),maxTail:ms(2300)}),
+    ]});
+    return project({
+      tempo:bpm(117), arrangement:song, executionContext:projectContext(import.meta.url),
+      master:master({input:bus({id:"main",input:[kit,hands,bass,harmony,glass],gain:dB(-5)})}),
+    });
+  },
+};
+export default auditionCanvas.preview(initial);

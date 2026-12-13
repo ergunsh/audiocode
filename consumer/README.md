@@ -6,7 +6,8 @@ with `audiocode samples stock`. Export when requested.
 
 For a listener who wants hands-on sound choices, offer a
 [Canvas](topics/foundations.md#listening-canvas) alongside the score.
-Try [Window Seat](recipes/variations.ts) for a custom layout, the
+Try [groove and echo](recipes/groove-and-echo.ts) for a rhythm choice, knobs
+and audio plots. See [Window Seat](recipes/variations.ts) for a custom layout, the
 [four-knob sketch](recipes/knobs.ts) for one phrase or the
 [one-bar example](recipes/canvas.ts) for drums and bass.
 

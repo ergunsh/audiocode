@@ -4221,6 +4221,25 @@ test("project coordinator serves validated Canvas variations from one source gen
   }
 });
 
+test("project coordinator serves bounded Canvas projections with stereo energy and calibrated frequencies", async () => {
+  const {projectSignal,inspectSignal}=await import("../packages/sdk/src/dev/scope.js");
+  const rate=48000, tone=rate*40/4096;
+  const pcm=Float32Array.from({length:rate*2},(_,i)=>
+    (i%2===0?.5:-.5)*Math.sin(2*Math.PI*tone*Math.floor(i/2)/rate));
+  const {rms,min,max,spectrum}=projectSignal(pcm,rate);
+  assert.ok(Math.abs(Math.sqrt(rms.reduce((n,x)=>n+x*x,0)/rms.length)-Math.SQRT1_2/2)<.001);
+  assert.equal(Math.max(...max),.5);
+  assert.equal(Math.min(...min),-.5);
+  const band=Math.floor(64*Math.log(tone/20)/Math.log(1000));
+  assert.equal(spectrum.indexOf(Math.max(...spectrum)),band);
+  assert.ok(Math.abs(spectrum[band]!+6.02)<.01);
+  assert.ok(projectSignal(new Float32Array(512),rate).spectrum.every(x=>x===-90));
+  assert.throws(()=>projectSignal(new Float32Array([0,NaN]),rate),{code:"INVALID_SESSION_FRAME"});
+  const query={source:"master",kind:"master",startFrame:0,endFrame:rate*3+1};
+  await assert.rejects(inspectSignal(query,{type:"Envelope"},rate*4,rate,
+    async()=>assert.fail("invalid range opened a renderer"),new AbortController().signal),{code:"INVALID_COMPANION_QUERY"});
+});
+
 test("project coordinator serves native Canvas revisions and saves only explicitly kept fields", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-canvas-"));
   const file = resolve(root, "loop.ts");
@@ -4257,6 +4276,22 @@ test("project coordinator serves native Canvas revisions and saves only explicit
     assert.equal(canvas.sourceHash,first.projectHash);
     assert.deepEqual(canvas.values,canvas.initial);
     assert.equal("preview" in canvas,false);
+    const inspect = async (revision:unknown,patch:object={}) => {
+      const query={kind:"bus",source:"kick",startFrame:24000,endFrame:48000,...patch};
+      const response=await fetch(origin+"/api/metadata/scope",{
+        method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({revision,query}),
+      });
+      return response.json();
+    };
+    const plotted=await inspect(first.revision);
+    assert.equal(plotted.ok,true,plotted.error?.message);
+    assert.equal(plotted.projectHash,first.projectHash);
+    assert.equal(plotted.data.rms.length,256);
+    assert.equal(plotted.data.spectrum.length,64);
+    assert.ok(Math.max(...plotted.data.rms)>0.001);
+    for(const invalid of [{source:"hats"},{source:"master",kind:"master"},{startFrame:-1},{endFrame:200000},{extra:1}]){
+      assert.equal((await inspect(first.revision,invalid)).error.code,"INVALID_COMPANION_QUERY");
+    }
     const post = (action:string,generation:unknown,body:object) => fetch(origin + "/api/canvas/" + action, {
       method:"POST",headers:{...headers,"Content-Type":"application/json"},
       body:JSON.stringify({session:canvas.session,generation,...body}),
@@ -4270,6 +4305,10 @@ test("project coordinator serves native Canvas revisions and saves only explicit
     assert.equal((await post("preview",first.generation,{values})).status,200);
     const draft = await devState(origin,headers);
     assert.notEqual(draft.projectHash,first.projectHash);
+    assert.equal((await inspect(first.revision)).error.code,"UNKNOWN_REVISION");
+    const updated=await inspect(draft.revision);
+    assert.equal(updated.projectHash,draft.projectHash);
+    assert.notDeepEqual(updated.data.rms,plotted.data.rms);
     const other = await devState(await mount("listener_canvas_other"),headers);
     assert.equal(other.projectHash,first.projectHash);
     assert.notEqual((other.canvas as typeof canvas).session,canvas.session);
@@ -4488,7 +4527,7 @@ test("project coordinator serves a composed Canvas with repeatable independent n
     }
     const passage = {startFrame:125217,endFrame:500870,sampleRate:48000};
     const ack = async (id:string) => (await (await fetch(origin+"/api/canvas/ack?session="+id,{headers})).json()).received;
-    const ids:string[]=[];
+    const ids:string[]=[], hashes:unknown[]=[];
     const pcm = new Set<string>();
     const branches = [
       {...canvas.initial, color:75,motion:100,chords:2},
@@ -4520,6 +4559,7 @@ test("project coordinator serves a composed Canvas with repeatable independent n
       await canvasFeedback(projectPath,id,undefined,undefined,true,true);
       assert.equal(await ack(id),true);
       ids.push(id);
+      hashes.push(next.projectHash);
       const replay = resolveCanvas(song, feedback.receipt.kept as typeof values).project;
       assert.equal((await prepareProject(replay)).prepared.projectHash,next.projectHash);
       const wav = await render(replay,"master",{quality:"preview",intent:"preview",sampleRate:48000,tail:"truncate"});
@@ -4534,7 +4574,37 @@ test("project coordinator serves a composed Canvas with repeatable independent n
     assert.deepEqual(originalSave.receipt.kept,branches[0]);
     assert.equal((await post("preview",generation,{values:canvas.initial})).status,200);
     assert.equal((await devState(origin,headers)).projectHash,first.projectHash);
-    assert.equal(await readFile(projectPath,"utf8"),source);
+    // A replacement may remove every prior control and keep the same music.
+    // History must play the exact saved audio without evaluating obsolete keys.
+    const replacement=source.replace("export const auditionCanvas:", "const auditionCanvas:");
+    assert.notEqual(source,replacement);
+    await writeFile(projectPath,replacement);
+    const pending=await waitForState(origin,headers,s=>s.incoming!==undefined,"hold older controls");
+    assert.equal((await post("take",pending.generation,{action:"open"})).status,200);
+    const focused=await devState(origin,headers);
+    assert.equal(focused.canvas,undefined);
+    assert.equal(focused.projectHash,first.projectHash);
+    const archived=focused.canvasHistory as import("../packages/sdk/src/canvas.js").CanvasHistoryItem[];
+    assert.deepEqual(archived.map(item=>item.variation),[2,1]);
+    assert.equal(JSON.stringify(archived).includes(root),false);
+    assert.equal((await post("take",focused.generation,{action:"history",id:"missing"})).status,409);
+    const compare=(gen:unknown,id:string)=>post("take",gen,{action:"history",id});
+    assert.equal((await compare(focused.generation,archived[1]!.id)).status,200);
+    const old=await devState(origin,headers);
+    assert.equal(old.projectHash,hashes[0]);
+    assert.equal(old.historyId,archived[1]!.id);
+    assert.equal(old.comparing,true);
+    assert.equal((await compare(focused.generation,archived[0]!.id)).status,409);
+    assert.equal((await compare(old.generation,archived[0]!.id)).status,200);
+    const second=await devState(origin,headers);
+    assert.equal(second.projectHash,hashes[1]);
+    assert.equal((await post("take",second.generation,{action:"current"})).status,200);
+    const back=await devState(origin,headers);
+    assert.equal(back.projectHash,first.projectHash);
+    assert.equal(back.historyId,undefined);
+    assert.deepEqual(back.canvasHistory,archived);
+    assert.equal(await readFile(projectPath,"utf8"),replacement);
+    assert.deepEqual(await canvasFeedback(projectPath,ids[0]),originalSave);
   } finally {
     await server.close();
     await rm(root,{recursive:true,force:true});

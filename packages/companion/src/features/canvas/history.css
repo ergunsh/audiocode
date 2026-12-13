@@ -1,0 +1,22 @@
+.canvas-page .song-tools .history-toggle[aria-pressed=true] {background:var(--hover)}
+.canvas-page .song-tools .history-toggle svg {width:15px;height:15px}
+.history-list {width:min(100%,660px);margin-inline:auto}
+.history-title {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.history-title h2 {font-size:24px;font-weight:580;letter-spacing:-.04em}
+.history-list h3 {
+  color:var(--dim);font-size:13px;font-weight:500;line-height:1.45;overflow-wrap:anywhere;
+  padding:0 6px 10px;margin-top:24px;border-bottom:1px solid var(--line);
+}
+.canvas-page .slot .history-list button.history-sound {
+  display:flex;width:100%;height:auto;min-height:48px;justify-content:flex-start;
+  align-items:center;gap:12px;margin:3px 0;padding:10px;text-align:left;white-space:normal;
+}
+.history-list button span {flex:1;min-width:0;overflow-wrap:anywhere}
+.history-list button small {font-size:12px;font-weight:400;color:var(--dim)}
+.history-list button svg {height:16px;width:16px;flex:none;color:var(--dim)}
+.history-list .history-sound:enabled:hover {background:var(--hover)}
+.history-list .history-sound[aria-pressed=true] {background:var(--wash);color:var(--active)}
+.history-list .history-sound[aria-pressed=true] :is(svg,small) {color:inherit}
+@container page (max-width:980px) {
+  .history-toggle span {display:none}
+}

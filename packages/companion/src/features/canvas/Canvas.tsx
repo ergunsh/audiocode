@@ -1,7 +1,10 @@
+import {History} from './History';
+import {followLoop,type SongClock} from './loop';
+import {VisualProvider,visualLanes} from './Visuals';
 import { ArrangementView } from '@/features/arrangement/ArrangementView';
 import { PlaybackOptions } from '@/features/transport/TransportControls';
 import { songName } from '@/data/song';
-import { Grid2X2, Repeat2, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
+import { History as HistoryIcon, Grid2X2, Repeat2, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Surface } from './Surface';
 import { Preview, type Layer } from './Preview';
@@ -44,20 +47,33 @@ function readClock(domains:Domains) {
   const sections = spans.filter(s=>s.kind==='section');
   const end = sections.reduce((n,s)=>Math.max(n,s.endFrame),0)/sampleRate;
   const bars = sections.reduce((n,s)=>Math.max(n,Number(s.endBars.numerator)/Number(s.endBars.denominator)),0);
-  return {tempo,end,bars,sections,parts,sampleRate,grid};
+  return {tempo,end,bars,sections,parts,sampleRate,grid,model:view.value};
 }
 
-export default function Canvas({source,transport,domains,base,title,retry}:Props) {
+type LoopMemory={current:{clock:SongClock;loop:ReturnType<Transport['getSnapshot']>['loop']}|null};
+export default function Canvas(props:Props) {
+  // A new take gets a fresh editor, but the project's selected passage survives.
+  const prior=useRef<LoopMemory['current']>(null);
+  return <Editor key={props.source.canvas?.session} {...props} prior={prior}/>;
+}
+
+function Editor({source,transport,domains,base,title,retry,prior}:Props & {prior:LoopMemory}) {
   const snapshot=source.canvas;
   const [knobMemory]=useState<KnobSession>(()=>new Map());
   const [open,setOpen]=useState(false);
   const [map,setMap]=useState(false);
+  const [browsing,setBrowsing]=useState(false);
+  const historyButton=useRef<HTMLButtonElement>(null);
+  const selected=source.canvasHistory?.find(item=>item.id===source.historyId);
+  const hasHistory=!!source.canvasHistory?.length||!!snapshot?.variations?.length;
+  const inHistory=browsing||!!source.comparing;
+  const closeHistory=()=>{setBrowsing(false);historyButton.current?.focus();};
   const player=useSyncExternalStore(transport.subscribe,transport.getSnapshot);
   const mix=useSyncExternalStore(domains.mixView.subscribe,domains.mixView.getSnapshot);
   const notes=useSyncExternalStore(domains.notePreviews.subscribe,domains.notePreviews.getSnapshot);
   const model=useSyncExternalStore(domains.arrangement.subscribe,domains.arrangement.getSnapshot);
-  const [clock,setClock]=useState(()=>readClock(domains));
-  useEffect(()=>{if(model.status==='ready')setClock(readClock(domains));},[domains,model]);
+  const [clock,setClock]=useState(()=>model.status==='ready'&&model.value.revision===player.revision?readClock(domains):null);
+  useEffect(()=>{if(model.status==='ready'&&model.value.revision===player.revision)setClock(readClock(domains));},[domains,model,player.revision]);
   const end=Math.min(clock?.end || player.duration,player.duration)||source.durationSeconds;
   const active=player.revision===source.revision;
   const edit=useAudition(base,source,active && mix.status!=='pending' && mix.status!=='loading');
@@ -80,6 +96,7 @@ export default function Canvas({source,transport,domains,base,title,retry}:Props
   const step=player.playing?Math.floor(16*(bar?(frame-bar.startFrame)/(bar.endFrame-bar.startFrame):player.position/end))%16:-1;
   const problem=source.buildError?.message || edit.failure || mix.error || (player.status.kind==='error'?player.status.detail:null);
   const initialLoop=useRef(false);
+  const draftLoop=useRef<ReturnType<Transport['getSnapshot']>['loop']|undefined>(undefined);
   const held=source.incoming!==undefined;
   const {loop}=player;
   const passage=loop && (loop.start>0 || Math.abs(loop.end-end)>.001)
@@ -92,14 +109,41 @@ export default function Canvas({source,transport,domains,base,title,retry}:Props
     if(first && last)return first===last?'Bar '+(first.bar+1):'Bars '+(first.bar+1)+'–'+(last.bar+1);
     return (passage.startFrame/passage.sampleRate).toFixed(2)+'–'+(passage.endFrame/passage.sampleRate).toFixed(2)+' s';
   },[grid,passage?.startFrame,passage?.endFrame,passage?.sampleRate]);
-  const overviewLanes=useMemo(()=>parts.slice(0,32).map(mixKey),[parts]);
+  const overviewLanes=useMemo(()=>visualLanes(snapshot?.layout,clock?.model,parts.map(mixKey)),[snapshot?.layout,clock,parts]);
   useEffect(()=>{
     if(map)return;
     domains.previewLanes.set(overviewLanes);
     return ()=>domains.previewLanes.set([]);
   },[overviewLanes,domains,map]);
   useEffect(()=>{
-    if(initialLoop.current||!snapshot||!clock||!player.ready)return;
+    if(!clock||!player.ready||!active||clock.model.revision!==player.revision)return;
+    const previous=prior.current;
+    const current={revision:clock.model.revision,sampleRate:clock.sampleRate,end,sections:clock.sections};
+    prior.current={clock:current,loop:player.loop};
+    // An earlier experiment can be shorter or omit a section entirely.
+    // Restore the draft's selection even when the comparison cleared it.
+    if(source.comparing&&draftLoop.current===undefined)draftLoop.current=previous?previous.loop:player.loop;
+    if(!source.comparing&&draftLoop.current!==undefined){
+      const restore=draftLoop.current;
+      draftLoop.current=undefined;
+      initialLoop.current=true;
+      if(restore?.start!==player.loop?.start||restore?.end!==player.loop?.end){
+        const next=restore&&restore.end<=player.duration?restore:null;
+        transport.setLoop(next);
+        prior.current.loop=next;
+      }
+      return;
+    }
+    if(previous && previous.clock.revision!==current.revision && previous.loop){
+      initialLoop.current=true;
+      const next=followLoop(previous.clock,current,previous.loop);
+      if(next?.start!==player.loop?.start||next?.end!==player.loop?.end){
+        transport.setLoop(next);
+        prior.current.loop=next;
+      }
+      return;
+    }
+    if(initialLoop.current||!snapshot)return;
     const focus=snapshot.loopBars;
     if(focus && !clock.grid)return;
     initialLoop.current=true;
@@ -115,9 +159,14 @@ export default function Canvas({source,transport,domains,base,title,retry}:Props
       }
     }
     transport.setLoop({start:0,end});
-  },[snapshot,clock,player.ready,player.loop,player.playing,player.duration,end,transport]);
+  },[snapshot,source.comparing,clock,player.ready,player.revision,player.loop,player.playing,player.duration,end,transport,active,prior]);
 
   const switchView=()=>{setMap(!map);setOpen(false);};
+  const toggleHistory=async()=>{
+    setOpen(false);
+    if(map||!inHistory){setMap(false);setBrowsing(true);return;}
+    if(!source.comparing||await edit.take('current'))closeHistory();
+  };
   const canvasLabel=<><Grid2X2/>Canvas</>;
   const arrangementLabel=<><ChartNoAxesGantt/>Arrangement</>;
   const total=loop ? Math.max(loop.end,end) : player.duration||end;
@@ -125,42 +174,49 @@ export default function Canvas({source,transport,domains,base,title,retry}:Props
     <header className="song-header">
       <div className="song-identity">
         <SongMark/><i aria-hidden/><h1 title={title}>{title}</h1>
-        <span className="take">Take {(source.take??1)-(source.comparing?1:0)}</span>
+        <span className="take">Take {selected?.take??(source.take??1)-(source.comparing?1:0)}</span>
       </div>
       <nav className="canvas-nav" aria-label="Song view">
         {map?<button key="switch" className="return-canvas" onClick={switchView}>{canvasLabel}</button>:<span aria-current="page">{canvasLabel}</span>}
         {map?<span aria-current="page">{arrangementLabel}</span>:<button key="switch" onClick={switchView}>{arrangementLabel}</button>}
       </nav>
       <div className="song-tools">
+        {hasHistory&&<button type="button" className="history-toggle" title="History" aria-label="History"
+          aria-pressed={!map&&inHistory} ref={historyButton}
+          disabled={(!inHistory&&held)||(!edit.ready&&(!inHistory||!!source.comparing))}
+          onClick={()=>void toggleHistory()}><HistoryIcon/><span>History</span></button>}
         <Preview open={open} setOpen={setOpen} transport={transport} mix={mix} layers={parts}
           sections={clock?.sections??[]} grid={grid} rate={clock?.sampleRate??source.sampleRate}
           end={end} loopLabel={loopLabel} ready={player.ready&&active}/>
       </div>
     </header>
     <div id="ac-channel-stage">
-      {(held||source.previous||source.takeNote)&&<div className="take-line" role="status">
+      {(held||source.comparing||source.takeNote)&&<div className="take-line" role="status">
         {held?<><strong>New take ready</strong>{source.incoming}
           <span>Save any variation you want before switching.</span><button onClick={()=>void edit.take('open')}>Open new take</button></>:
-          <>{source.comparing?'Playing previous take':source.takeNote}
-          {source.previous&&<button disabled={!edit.ready||model.status==='loading'} onClick={()=>void edit.take(source.comparing?'current':'previous')}>
-            {source.comparing?'Back to current take':'Hear previous take'}</button>}</>}
+          source.comparing?<><strong>{selected?.label??'Previous take'}</strong>
+            <span>Listening only</span>
+            {map&&<button disabled={!edit.ready} onClick={async()=>{if(await edit.take('current'))setBrowsing(false);}}>Back to current</button>}
+          </>:source.takeNote}
       </div>}
       <section className="ac" aria-label="AudioCode canvas">
         <div className="work">
           {map?<div className="song-map"><ArrangementView domains={domains} transport={transport} retry={retry}
             song={{labels,select:()=>setOpen(false)}}/></div>:
-          snapshot&&!source.comparing?<SoloContext.Provider value={solo.context}>
+          inHistory?<History source={source} edit={edit} close={closeHistory}/>:
+          snapshot?<SoloContext.Provider value={solo.context}>
+            <VisualProvider domains={domains} model={active&&clock?.model.revision===player.revision?clock.model:undefined}
+              layout={snapshot.layout} base={base} transport={transport} notes={notes} ready={edit.ready&&!problem}>
             <Surface edit={edit} snapshot={snapshot} step={step} held={held}
               memory={knobMemory} blocked={!!problem} passage={passage}/>
+            </VisualProvider>
           </SoloContext.Provider>:
           <div className="slot">
-            {source.comparing?<div className="face"><div className="head"><h2>Previous take</h2></div>
-              <div className="wrapup"><button onClick={()=>void edit.take('current')}>Back to current take</button></div></div>:
               <div className="face"><div className="head"><h2>Song overview</h2></div>
               <div className="wrapup"><div className="summary">{clock?.sections.length?clock.sections.map(s=>
                 <button className="record" key={s.ordinal} onClick={()=>{transport.setLoop(null);void transport.seek(s.startFrame/clock.sampleRate);}}>
                   <CornerDownRight/>{songName(s.id)}<span className="tiny">{time(s.startFrame/clock.sampleRate)}</span><ArrowRight/>
-                </button>):<button onClick={()=>setMap(true)}>Explore arrangement</button>}</div></div></div>}
+                </button>):<button onClick={()=>setMap(true)}>Explore arrangement</button>}</div></div></div>
           </div>}
         </div>
       </section>

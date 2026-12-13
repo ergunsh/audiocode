@@ -55,6 +55,12 @@ try {
  for(const name of Object.keys(sdk)) assert(symbols.some(s=>s.name===name),`missing export ${name}`);
  const options=await call(['docs','RenderOptions']); assert.match(options.signature,/sampleRate/); assert.doesNotMatch(options.signature,/stems\?/);
  for(const name of ['measure','catalog','ladder24','fm','sweep']) { assert.equal(sdk[name],undefined); assert.equal((await call(['docs',name],1)).error.code,'DOCS_NOT_FOUND'); }
+ const focus=await call(['docs','foundations']);
+ const example=focus.examples.find(path=>path.endsWith('/groove-and-echo.ts'));
+ assert(example);
+ const sketch=await readFile(example,'utf8');
+ for(const control of ['Choice','Knobs','Waveform','Envelope']) assert(sketch.includes('"'+control+'"'));
+ assert.match(focus.content,/one musical question[\s\S]*Keep open decisions adjustable[\s\S]*History/);
  const limits=(await call(['docs','limitations'])).content;
  assert.match(limits,/characterize/);
  assert.match(limits,/audiocode dev-attach/);
@@ -138,14 +144,14 @@ try {
  try { assert.equal((await call(['docs'],1)).error.code,'DOCS_MISSING'); } finally { await rename(manifestFile+'.held',manifestFile); }
  const js=join(installed,'dist/index.js'); await mutate(js,(await readFile(js,'utf8'))+'\n// mismatched build\n','DOCS_MISMATCH');
  mark('missing-corrupt-invalid-schema-docs-sdk-mismatch');
- for(const name of ['groove.ts','sound.ts','samples.ts','progression.ts','palette.ts',...scores,'prepare-sample.mjs','analyze.mjs','audition.mjs','passage.mjs','listening.mjs','reference.mjs']) await cp(join(docs,'recipes',name),join(root,name));
+ for(const name of ['groove.ts','groove-and-echo.ts','sound.ts','samples.ts','progression.ts','palette.ts',...scores,'prepare-sample.mjs','analyze.mjs','audition.mjs','passage.mjs','listening.mjs','reference.mjs']) await cp(join(docs,'recipes',name),join(root,name));
  const patterns = (await call(['docs', 'patterns'])).content.match(/```ts\n([\s\S]*?)\n```/);
  assert(patterns, 'the pattern guide includes a runnable score');
  await writeFile(join(root, 'answer.ts'), patterns[1]);
  await writeFile(join(root,'tsconfig.json'), JSON.stringify({
   compilerOptions: { target:'ES2022', module:'NodeNext', moduleResolution:'NodeNext', strict:true,
     noEmit:true, allowJs:true, checkJs:true, types:['node'] },
-  include:[...scores,'answer.ts','groove.ts','sound.ts','samples.ts','progression.ts','palette.ts','audition.mjs','passage.mjs'],
+  include:[...scores,'answer.ts','groove.ts','groove-and-echo.ts','sound.ts','samples.ts','progression.ts','palette.ts','audition.mjs','passage.mjs'],
  }));
  await run(process.execPath,[join(root,'node_modules/typescript/bin/tsc'),'--noEmit']); mark('installed-recipes-typecheck');
  await run(process.execPath,['prepare-sample.mjs']);

@@ -69,3 +69,16 @@ test('single-project startup collapses once and preserves later user expansion',
  domains.setPreferences({sidebarOpen:true});domains.acceptWorkspace({...value,generation:1});expect(domains.preferences.getSnapshot().sidebarOpen).toBe(true);
  const multiple=createDomains();multiple.acceptWorkspace({...value,entries:[...value.entries,{...value.entries[0]!,id:'b'.repeat(32)}]});expect(multiple.preferences.getSnapshot().sidebarOpen).toBe(true);
 });
+
+test('whole arrangement follows a structural edit, manual zoom stays put',()=>{
+ const domains=createDomains();
+ const here=()=>domains.preferences.getSnapshot().projects['/song.ts'];
+ domains.initializeProjectView('/song.ts',480000);
+ domains.initializeProjectView('/song.ts',720000);
+ expect(here()).toEqual({start:0,end:720000,selection:null});
+ domains.initializeProjectView('/song.ts',480000);
+ expect(here()?.end).toBe(480000);
+ domains.setPreferences({projects:{'/song.ts':{selection:'horns',start:0,end:180000}}});
+ domains.initializeProjectView('/song.ts',720000);
+ expect(here()).toEqual({start:0,end:180000,selection:'horns'});
+});

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Make music with your coding agent. Describe the sound. Your agent writes the music in TypeScript.">
+  <meta name="description" content="Make music with your coding agent. Listen to a draft, ask for a change and try variations together in AudioCode Canvas.">
   <link rel="icon" href="./mark.svg">
   <title>AudioCode — Make music with your agent</title>
   <link rel="stylesheet" href="./style.css">
@@ -13,16 +13,18 @@
   <header>
     <div class="wrap">
       <a class="brand" href="./"><img src="./mark.svg" alt="" width="26" height="26">AudioCode</a>
-      <a class="github" href="https://github.com/ergunsh/audiocode">GitHub</a>
-      <a class="primary" href="./play/?score=blue-hour">Open demo
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M4 4h8v8"/></svg>
-      </a>
+      <nav aria-label="Explore">
+        <a href="#listen">Canvas</a>
+        <a class="primary" href="https://github.com/ergunsh/audiocode">GitHub
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M4 4h8v8"/></svg>
+        </a>
+      </nav>
     </div>
   </header>
   <main class="wrap">
     <section class="intro">
       <h1>Make music with your agent.</h1>
-      <p>Describe the sound. Your agent writes the music in TypeScript.</p>
+      <p>Describe a track to your coding agent. Shape it together in Canvas.</p>
       <div class="setup">
         <div class="bar">
           <div class="modes" role="tablist" aria-label="Start making music">
@@ -51,8 +53,22 @@
         </div>
       </div>
     </section>
-    <section class="demo" aria-label="Music and source">
+    <section class="collaboration" id="listen" aria-labelledby="try-canvas">
+      <h2 id="try-canvas">Try Canvas</h2>
+      <p>Ask your agent for a change. Try variations in the same loop, then save your favorite.</p>
+      <div class="demo">
       <div class="songs" role="group" aria-label="Choose a track"></div>
+      <div class="audition">
+        <div class="request">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-4.5 2.4V11a2 2 0 0 1-1-1.6v-5a2 2 0 0 1 2-1.9Z"/></svg>
+          <span id="request"></span>
+        </div>
+        <div class="choices" role="group" aria-label="Play a variation"></div>
+        <button type="button" class="save" aria-pressed="false" title="Save this variation in this tab">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h9v12L8 10.8 3.5 14Z"/></svg>
+          <span>Save variation</span>
+        </button>
+      </div>
       <div class="deck">
         <button id="play" aria-label="Play Night Ferry">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5v17L21 12Z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
@@ -66,13 +82,33 @@
           <input type="range" min="0" value="0" step="0.01" aria-label="Track position">
         </div>
         <output></output>
-        <span role="status" id="message"></span>
+        <a id="download" title="Download the selected variation" download>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8M4.5 6.5 8 10l3.5-3.5M2 10.5v3h12v-3"/></svg>WAV
+        </a>
+      </div>
+      <div class="arrangement">
+        <div class="mix-head">
+          <button type="button" id="loop" aria-pressed="false">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8V6a2 2 0 0 1 2-2h10l-2.5-2.5M14 8v2a2 2 0 0 1-2 2H2l2.5 2.5"/></svg>Loop
+          </button>
+          <button id="reset" type="button" disabled>Reset mix</button>
+        </div>
+        <div class="ruler" role="group" aria-label="Jump to section"></div>
+        <div class="channels"></div>
+        <div class="parts">
+          <div class="plots" aria-hidden="true"></div>
+          <div class="focus" aria-hidden="true"></div>
+          <div class="cursor" aria-hidden="true"></div>
+          <input type="range" min="0" value="0" step="0.01" aria-label="Arrangement position">
+        </div>
       </div>
       <div class="source">
-        <div class="code-head"><span>audiocode.project.ts</span>
+        <div class="code-head">
+          <span id="message" role="status"></span>
           <button type="button" aria-controls="music" aria-expanded="false">Show score</button>
         </div>
         <pre hidden tabindex="0" id="music" aria-label="TypeScript source"><code></code></pre>
+      </div>
       </div>
     </section>
   </main>

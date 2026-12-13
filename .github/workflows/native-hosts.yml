@@ -107,4 +107,4 @@ jobs:
           path: release
           run-id: ${{ inputs.archive_run || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - run: node scripts/verify-host-archive.mjs release/audiocode-0.1.0.tgz
+      - run: node scripts/verify-host-archive.mjs release/audiocode-$(node -p "require('./package.json').version").tgz

@@ -45,6 +45,8 @@ try {
  assert((await readFile(join(target,'AGENTS.md'),'utf8')).length<=6000); assert.match(await readFile(join(target,'AGENTS.md'),'utf8'),/no-install audiocode docs/);
  assert.match(await readFile(join(target,'AGENTS.md'),'utf8'),/audiocode docs sound-design --json/); assert.match(await readFile(join(target,'audiocode.project.ts'),'utf8'),/stock placeholders/);
  assert.match(await readFile(join(target,'AGENTS.md'),'utf8'),/--reference[\s\S]*--inspect/);
+ assert.match(await readFile(join(target,'AGENTS.md'),'utf8'),/docs foundations --json[\s\S]*auditionCanvas[\s\S]*Save variation[\s\S]*canvas <file> --json/);
+ assert.match((await readFile(join(target,'AGENTS.md'),'utf8')).replace(/\s+/g,' '),/one musical question.*two or three.*combine them.*knobs.*waveform.*envelope.*Retire unrelated controls/);
  assert.equal(await stat(join(target,'.git')).catch(()=>null),null);
  assert.equal(await stat(join(target,'node_modules')).catch(()=>null),null);
  mark('new-unicode-space-path-no-install-json-no-stdin-no-git');

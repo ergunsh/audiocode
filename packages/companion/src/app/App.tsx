@@ -86,7 +86,7 @@ export function App({domains, transport}: {domains: Domains; transport: Transpor
   },[title,song,!!workspace,!!authored]);
   if(!workspace&&!authored)return <Opening transport={transport}/>;
   const player=authored && (song||authored.canvas) && <Suspense fallback={<div role="status">Opening song…</div>}>
-    <Canvas key={authored.canvas?.session??path} source={authored} title={title}
+    <Canvas key={path} source={authored} title={title}
       base={workspace?.basePath??''} domains={domains} transport={transport} retry={()=>transport.retryMetadata?.()}/>
   </Suspense>;
   if(song || (!workspace && player))return <TooltipProvider>{player||<main className="song-loading">

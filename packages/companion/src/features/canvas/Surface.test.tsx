@@ -1,6 +1,6 @@
 import {fireEvent, render,screen} from '@testing-library/react';
 import {expect, test, vi} from 'vitest';
-import {validSpec,validSnapshot,type CanvasSnapshot, type Control} from '../../../../sdk/src/canvas';
+import {scopeSources,validSpec,validSnapshot,type CanvasSnapshot, type Control} from '../../../../sdk/src/canvas';
 import type {DevState} from '@/data/contract';
 import {useAudition} from './audition';
 import {Surface} from './Surface';
@@ -81,4 +81,19 @@ test('one custom action edits several groups together and previewing, copying an
     expect(slider('Energy 1')).toHaveAttribute('aria-valuetext','f');
     expect(screen.getByRole('button',{name:'Save variation'})).toBeDisabled();
   } finally {vi.unstubAllGlobals();}
+});
+
+
+test('Canvas visuals are opt-in, data only, and bounded independently of controls',()=>{
+  const names=controls.map(c=>c.id);
+  const valid=(views:unknown[])=>validSpec({...snapshot,layout:{type:'Stack',children:[...names,...views]}});
+  const views=[{type:'Waveform',source:'kick'},{type:'Envelope',source:'kick'},{type:'Spectrum'},
+    {type:'Arrangement'},{type:'PianoRoll',source:'line',title:'Lead'}] as const;
+  expect(valid([...views])).toBe(true);
+  expect([...scopeSources({type:'Row',children:views})]).toEqual(['kick','master']);
+  expect(scopeSources(snapshot.layout).size).toBe(0);
+  for(const node of [{type:'PianoRoll'},{type:'Waveform',source:'../sound'},{type:'Arrangement',source:'lead'},
+    {type:'Spectrum',html:'untrusted'},{type:'Envelope',title:''}])expect(valid([node])).toBe(false);
+  expect(valid(Array(9).fill(views[0]))).toBe(false);
+  expect(valid(Array.from({length:5},(_,i)=>({type:'Waveform',source:'part'+i})))).toBe(false);
 });

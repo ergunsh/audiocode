@@ -1,11 +1,13 @@
 // Shared Canvas schema is pure data validation with no Node dependencies.
-import {validSnapshot, type CanvasSnapshot} from '../../../sdk/src/canvas';
+import {validHistory, validSnapshot, type CanvasHistoryItem, type CanvasSnapshot} from '../../../sdk/src/canvas';
 export interface DevState {
   readonly songTitle?: string;
   readonly takeNote?: string;
   readonly take?: number;
   readonly previous?: boolean;
   readonly comparing?: boolean;
+  readonly canvasHistory?: readonly CanvasHistoryItem[];
+  readonly historyId?: string;
   readonly incoming?: string;
   readonly canvas?: CanvasSnapshot;
   readonly protocol: 'excerpt-player-v22';
@@ -27,6 +29,7 @@ export function validateState(value: unknown): DevState {
   if (!record(value)
     || ![value.songTitle,value.takeNote,value.incoming].every(s=>s===undefined || typeof s==='string' && s.length<=128)
     || (value.take!==undefined && (!Number.isSafeInteger(value.take)||Number(value.take)<1))
+    || !validHistory(value.canvasHistory,value.historyId) || (value.historyId!==undefined && value.comparing!==true)
     || ![value.comparing,value.previous].every(s=>s===undefined || typeof s==='boolean')
     || (value.canvas !== undefined && !validSnapshot(value.canvas)) || value.protocol !== 'excerpt-player-v22' || value.channels !== 2
     || !['projectPath','projectHash','revision'].every(k => typeof value[k] === 'string')

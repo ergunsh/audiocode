@@ -151,7 +151,7 @@ export async function startWorkspaceServer(options:{path?:string;port?:number;op
       if(request.method==='POST'&&url.pathname==='/api/workspace/release'){
         const body=await bodyJson(request),value=listener(body.listener);if(value.owner&&body.owner!==value.owner){json(response,200,{ok:true,stale:true});return;}++value.generation;await release(value);value.status='empty';json(response,200,{ok:true});return;
       }
-      const match=/^\/api\/listeners\/([a-zA-Z0-9_-]{16,64})\/([a-f0-9]{32})(\/api\/(?:state|events|rebuild|release|cancel|candidate|mix|excerpts|canvas\/(?:preview|keep|take|ack)|metadata\/(?:parts|timeline|notes|grid|waveform)|audio\/[a-zA-Z0-9_-]+))$/.exec(url.pathname);
+      const match=/^\/api\/listeners\/([a-zA-Z0-9_-]{16,64})\/([a-f0-9]{32})(\/api\/(?:state|events|rebuild|release|cancel|candidate|mix|excerpts|canvas\/(?:preview|keep|take|ack)|metadata\/(?:parts|timeline|notes|grid|waveform|scope)|audio\/[a-zA-Z0-9_-]+))$/.exec(url.pathname);
       if(match){
         const value=listeners.get(match[1]!);if(!value?.project||value.mount!==match[2]){json(response,409,{ok:false,error:{code:'STALE_PROJECT',message:'project selection was replaced'}});return;}
         const usage=[...listeners.values()].map(item=>item.project?.snapshot().resourceUsage);

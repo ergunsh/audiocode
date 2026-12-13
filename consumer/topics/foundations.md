@@ -43,11 +43,32 @@ the starter. It covers form, harmony timing, export summaries and final checks.
 
 ## Listening Canvas
 
-Compose the interface alongside the music. Start with a passage the listener
-recognizes and controls that let them try the uncertain aspects together.
-A request like “darker” might deserve an instrument color pad, chord options
-and independent texture switches. Ask a short question in chat when a choice
-needs context. Let listening answer the questions the music can demonstrate.
+Make precise edits directly. For exploration, focus on one musical question.
+Keep the approved score as Original. Offer two or three named starting
+points on the same passage and let the listener combine the parts they like.
+For “more rolling, with more echo behind it”, try the
+[groove and echo example](../recipes/groove-and-echo.ts). Pick a hat pattern,
+turn the swing and decay knobs while watching the hat waveform, then adjust
+echo and repeats against the backbeat envelope. The kick and bass stay put.
+
+Choose controls by ear. A Choice suits distinct sounds. Use knobs for
+amounts, a pad when two parameters interact, or steps for a rhythm the
+listener can tap in. Put a relevant view next to the controls. Show notes
+for a melody or sections for a structural edit. Keep a simple comparison
+small when the listener only wants to hear a few takes.
+
+**Keep open decisions adjustable.** If the listener dislikes open hats and
+a glassy background, remove those sounds. Try closed hats with muted keys
+or percussion and keep swing and echo adjustable until they settle on them.
+Retire unrelated controls and old presets. Keep the same file, server and
+tab. Let them save before they open a new take. A save is a bookmark.
+Apply it to the score only on the listener's request.
+
+History lets the listener hear recent saves and earlier sounds while this
+project stays open. Back to current returns to their draft. An earlier
+round can have different controls. Never replay old keys blindly against
+the new score. If a direction is still undecided, preserve it until the
+listener chooses or moves on.
 
 Use [Window Seat](../recipes/variations.ts) for a composed interface,
 [the four knobs](../recipes/knobs.ts) for a single sound or
@@ -90,6 +111,21 @@ Mount each control once by its ID string. Add `{type:"Text", text:"…"}` or
 `{type:"Button", label:"Night train", patch:{motion:100, pulse:1}}` for prose
 and presets. Patches change only the supplied keys. Use at most 64 nodes
 and six levels below the root. The browser accepts data only.
+
+Place a view next to the choice it helps the listener make. For a change
+to the song structure, use `{type:"Arrangement"}` so they can loop the
+revised sections. For a phrase, use `{type:"PianoRoll", source:"sax"}`
+with a pattern or visible bus ID. This shows the resulting notes across
+the passage. The editable PianoRoll control above still needs its own keys.
+
+For sound design, try `{type:"Waveform", source:"kick"}` for the transient,
+`{type:"Envelope", source:"kick"}` for its level over time, or
+`{type:"Spectrum", source:"bass"}` for tone. These inspect the opening
+bar of the loop, up to three seconds, using the score's own mix. Use a
+unique part ID or omit `source` for the master. The [drum and bass
+recipe](../recipes/canvas.ts) pairs two views with their controls.
+Every view can have a short `title`. Use at most eight views and four
+distinct audio targets. Leave them out when listening alone is clearer.
 
 Use `loopBars: [9, 12]` for an initial focus. Preview (C) lets the listener
 select the whole song, a section, a bar range and any combination of sounds.

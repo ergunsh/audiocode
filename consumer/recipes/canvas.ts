@@ -1,4 +1,4 @@
-// Run audiocode dev with this file. The default layout shows all controls.
+// Run audiocode dev with this file. Listen as the bass spectrum and kick shape change.
 // A variation saves the full combination without changing this score.
 import {
   arrange, bank, bars, beats, bpm, bus, cents, control, dB, degrees, env, hat, hz,
@@ -12,6 +12,13 @@ const initial = { bassHz: 800, bassDecayMs: 72, kickDecayMs: 108, hats: "0020021
 
 export const auditionCanvas: AuditionCanvas<typeof initial> = {
   initial,
+  layout: { type: "Stack", children: [
+    { type: "Row", children: [
+      { type: "Stack", children: ["bass", { type: "Spectrum", source: "bass", title: "Bass spectrum" }] },
+      { type: "Stack", children: ["kick", { type: "Waveform", source: "kick", title: "Kick waveform" }] },
+    ] },
+    "hats",
+  ] },
   controls: [
     { type: "Pad", kind: "bus", id: "bass", label: "Bass", title: "Shape the bass",
       x: { key: "bassHz", low: "Dark", high: "Bright", unit: "Hz", values: [200, 400, 800, 1600, 3200] },

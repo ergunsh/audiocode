@@ -12,12 +12,15 @@ Paste this into your coding agent in an empty folder.
 Run `npx skills use ergunsh/audiocode` and follow the instructions it returns. Make a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me.
 ```
 
-Press **Play**. Then try “Keep the bass. Drop the melody an octave in the
-second half.” The same preview picks up the revision.
+Press **Play**. Then try “Keep the bass and drums. What else could the
+melody play? Give it a little more echo.” In the same preview, try the
+agent’s ideas in Canvas. Adjust the controls while the passage loops.
+Choose **Save variation** and tell the agent which version to keep.
+**History** lets you hear earlier sounds while the project stays open.
 
 ## Terminal setup
 
-[AudioCode 0.1.0](https://www.npmjs.com/package/audiocode/v/0.1.0) is an
+[AudioCode 0.1.1](https://www.npmjs.com/package/audiocode/v/0.1.1) is an
 early preview. Use Node.js 24+ and npm on macOS (Intel or Apple silicon)
 or Linux (x64 or arm64, glibc 2.35+ with libstdc++6). The package includes
 the native engine and listening companion.
@@ -26,14 +29,13 @@ In an empty directory, ask your agent to run the following command and
 follow the generated project’s AGENTS.md.
 
 ```sh
-npx --yes audiocode@0.1.0 init my-track --json
+npx --yes audiocode@0.1.1 init my-track --json
 ```
 
 Open **my-track** in your coding agent and ask for a track.
 To hear the starter immediately, run `npm run dev` inside **my-track**.
-For options, try “Keep the bass and drums. Give me three ways to play
-the hook in Canvas.” Press **Save variation** and tell the agent which
-version to keep.
+For an example with knobs and audio plots, see
+[Groove and echo](consumer/recipes/groove-and-echo.ts).
 
 ## Build from source
 
@@ -74,9 +76,9 @@ npm run preview:launch
 ```
 
 Open the printed loopback address. Play Night Ferry, Neap Tide or Side
-Street and select **Show score** to see its TypeScript. **Open demo** plays
-Blue Hour in a browser with per-part controls, a read-only score and WAV
-export. **Copy prompt** gives your agent a music request and a one-time
+Street. Try a variation in Canvas and listen to individual parts. **Show
+score** reveals the selected music’s TypeScript. Download the full mix
+as a WAV. **Copy prompt** gives your agent a music request and a one-time
 skill command. The Terminal tab starts an installed Codex CLI or Claude Code.
 The first run may ask to install the skills CLI. Your own agent handles
 generation and model usage.

@@ -137,7 +137,7 @@ export function startNoteLoader(domains:Domains,basePath:string){
     const model=arrangement.value,saved=domains.preferences.getSnapshot().projects[model.projectPath];
     const lane=model.parts.lanes.find(l=>l.key===saved?.selection)??model.parts.lanes[0];
     if(!lane){controller?.abort();key='';waveforms.clear();domains.notes.set({status:'idle'});domains.notePreviews.set({views:[],errors:{}});return;}
-    const {start,end}=noteViewport(model,saved);
+    const {start,end}=noteViewport(model,domains.canvasOverview.getSnapshot()?undefined:saved);
     const identity=JSON.stringify([model.projectPath,model.projectHash,model.revision,model.generation,model.sampleRate]);
     const changed=force||identity!==cacheIdentity;
     if(changed){cache.clear();cacheIdentity=identity;}
@@ -183,6 +183,6 @@ export function startNoteLoader(domains:Domains,basePath:string){
       await waveforms.load(model,lanes,start,end,request,force).catch(()=>{});
     }
   }
-  const subscriptions=[domains.arrangement.subscribe(()=>void load()),domains.preferences.subscribe(()=>void load()),domains.previewLanes.subscribe(()=>{if(running)previewQueued=true;else void load();})];void load();
+  const subscriptions=[domains.arrangement.subscribe(()=>void load()),domains.preferences.subscribe(()=>void load()),domains.canvasOverview.subscribe(()=>void load()),domains.previewLanes.subscribe(()=>{if(running)previewQueued=true;else void load();})];void load();
   return {refresh:()=>void load(true),destroy:()=>{closed=true;cache.clear();controller?.abort();waveforms.destroy();subscriptions.forEach(unsubscribe=>unsubscribe());domains.notes.set({status:'idle'});domains.notePreviews.set({views:[],errors:{}});}};
 }

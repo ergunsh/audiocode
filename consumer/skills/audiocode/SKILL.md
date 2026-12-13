@@ -47,6 +47,19 @@ the one-use URL in a visible tab. Keep the foreground server running. Leave
 borrowed servers, other listeners and incompatible instances alone. Only an
 owned process is yours to stop. If blocked, explain why and give a fresh link.
 
+Make precise edits directly. For open-ended feedback or a request for options,
+read `docs foundations --json`. Update `auditionCanvas` in the same file and
+preview. Focus on one musical question. Offer two or three named starting
+points over the same bars. Let the listener combine them. Use knobs for
+amounts, a pad for two related parameters or steps for rhythm. Pair
+controls with a useful view, such as a waveform for hat accents, an
+envelope for echoes or Arrangement for form. Keep accepted decisions fixed
+and leave open questions adjustable. Retire unrelated controls and old presets.
+
+Let the listener play and **Save variation**. When asked to keep it,
+read `canvas <file> --json`, verify the project, source hash, passage and
+chosen values, then acknowledge and apply the matching receipt.
+
 Persist edits in source. Companion mix changes are temporary. Verify the same
 preview picks up each valid revision. On a bad save, fix the diagnostic and
 check recovery from the last playable revision. At handoff, say what changed,

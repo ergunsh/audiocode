@@ -14,7 +14,7 @@ version. For a new track, use Node.js 24 or later with npm on macOS or
 Linux (x64 or arm64, glibc 2.35+ on Linux). Run this in the workspace.
 
 ```sh
-npx --yes audiocode@0.1.0 init my-track --json
+npx --yes audiocode@0.1.1 init my-track --json
 ```
 
 Choose another unused folder name if my-track is occupied. Preserve existing
@@ -33,11 +33,22 @@ If a tab cannot connect, get a new link with
 `npx --no-install audiocode dev-attach audiocode.project.ts --json` on the same
 server. Leave it running. Tell the listener where to press Play.
 
-If they ask for options, use the installed foundations guide to build an
-auditionCanvas with named choices. Loop the requested passage and keep
-unrelated parts fixed. Let the listener audition the options and save a
-variation. When asked to apply it, read the matching Canvas receipt and
-check the project, source hash and chosen values before updating the song.
+Make precise edits directly. For an open-ended revision like “the lead is too
+obvious” or a request for options, read
+`npx --no-install audiocode docs foundations --json`. Update `auditionCanvas`
+in the same song. Focus on one musical question. Offer two or three named
+starting points over the same bars. Let the listener combine them. Use
+knobs for amounts, a pad for two related parameters or steps for rhythm.
+Pair controls with a useful view, such as a waveform for hat accents, an
+envelope for echoes or Arrangement for form. Keep accepted decisions fixed
+and leave open questions adjustable. Retire unrelated controls and old presets.
+
+Use only controls and views supported by the installed guide.
+Keep the same tab open. Let the listener play and **Save variation**.
+Only when asked to keep it, run
+`npx --no-install audiocode canvas audiocode.project.ts --json` and check
+the receipt against the project, source hash, passage and selected values.
+Follow the foundations guide to acknowledge and apply the choice.
 
 Save their requested revisions and verify that the same preview updates.
 Preserve the parts they liked. Export a WAV only if requested.
