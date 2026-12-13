@@ -49,6 +49,17 @@
             <option value="codex">Codex CLI</option>
             <option value="claude-code">Claude Code</option>
           </select>
+          <div class="examples" role="group" aria-label="Music ideas" hidden>
+            <button type="button" id="previous-idea" aria-label="Previous idea" title="Previous idea">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
+            </button>
+            <button type="button" id="rotate-ideas" aria-label="Pause ideas" title="Pause ideas">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5v9m5-9v9"/><path d="m5 3 8 5-8 5Z"/></svg>
+            </button>
+            <button type="button" id="next-idea" aria-label="Next idea" title="Next idea">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+            </button>
+          </div>
           <span id="feedback" role="status"></span>
         </div>
       </div>
@@ -57,7 +68,32 @@
       <h2 id="try-canvas">Try Canvas</h2>
       <p>Pick a track to see how your agent can turn a request into playable controls.</p>
       <div class="demo">
-      <div class="songs" role="group" aria-label="Choose a track"></div>
+      <div class="track-picker">
+        <button type="button" aria-label="Scroll tracks left" aria-controls="tracks" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
+        </button>
+        <div class="songs" id="tracks" role="group" aria-label="Choose a track"></div>
+        <button type="button" aria-label="Scroll tracks right" aria-controls="tracks">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+        </button>
+      </div>
+      <div class="deck">
+        <button id="play" aria-label="Play Surge loop">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5v17L21 12Z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
+        </button>
+        <div class="wave">
+          <svg id="wave" viewBox="0 0 960 100" preserveAspectRatio="none" aria-hidden="true">
+            <defs><clipPath id="progress"><rect height="100"/></clipPath></defs>
+            <path id="signal" stroke-width="2.4" d=""/>
+            <use href="#signal" clip-path="url(#progress)"/>
+          </svg>
+          <input type="range" min="0" value="0" step="0.01" aria-label="Track position">
+        </div>
+        <output></output>
+        <a id="download" title="Download the selected variation" download>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8M4.5 6.5 8 10l3.5-3.5M2 10.5v3h12v-3"/></svg><span>Source WAV</span>
+        </a>
+      </div>
       <div class="audition">
         <div class="request">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-4.5 2.4V11a2 2 0 0 1-1-1.6v-5a2 2 0 0 1 2-1.9Z"/></svg>
@@ -90,23 +126,6 @@
             <div id="editor"></div>
           </div>
         </div>
-      </div>
-      <div class="deck">
-        <button id="play" aria-label="Play Surge loop">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5v17L21 12Z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
-        </button>
-        <div class="wave">
-          <svg id="wave" viewBox="0 0 960 100" preserveAspectRatio="none" aria-hidden="true">
-            <defs><clipPath id="progress"><rect height="100"/></clipPath></defs>
-            <path id="signal" stroke-width="2.4" d=""/>
-            <use href="#signal" clip-path="url(#progress)"/>
-          </svg>
-          <input type="range" min="0" value="0" step="0.01" aria-label="Track position">
-        </div>
-        <output></output>
-        <a id="download" title="Download the selected variation" download>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8M4.5 6.5 8 10l3.5-3.5M2 10.5v3h12v-3"/></svg><span>Source WAV</span>
-        </a>
       </div>
       <div class="arrangement">
         <div class="mix-head">

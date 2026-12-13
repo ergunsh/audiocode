@@ -54,15 +54,17 @@ export function shape(context,input,track,values,at,offset,loop) {
   const {tempo}=track;
   const tone=context.createBiquadFilter(), dry=context.createGain(), wet=context.createGain();
   const delay=context.createDelay(), output=context.createGain();
-  tone.type='lowpass';
+  const panner='pan' in values?context.createStereoPanner():null;
+  tone.type=panner?'highshelf':'lowpass';
   tone.Q.value=-6;
   delay.delayTime.value=.75*60/tempo;
   input.connect(tone);
   tone.connect(dry).connect(output);
   tone.connect(delay).connect(wet).connect(output);
-  output.connect(context.destination);
+  if(panner)output.connect(panner).connect(context.destination);
+  else output.connect(context.destination);
 
-  function update({brightness=100,echo,level},at,audible=true){
+  function update({brightness=100,echo,level,pan,distance},at,audible=true){
     function set(param,value){
       if(at===undefined)param.value=value;
       else {
@@ -72,11 +74,18 @@ export function shape(context,input,track,values,at,offset,loop) {
     }
     // A single dotted eighth repeat. Crossfade instead of summing two
     // full-level copies, and silence the tail on mute or a change of take.
-    set(tone.frequency,200*(context.sampleRate/400)**(brightness/100));
+    if(panner){
+      const depth=distance/100;
+      set(panner.pan,pan/100);
+      set(tone.frequency,2300);
+      set(tone.gain,-10*depth);
+      echo=35*depth;
+      level=-15*depth;
+    }else set(tone.frequency,200*(context.sampleRate/400)**(brightness/100));
     set(dry.gain,1-echo/100);
     set(wet.gain,echo/100);
     set(output.gain,audible ? 10**(level/20) : 0);
   }
   update(values);
-  return {update,disconnect:()=>output.disconnect()};
+  return {update,disconnect(){output.disconnect();panner?.disconnect();}};
 }

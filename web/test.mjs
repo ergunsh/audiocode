@@ -10,6 +10,7 @@ import { scratchDirectory } from '../verification/support/workspace.mjs';
 import { addStock } from '../dist/stock.js';
 import { localSkill } from './launch/skill.mjs';
 import { docsPreview } from './launch/vite.config.mjs';
+import { checkDance, checkPicker, checkTrackLinks } from './launch/dokuz.test.mjs';
 import { checkSurge } from './launch/surge.test.mjs';
 import { checkDocs } from './launch/docs/test.mjs';
 import { render } from '../dist/index.js';
@@ -91,9 +92,14 @@ async function checkLaunch() {
   try {
     const origin = 'http://127.0.0.1:' + site.httpServer.address().port;
     await browser('open', origin + '/');
+    const idea="document.querySelector('#brief').textContent";
+    if (await evaluate("document.querySelector('#rotate-ideas').ariaLabel==='Pause ideas'"))
+      await browser('click','#rotate-ideas');
+    assert.match(await evaluate(idea),/^Make me a late-night house track/);
     assert.equal(await evaluate("document.querySelector('.songs [aria-pressed=true] b').textContent"),'Surge');
+    await checkPicker(alternate,{browser,evaluate,wait});
     for (const count of [4,3]) {
-      if(count===3)await browser('click','.songs button:nth-child(2)');
+      if(count===3)await browser('click','.songs button[data-song="Night Ferry"]');
       for (const width of [320, 390, 768, 1024, 1440]) {
         await browser('set', 'viewport', String(width), '850');
         assert(await evaluate('document.body.scrollWidth <= innerWidth'));
@@ -121,18 +127,55 @@ async function checkLaunch() {
     assert.match(skill, /AGENTS\.md[\s\S]*npx --no-install audiocode docs --json[\s\S]*Canvas/);
     // verify-agent-init checks the detailed Canvas workflow in the generated AGENTS.md.
     assert(!skill.includes('--package') && !skill.includes('skill-install.json'));
+    // A real drag catches user-select:all, which a scripted selection bypasses.
+    async function selectWords(selector,words) {
+      const {left,right,y}=await evaluate(`(() => {
+        const el=document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({block:'center',behavior:'instant'});
+        const text=el.firstChild, words=${JSON.stringify(words)}, start=text.data.indexOf(words);
+        const range=document.createRange();
+        range.setStart(text,start);
+        range.setEnd(text,start+words.length);
+        const {left,right,top,height}=range.getBoundingClientRect();
+        return {left,right,y:top+height/2};
+      })()`);
+      const move=x=>browser('mouse','move',String(Math.round(x)),String(Math.round(y)));
+      await move(left);
+      await browser('mouse','down');
+      await move(right);
+      await browser('mouse','up');
+      assert.equal(await evaluate('getSelection().toString()'),words);
+    }
     // Capture the browser's clipboard call without changing the user's clipboard.
     await evaluate(`Object.defineProperty(navigator,'clipboard',{value:{
       async writeText(text){window.copied=text;}
     }}) && true`);
+    await selectWords('#brief','house track');
     await browser('click','#copy');
     const command = 'npx skills add ergunsh/audiocode';
     const prompt = await evaluate('window.copied');
     assert.match(prompt,/^Make me a late-night house track/);
     assert((await readFile('README.md', 'utf8')).includes('\n'+prompt+'\n'), 'README must contain the exact copied prompt');
     assert(prompt.includes(command) && prompt.includes('SKILL.md') && prompt.includes('house track') && prompt.includes('preview'));
+    const first = await evaluate(idea);
+    const seen = new Set([first]);
+    const height = () => evaluate("document.querySelector('#prompt').offsetHeight");
+    const initialHeight = await height();
+    for (let i=0;i<4;i++) {
+      await browser('click','#next-idea');
+      const current = await evaluate(idea);
+      seen.add(current);
+      assert.equal(await height(),initialHeight);
+      await browser('click','#copy');
+      assert.equal(await evaluate('window.copied'),prompt.replace(first,current));
+    }
+    assert.equal(seen.size,5);
+    await browser('click','#next-idea');
+    assert.equal(await evaluate(idea),first);
     const terminal = 'npx skills use ergunsh/audiocode --agent ';
     await browser('click','#terminal');
+    assert(await evaluate("document.querySelector('.examples').hidden"));
+    await selectWords('#prompt code','skills use');
     await browser('click','#copy');
     assert.equal(await evaluate('window.copied'),terminal+'codex');
     await browser('select','select','claude-code');
@@ -144,7 +187,6 @@ async function checkLaunch() {
     await evaluate('navigator.clipboard.writeText=async()=>{throw Error("unavailable")}');
     await browser('click','#copy');
     await wait("getSelection().toString().includes('house track')");
-    assert.equal(await evaluate("document.querySelectorAll('.songs button').length"),4);
     assert.equal(await evaluate("document.querySelectorAll('a[href*=blue-hour]').length"),0);
     // Inspect the browser's real scheduled audio and output gains. Preserve
     // the original Web Audio graph, including its native playback calls.
@@ -175,6 +217,7 @@ async function checkLaunch() {
       ['consumer/recipes/stock.ts','Side Street','Horns',2],
       ],
     ];
+    const pick=index=>browser('click','.songs button[data-song="'+examples[index][1]+'"]');
     const previews=()=>new Set(hits.filter(path=>path.endsWith('.mp3'))).size;
     const played="document.querySelector('#play').classList.contains('playing') && Number(document.querySelector('.demo > .deck input').value)>.2";
     // Positive-only and negative-only sums bound every mute/solo combination,
@@ -197,7 +240,7 @@ async function checkLaunch() {
       })()`),'every selectable listening mix needs headroom');
     }
     for (const [index,[file,title,last,count]] of examples.entries()) {
-      await browser('click', '.songs button:nth-child('+(index+2)+')');
+      await pick(index);
       const code=await readFile(file,'utf8');
       await addStock(output,code.match(/^\/\/ audiocode samples add (.+)$/m)[1].split(' '));
       assert.equal(await evaluate("document.querySelector('#download').download"),title+'.wav');
@@ -248,7 +291,7 @@ async function checkLaunch() {
     // Choose a phrase in each score. Its actual AuditionCanvas is also the
     // native reference for the web demo, including the selected download.
     for (const [index,[file,title]] of examples.entries()) {
-      await browser('click','.songs button:nth-child('+(index+2)+')');
+      await pick(index);
       const {auditionCanvas:canvas,patterns}=await import('../'+file);
       const {label}=canvas.controls[0];
       const options=patterns?.map(p=>p.label)??canvas.controls[0].options;
@@ -294,8 +337,8 @@ async function checkLaunch() {
       await wait("starts.length===8 && starts.at(-1).gain.value>.99 && starts["+solo+"].gain.value<.01");
       await checkMix(0,parts.map(i=>i===solo?7:i));
       await browser('click','#play');
-      await browser('click','.songs button:nth-child('+((index+1)%3+2)+')');
-      await browser('click','.songs button:nth-child('+(index+2)+')');
+      await pick((index+1)%examples.length);
+      await pick(index);
       assert(await evaluate("document.querySelector('.choices button:last-child').getAttribute('aria-pressed')==='true' && document.querySelector('.save').getAttribute('aria-pressed')==='true'"));
       assert.equal(await evaluate("document.querySelector('#download').download"),title+' - '+options[2]+'.wav');
       await browser('click','.save');
@@ -303,7 +346,7 @@ async function checkLaunch() {
     // Audition controls operate on the selected stem. The original variation's
     // WAV remains native when a listener saves their own settings.
     for (const [index,[file]] of examples.entries()) {
-      await browser('click','.songs button:nth-child('+(index+2)+')');
+      await pick(index);
       const {auditionCanvas:canvas}=await import('../'+file);
       const part=canvas.controls[0].label;
       const grid=alternate && index>0;
@@ -403,8 +446,8 @@ async function checkLaunch() {
       else assert(await evaluate('starts.slice(0,5).every(s=>s.at===starts[0].at) && starts.slice(5).filter(s=>s.loop).length<=2'));
       assert.equal(await evaluate("document.querySelector('#download').href"),wav);
       await browser('click','.save');
-      await browser('click','.songs button:nth-child('+((index+1)%3+2)+')');
-      await browser('click','.songs button:nth-child('+(index+2)+')');
+      await pick((index+1)%examples.length);
+      await pick(index);
       await wait(measured);
       assert.equal(await evaluate(chart),edited,'restore the processed plot with the saved controls');
       await browser('click','.save');
@@ -448,9 +491,10 @@ async function checkLaunch() {
       }
       await browser('click','#play');
     }
+    await checkDance(outDir,{browser,evaluate,wait});
     await checkSurge(outDir,{browser,evaluate,wait});
     const assets=await readdir(outDir);
-    assert.equal(assets.filter(path=>path.endsWith('.wav')).length,12);
+    assert.equal(assets.filter(path=>path.endsWith('.wav')).length,alternate?18:15);
     assert(!assets.some(path=>path.endsWith('.flac')));
     assert(await evaluate("Array.from(document.querySelectorAll('nav a')).every(a=>!a.hash||document.getElementById(a.hash.slice(1)))"));
     assert(!hits.some(path=>path.includes('/api/')||path.endsWith('engine.wasm')));
@@ -478,6 +522,7 @@ async function checkLaunch() {
     await wait("document.querySelector('#agent')?.getAttribute('aria-selected')==='true'");
     await browser('open', origin + '/?local=1');
     assert(await evaluate("document.querySelector('#prompt').textContent.includes('npx skills use '+location.origin)"));
+    await checkTrackLinks({browser,evaluate,wait});
     await checkDocs(origin, prompt, { browser, evaluate, wait });
   } finally {
     await site.close();

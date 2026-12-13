@@ -13,6 +13,7 @@ import { auditionCanvas as street } from '../../consumer/recipes/stock.ts';
 import { auditionCanvas as felt, patterns as melodies } from './felt-room.ts';
 import { auditionCanvas as cut, patterns as rhythms } from './cut-through.ts';
 import { auditionCanvas as surge, songTitle as surgeTitle } from './surge.ts';
+import { auditionCanvas as dance, recordings as danceParts, songTitle as danceTitle } from './dokuz.ts';
 
 
 const options = { intent:'export', encoding:'wav-pcm24', sampleRate:48000 };
@@ -20,8 +21,8 @@ const hash = data => createHash('sha256').update(data).digest('hex');
 
 // Losslessly unpack the launch recordings into the disposable native project.
 // Preserve the original stereo PCM24 header as well as the samples.
-async function recording(projectRoot,tag){
-  const pcm=execFileSync('ffmpeg',['-v','error','-i',resolve('web/launch/surge',tag+'.flac'),
+async function recording(projectRoot,folder,tag){
+  const pcm=execFileSync('ffmpeg',['-v','error','-i',resolve('web/launch',folder,tag+'.flac'),
     '-f','s24le','pipe:1'],{maxBuffer:16<<20});
   const header=Buffer.alloc(44);
   header.write('RIFF'); header.writeUInt32LE(pcm.length+36,4); header.write('WAVEfmt ',8);
@@ -29,7 +30,7 @@ async function recording(projectRoot,tag){
   header.writeUInt32LE(48000,24); header.writeUInt32LE(48000*6,28);
   header.writeUInt16LE(6,32); header.writeUInt16LE(24,34);
   header.write('data',36); header.writeUInt32LE(pcm.length,40);
-  const path=resolve(projectRoot,tag+'.wav');
+  const path=resolve(projectRoot,folder+'-'+tag+'.wav');
   await writeFile(path,Buffer.concat([header,pcm]));
   return path;
 }
@@ -67,13 +68,19 @@ const horns={
     {type:'Button',label:'Fade out',patch:accents([5,5,4,4,3,2,1,0])},
   ],
 };
+const circleDance=[danceTitle,'9/8 dance','web/launch/dokuz.ts',dance,{
+  request:'Can the clarinet and trumpet trade lines? I’d love to move them around the courtyard.',
+  control:dance.controls[1],initial:{pan:0,distance:0},plots:['Waveform','Envelope'],
+},[['Drums','drums','terrace'],['Tuba','tuba'],['Trombone','trombone','brass-room'],
+   ['Chords','chords','chord-room'],['Lead','lead','lead-room']]];
 export const collections = [
+  ['Side Street','Jazz house','consumer/recipes/stock.ts',street,horns, [
+    ['Drums','drums'],['Percussion','percussion'],['Bass','bass'],['Keys','keys'],['Horns','horn-and-bells','room']]],
+  circleDance,
   ['Night Ferry','Deep house','web/launch/night-ferry.ts',ferry,bells, [
     ['Drums','kit'],['Percussion','hands'],['Bass','bass'],['Keys','chords'],['Bells','bells']]],
   ['Neap Tide','Ambient','consumer/recipes/tide.ts',tide,harp, [
     ['Drums','beat'],['Bass','bass'],['Piano','felt'],['Harp','right'],['Strings','air']]],
-  ['Side Street','Jazz house','consumer/recipes/stock.ts',street,horns, [
-    ['Drums','drums'],['Percussion','percussion'],['Bass','bass'],['Keys','keys'],['Horns','horn-and-bells','room']]],
 ];
 export const alternatives = [
   ['Felt Room','Chamber','web/launch/felt-room.ts',felt,{
@@ -130,7 +137,7 @@ export async function makeShowcase(projectRoot,alternate=false){
       choice:choice.title,control,plots:['Waveform','Envelope']};
     const samples=registry(projectRoot);
     for(const tag of ['kick','rumble','factory','hats','grind',...choice.options.map(name=>name.toLowerCase())]){
-      await samples.import(await recording(projectRoot,tag),{as:'surge/'+tag});
+      await samples.import(await recording(projectRoot,'surge',tag),{as:'surge/'+tag});
     }
     const parts=[['Kick','kick'],['Rumble','rumble'],['Metal','factory'],['Hats','hats'],['Pulse','pulse'],['Grit','grit']];
     const partIndex=parts.findIndex(([,key])=>key==='pulse');
@@ -160,8 +167,14 @@ export async function makeShowcase(projectRoot,alternate=false){
   async function arrangeTrack([title,genre,file,canvas,panel,parts]) {
     const code=await readFile(file,'utf8');
     const imports=code.match(/^\/\/ audiocode samples add (.+)$/m);
-    assert(imports);
-    await addStock(projectRoot,imports[1].split(' '));
+    if(canvas===dance){
+      const samples=registry(projectRoot);
+      for(const tag of danceParts)await samples.import(await recording(projectRoot,'dokuz',tag),{as:'dokuz/'+tag});
+      assert(validSpec(canvas));
+    }else{
+      assert(imports);
+      await addStock(projectRoot,imports[1].split(' '));
+    }
     const score=canvas.preview(canvas.initial), tempo=score.tempo.value;
     const [control]=canvas.controls;
     const partIndex=parts.findIndex(([label])=>label===control.label);
@@ -175,28 +188,34 @@ export async function makeShowcase(projectRoot,alternate=false){
       layout:{type:'Row',children:[control.id,...panel.plots.map(type=>({type,source:control.solo[0].id})),
         panel.control.id,...panel.presets??[]]},
     }));
+    // These demos each have one meter and tempo. A bar of 9/8 spans 4.5 beats.
+    assert.equal(score.meterMap.points.length,1);
+    assert.equal(score.tempoMap.points.length,1);
+    const [{numerator,denominator}]=score.meterMap.points;
+    const secondsPerBar=240*numerator/denominator/tempo;
     let bars=0;
     const sections=score.arrangement.instances.map(({effective})=>{
-      const start=bars*240/tempo;
+      const start=bars*secondsPerBar;
       bars+=effective.length.value;
-      return {title:effective.explicitId.replaceAll('-',' ').replace(/^./,s=>s.toUpperCase()),start,end:bars*240/tempo};
+      return {title:effective.explicitId.replaceAll('-',' ').replace(/^./,s=>s.toUpperCase()),start,end:bars*secondsPerBar};
     });
-    const focus=sections.findIndex(s=>Math.abs(s.start-(canvas.loopBars[0]-1)*240/tempo)<.001);
-    assert(focus>=0 && Math.abs(sections[focus].end-canvas.loopBars[1]*240/tempo)<.001);
+    const focus=sections.findIndex(s=>Math.abs(s.start-(canvas.loopBars[0]-1)*secondsPerBar)<.001);
+    assert(focus>=0 && Math.abs(sections[focus].end-canvas.loopBars[1]*secondsPerBar)<.001);
+    const passage=canvas===dance?sections[focus]:undefined;
     const variants=[];
     let lanes,frames;
     const patterns=panel.patterns??control.options.map((label,variation)=>({label,patch:{variation}}));
     for(const {label,patch} of patterns){
-      const take=canvas.preview(patch);
-      const result=await render({...take,executionContext:context},'master',options);
+      const take=canvas.preview({...canvas.initial,...patch});
+      const result=await render({...take,executionContext:context},'master',passage?{...options,tail:'truncate'}:options);
       assert.equal(result.measurements.clipping.samples,0);
       const wav=await readFile(result.path);
       frames??=(wav.length-44)/6;
       assert(frames/48000>=sections.at(-1).end-.001);
       const name=result.encodedFileHash.slice(-16)+'.wav';
       files.set(name,result.path);
-      const preview=await encode(result.path,'volume=-2dB,apad=whole_len='+frames+',atrim=end_sample='+frames);
-      const selected=await renderParts(take,parts,frames,lanes?partIndex:null);
+      const preview=passage?undefined:await encode(result.path,'volume=-2dB,apad=whole_len='+frames+',atrim=end_sample='+frames);
+      const selected=await renderParts(take,parts,frames,lanes?partIndex:null,passage?{trim:-1}:undefined);
       lanes??=selected;
       const signal=passageSignal(selected[partIndex].src,sections[focus],panel.plots);
       variants.push({label,values:panel.patterns?patch:panel.initial,name,preview,peaks:waveform(wav,frames,240),part:selected[partIndex],signal});
@@ -204,7 +223,7 @@ export async function makeShowcase(projectRoot,alternate=false){
     assert.equal(new Set(variants.map(v=>v.name)).size,variants.length);
     console.log({title,frames,variants:variants.map(v=>v.label)});
     const bank=panel.patterns?await noteBank(canvas,control):undefined;
-    return {title,genre,tempo,code,sections,lanes,variants,duration:frames/48000,panel,bank,focus,partIndex,loopBars:canvas.loopBars};
+    return {title,genre,tempo,code,sections,lanes,variants,duration:frames/48000,panel,bank,focus,passage,partIndex,loopBars:canvas.loopBars};
   }
 
   // Each instrument gets one short stereo render per note, using the score's
@@ -251,7 +270,7 @@ export async function makeShowcase(projectRoot,alternate=false){
     const groups=parts.map(([, ...keys],i)=>bus({
       id:'listen-'+i,input:keys.map(key=>inputs.get(key)),gain:root.gainDb,chain,
     }));
-    const listening=project({tempo:score.tempo,arrangement:score.arrangement,
+    const listening=project({tempo:score.tempo,meterMap:score.meterMap,arrangement:score.arrangement,
       master:master({input:bus({id:'audition',input:groups})}), executionContext:context});
     const lanes=[];
     for(const [i,group] of groups.entries()){
@@ -269,6 +288,6 @@ export async function makeShowcase(projectRoot,alternate=false){
 
   await mkdir(projectRoot,{recursive:true});
   const tracks=[await arrangeSurge()];
-  for(const row of alternate?[collections[0],...alternatives]:collections)tracks.push(await arrangeTrack(row));
+  for(const row of alternate?[...collections.slice(0,-1),...alternatives]:collections)tracks.push(await arrangeTrack(row));
   return {tracks,files};
 }

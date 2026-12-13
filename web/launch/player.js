@@ -5,6 +5,35 @@ import { balanceGain, sameSound } from './sound.js';
 const tracks = __TRACKS__;
 const play = document.querySelector('#play');
 const songs = document.querySelector('.songs');
+const [earlier,later] = document.querySelectorAll('.track-picker > button');
+function scrollState(){
+  earlier.disabled=songs.scrollLeft<1;
+  later.disabled=songs.scrollLeft+songs.clientWidth>=songs.scrollWidth-1;
+}
+function reveal(button){
+  const box=songs.getBoundingClientRect(),item=button.getBoundingClientRect();
+  const delta=item.left<box.left?item.left-box.left:item.right>box.right?item.right-box.right:0;
+  if(delta)songs.scrollBy({left:delta});
+}
+for(const [button,direction] of [[earlier,-1],[later,1]]){
+  button.onclick=()=>songs.scrollBy({left:direction*songs.firstElementChild.getBoundingClientRect().width,
+    behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+}
+songs.addEventListener('scroll',scrollState);
+new ResizeObserver(()=>{
+  const active=songs.querySelector('[aria-pressed=true]');
+  if(active)reveal(active);
+  scrollState();
+}).observe(songs);
+songs.addEventListener('keydown',event=>{
+  const index=[...songs.children].indexOf(event.target);
+  const next={ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:songs.children.length-1}[event.key];
+  if(next===undefined||index<0)return;
+  event.preventDefault();
+  const button=songs.children[next];
+  button?.focus({preventScroll:true});
+  button?.click();
+});
 const seek = document.querySelector('.demo > .deck input');
 const time = document.querySelector('.demo > .deck output');
 const message = document.querySelector('#message');
@@ -40,8 +69,8 @@ function showSource(full) {
   expand.setAttribute('aria-expanded',String(full));
   music.replaceChildren();
   if (!full) return;
-  const code = track.balance ? track.code.replace(/const initial = .*?;/,
-    'const initial = { pattern: '+selected+', '+Object.entries(sound).map(([k,v])=>k+': '+v).join(', ')+' };')
+  const code = track.passage ? track.code.replace(/const initial = .*?;/,
+    'const initial = { '+(track.balance?'pattern':'variation')+': '+selected+', '+Object.entries(sound).map(([k,v])=>k+': '+v).join(', ')+' };')
     : track.bank ? track.code.replace('patterns[0]!.patch','patterns['+selected+']!.patch')
     : track.code.replace('const initial = { variation: 0 };','const initial = { variation: '+selected+' };');
   const tokens = /\/\/[^\n]*|"[^"\n]*"|`[^`]*`|\b(?:const|export|default|import|from)\b|\b\w+(?=\()/g;
@@ -128,14 +157,14 @@ function mix(audition=null){
     return Number(audible);
   });
   describe();
-  // A balance panel keeps all patterns on the same clock, including the
+  // Loop demos keep all patterns on the same clock, including the
   // currently silent ones. Other songs start with a single native master.
-  const count=track.balance?0:track.variants.length;
+  const count=track.passage?0:track.variants.length;
   const values=Array(count+rows.length+track.variants.length-1).fill(0);
   const indices=rows.map((_,i)=>i===track.partIndex && selected
     ? count+rows.length+selected-1 : count+i);
-  if(track.balance){
-    indices.forEach((index,i)=>values[index]=levels[i]*balanceGain(track.balance[i],sound,baseline()));
+  if(track.passage){
+    indices.forEach((index,i)=>values[index]=levels[i]*(track.balance?balanceGain(track.balance[i],sound,baseline()):1));
     return void player.mix(values,Array.from(values.keys()),sound,audition);
   }
   if(track.bank && !sameSound(sound,baseline()))indices[track.partIndex]=values.length;
@@ -195,7 +224,7 @@ function updatePanel(){
     el.setAttribute('aria-label','Play '+track.variants[i].label+(i===favorite?.index?', saved':''));
   });
   resetSound.disabled=sameSound(sound,baseline());
-  if(track.balance && !music.parentElement.hidden)showSource(true);
+  if(track.passage && !music.parentElement.hidden)showSource(true);
   renderCanvas({track,variant,sound,fetchAudio:player.fetchAudio,adjust,control:{
     selection:slice,
     select(range){
@@ -305,7 +334,7 @@ function setupCanvas(){
   }
   const files=[...track.variants.flatMap(v=>v.preview?[v.preview]:[]),...track.lanes.map(l=>l.src),
     ...track.variants.slice(1).map(v=>v.part.src)];
-  const first=track.variants.length;
+  const first=track.passage?0:track.variants.length;
   player.load(track.passage?{...track,title:track.title+' loop'}:track,files,
     track.balance?[]:[first+track.partIndex,...track.variants.slice(1).map((_,i)=>first+rows.length+i)]);
   if(region)player.seek(0,region,false);
@@ -313,6 +342,7 @@ function setupCanvas(){
   refreshChoice();
 }
 function select(next){
+  reveal(songs.children[tracks.indexOf(next)]);
   if(track===next)return;
   player.stop();
   track=next;
@@ -338,8 +368,16 @@ function select(next){
   rows=track.lanes.map(lane);
   setupCanvas();
 }
+function trackSlug(item){
+  return item.title.toLowerCase().replaceAll('ı','i').replaceAll(' ','-');
+}
+function restoreTrack(){
+  const requested=new URLSearchParams(location.search).get('track');
+  select(tracks.find(item=>trackSlug(item)===requested)??tracks[0]);
+}
 tracks.forEach(item=>{
   const button = document.createElement('button');
+  button.dataset.song=item.title;
   const label = document.createElement('b'), meta = document.createElement('span');
   label.textContent=item.title;
   const dot = document.createElement('em'), bpm = document.createElement('i');
@@ -347,7 +385,15 @@ tracks.forEach(item=>{
   bpm.textContent=item.tempo+' BPM';
   meta.append(item.genre,dot,bpm);
   button.append(label,meta);
-  button.onclick=()=>select(item);
+  button.onclick=()=>{
+    const url=new URL(location.href);
+    url.searchParams.set('track',trackSlug(item));
+    url.hash='listen';
+    if(url.href!==location.href)history.pushState(null,'',url);
+    select(item);
+  };
   songs.append(button);
 });
-select(tracks[0]);
+window.addEventListener('popstate',restoreTrack);
+restoreTrack();
+scrollState();

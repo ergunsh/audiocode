@@ -20,7 +20,8 @@ await build({root,base:'./',configFile:false,plugins:[react()],
 }});
 for(const [name,path] of files)await cp(path,resolve(outDir,name));
 await cp('web/dist',resolve(outDir,'play'),{recursive:true});
-await cp('stock/README.md', resolve(outDir,'SAMPLES.md'));
+const credits=await Promise.all(['stock/README.md','web/launch/dokuz/README.md'].map(path=>readFile(path,'utf8')));
+await writeFile(resolve(outDir,'SAMPLES.md'),credits.join('\n'));
 await cp('stock/CC0.txt', resolve(outDir,'CC0.txt'));
 
 // One public, standalone skill. The installed skill is paired with an

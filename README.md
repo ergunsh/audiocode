@@ -111,11 +111,16 @@ searchable TypeScript reference. Each page has a Markdown version.
 In the Surge demo, switch between Tunnel, Steel and Surge while the
 eight-bar Canvas loop plays. Adjust Grit, Rumble, Pulse and Hats.
 **Show score** reflects the current balance. **Loop WAV** downloads
-the selected pattern at its starting balance. Night Ferry, Neap Tide and
-Side Street each offer a different set of Canvas controls.
+the selected pattern at its starting balance.
 
-**Copy prompt** gives your agent the music request and a workspace
-skill install command. **Terminal** uses `npx skills use` to launch a single
+Use the track picker to try Side Street, [Dokuz Adım](https://audiocode.dev/?track=dokuz-adim#listen),
+Night Ferry and Neap Tide. In Dokuz Adım, let the clarinet and trumpet
+trade lines, then drag the pad to move them closer or farther away.
+Share the URL to open Canvas on the selected track.
+
+Browse or pause the five music ideas. **Copy prompt** copies the visible
+request and the workspace skill install command. **Terminal** uses
+`npx skills use` to launch a single
 session with an installed Codex CLI or Claude Code.
 The first run may ask to install the skills CLI. Your own agent handles
 generation and model usage.
