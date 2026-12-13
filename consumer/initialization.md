@@ -1,5 +1,8 @@
 # Initialize a music project
 
+**Only run projects you trust.** Building, previewing or rendering a local
+score runs its TypeScript and imports with your account’s permissions.
+
 Choose a title and an unused folder name. This example uses Night Ferry.
 
 ```sh

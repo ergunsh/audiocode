@@ -5,6 +5,9 @@ For a new song, start the companion immediately after the first original
 control. Tell the listener they can press Play and loop the sketch. Continue
 working in the same tab without waiting for feedback.
 
+**Only run projects you trust.** Building, previewing or rendering a local
+score runs its TypeScript and imports with your account’s permissions.
+
 Run `npm run dev` in an initialized project to start or reuse the companion and
 open the visible system browser. For a host-managed visible in-app tab, run
 `audiocode dev audiocode.project.ts --reuse --no-open --json`, then open its URL

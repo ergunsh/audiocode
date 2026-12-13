@@ -1,2 +1,5 @@
 # Keep audited third-party headers byte-identical to their pinned upstream.
 engine/crates/stretch/native/vendor/** -whitespace
+
+# Preserve whitespace in the notices generated for previous npm releases.
+third-party/THIRD_PARTY_NOTICES-0.1.0-0.1.2.txt -whitespace

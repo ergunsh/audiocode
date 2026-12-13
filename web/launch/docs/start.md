@@ -4,6 +4,9 @@ Describe a track to your coding agent. AudioCode turns the TypeScript it writes 
 
 ## Make your first track
 
+**Only run projects you trust.** Building, previewing or rendering a local
+score runs its TypeScript and imports with your account’s permissions.
+
 Open an empty folder in your coding agent and paste this prompt. You’ll need [Node.js 24 or newer](https://nodejs.org/) on macOS or Linux.
 
 ```text prompt
@@ -44,6 +47,7 @@ The [export](/docs/execution/) uses the saved score. Ask your agent to write any
 
 ## Where to go next
 
+- [Corrected third-party notices for 0.1.0–0.1.2](https://audiocode.dev/THIRD_PARTY_NOTICES-0.1.0-0.1.2.txt)
 - [Build a track](/docs/authoring/) from a short phrase and a few named parts.
 - [Explore recipes](/docs/recipes/) for drums, bass lines and complete songs.
 - [Look up an SDK export](/docs/api/) or search for a type such as `RenderOptions`.

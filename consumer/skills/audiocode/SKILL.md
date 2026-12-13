@@ -9,6 +9,9 @@ For a new song, open the first original 2–4 bar sketch as soon as it builds.
 Do this before private auditions, custom sound design or arranging the song.
 Keep writing in the same preview. Export on request.
 
+Only run trusted projects. A local score and its imports run with the
+user’s permissions. Review unfamiliar code and scripts before running them.
+
 ## Use the right package
 
 Use the project's `npx --no-install audiocode`. Before a project exists, run

@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 // whose code is bundled into the companion and whose package is not shipped.
 const root = resolve('.'), sections = [], seen = new Set();
 async function notices(directory, label) {
-  const names = (await readdir(directory)).filter(name => /^(licen[cs]e|copying|notice|copyright|ofl)([._-]|$)/i.test(name)).sort();
+  const names = (await readdir(directory)).filter(name => /^(licen[cs]e|copying|notice|thirdpartynoticetext|third-party-license|copyright|ofl)([._-]|$)/i.test(name)).sort();
   assert(names.length, `missing license text for ${label}`);
   for (const name of names) {
     sections.push(`## ${label} — ${name}\n\n${await readFile(join(directory, name), 'utf8')}`);
@@ -46,6 +46,15 @@ for (const directory of [root, join(root, 'packages/companion')]) {
 }
 // Tailwind is a build dependency, but its generated stylesheet ships as well.
 await visit(join(root, 'node_modules/tailwindcss'));
+// Vite injects browser preload code and Rolldown emits runtime helpers.
+// Include their own notice files without traversing unrelated build tools.
+const companionRequire = createRequire(join(root, 'packages/companion/package.json'));
+const viteManifest = companionRequire.resolve('vite/package.json');
+const rolldownManifest = createRequire(viteManifest).resolve('rolldown/package.json');
+for (const manifest of [viteManifest, rolldownManifest]) {
+  const { name, version } = JSON.parse(await readFile(manifest, 'utf8'));
+  await notices(dirname(manifest), `${name}@${version} (browser helpers)`);
+}
 // Cargo's locked offline graph also includes build/proc-macro dependencies.
 // Including their notices is conservative and avoids guessing linker reachability.
 const cargo = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'engine/Cargo.toml'], { encoding: 'utf8' }));
@@ -53,6 +62,7 @@ for (const pkg of cargo.packages.filter(pkg => pkg.source).sort((a, b) => a.id.l
   await notices(dirname(pkg.manifest_path), `${pkg.name}@${pkg.version} (Rust)`);
 }
 for (const [label, file] of [
+  ['shadcn/ui (adapted companion components)', 'third-party/shadcn-ui-LICENSE'],
   ['Versilian Community Sample Library (see stock/README.md)', 'stock/CC0.txt'],
   ['Signalsmith Stretch', 'engine/crates/stretch/native/vendor/LICENSE-stretch.txt'],
   ['Signalsmith Linear', 'engine/crates/stretch/native/vendor/signalsmith-linear/LICENSE.txt'],

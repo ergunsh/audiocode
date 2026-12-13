@@ -21,8 +21,9 @@ await build({root,base:'./',configFile:false,plugins:[react()],
 }});
 for(const [name,path] of files)await cp(path,resolve(outDir,name));
 await cp('web/dist',resolve(outDir,'play'),{recursive:true});
-const credits=await Promise.all(['stock/README.md','web/launch/dokuz/README.md'].map(path=>readFile(path,'utf8')));
+const credits=await Promise.all(['stock/README.md','web/launch/dokuz/README.md','web/launch/surge/README.md'].map(path=>readFile(path,'utf8')));
 await writeFile(resolve(outDir,'SAMPLES.md'),credits.join('\n'));
+await cp('third-party/THIRD_PARTY_NOTICES-0.1.0-0.1.2.txt', resolve(outDir,'THIRD_PARTY_NOTICES-0.1.0-0.1.2.txt'));
 await cp('stock/CC0.txt', resolve(outDir,'CC0.txt'));
 
 // One public, standalone skill. The installed skill is paired with an
