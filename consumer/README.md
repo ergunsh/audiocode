@@ -11,9 +11,10 @@ and audio plots. See [Window Seat](recipes/variations.ts) for a custom layout, t
 [four-knob sketch](recipes/knobs.ts) for one phrase or the
 [one-bar example](recipes/canvas.ts) for drums and bass.
 
-After npm publication, bootstrap with
-`npx --yes --package=audiocode audiocode init my-track --json`; an installed CLI
-uses `audiocode init my-track --json`. No optional skill is required.
+Choose an unused folder name based on the song title. For a song called
+Night Ferry, run `npx --yes --package=audiocode audiocode init night-ferry --json`
+or use the installed CLI with `audiocode init night-ferry --json`.
+No optional skill is required.
 
 Use `audiocode --help` or `audiocode <command> --help` for side-effect-free CLI
 usage (`audiocode help init` also works; `init help` creates a folder named help).

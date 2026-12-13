@@ -3,6 +3,7 @@ import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { makeShowcase } from './showcase.mjs';
+import { initCommand } from './skill.mjs';
 
 const root=resolve('web/launch');
 const {tracks,files}=await makeShowcase();
@@ -17,8 +18,7 @@ await cp('stock/CC0.txt', resolve(root,'dist/CC0.txt'));
 // One public, standalone skill. The installed skill is paired with an
 // existing CLI and its installation record, which a first visit won't have.
 const skill = await readFile('skills/audiocode/SKILL.md', 'utf8');
-const pkg = JSON.parse(await readFile('package.json', 'utf8'));
-assert(skill.includes(`npx --yes ${pkg.name}@${pkg.version} init my-track --json`));
+assert(skill.split('\n').includes(initCommand), 'Missing the title-based init command');
 const description = skill.match(/^description: (.+)$/m)?.[1];
 assert(description);
 const target = resolve(root, 'dist/.well-known/agent-skills');

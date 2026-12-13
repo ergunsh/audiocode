@@ -9,14 +9,19 @@ The native engine renders the score and exports a stereo 24-bit WAV on request.
 Paste this into your coding agent in an empty folder.
 
 ```text
-Run `npx skills use ergunsh/audiocode` and follow the instructions it returns. Make a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me.
+If the AudioCode skill is missing, run `npx skills add ergunsh/audiocode`. Read and follow its SKILL.md. Make a late-night house track with warm bass, soft drums and a glassy melody. Open the preview for me.
 ```
 
+Your agent names the song and creates a folder based on its title.
 Press **Play**. Then try “Keep the bass and drums. What else could the
 melody play? Give it a little more echo.” In the same preview, try the
 agent’s ideas in Canvas. Adjust the controls while the passage loops.
 Choose **Save variation** and tell the agent which version to keep.
 **History** lets you hear earlier sounds while the project stays open.
+
+The skill stays in this workspace. Run `npx skills update audiocode -p`
+to refresh it. New songs use the latest AudioCode release. Each existing
+song keeps its own pinned version and bundled guide.
 
 ## Terminal setup
 
@@ -25,15 +30,15 @@ early preview. Use Node.js 24+ and npm on macOS (Intel or Apple silicon)
 or Linux (x64 or arm64, glibc 2.35+ with libstdc++6). The package includes
 the native engine and listening companion.
 
-In an empty directory, ask your agent to run the following command and
-follow the generated project’s AGENTS.md.
+For manual setup, replace `night-ferry` with an unused folder name
+based on your song title.
 
 ```sh
-npx --yes audiocode@0.1.1 init my-track --json
+npx --yes audiocode@0.1.1 init night-ferry --json
 ```
 
-Open **my-track** in your coding agent and ask for a track.
-To hear the starter immediately, run `npm run dev` inside **my-track**.
+Open the song folder in your coding agent and ask for a track.
+To hear the starter immediately, run `npm run dev` inside that folder.
 For an example with knobs and audio plots, see
 [Groove and echo](consumer/recipes/groove-and-echo.ts).
 
@@ -49,12 +54,12 @@ cd audiocode
 npm ci
 cargo fetch --locked --manifest-path engine/Cargo.toml
 npm run build
-node dist/cli.js init ../my-track --json
-cd ../my-track
+node dist/cli.js init ../night-ferry --json
+cd ../night-ferry
 npm run dev
 ```
 
-Open the new **my-track** folder in your coding agent and describe the music. Keep the companion open. It starts with a short example so you can
+Open the new song folder in your coding agent and describe the music. Keep the companion open. It starts with a short example so you can
 check playback immediately. The project includes agent guidance and a pinned
 local package. Keep its hidden files.
 
@@ -78,8 +83,9 @@ npm run preview:launch
 Open the printed loopback address. Play Night Ferry, Neap Tide or Side
 Street. Try a variation in Canvas and listen to individual parts. **Show
 score** reveals the selected music’s TypeScript. Download the full mix
-as a WAV. **Copy prompt** gives your agent a music request and a one-time
-skill command. The Terminal tab starts an installed Codex CLI or Claude Code.
+as a WAV. **Copy prompt** gives your agent the music request and a workspace
+skill install command. **Terminal** uses `npx skills use` to launch a single
+session with an installed Codex CLI or Claude Code.
 The first run may ask to install the skills CLI. Your own agent handles
 generation and model usage.
 

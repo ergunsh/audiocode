@@ -23,7 +23,12 @@ installed skill.
 
 ## Start a project or resume one
 
-For a new project, run `init <folder> --json` with the bootstrap CLI. Source
+For a new project, use the listener's title or choose a short working title
+from the brief. Choose an unused kebab-case folder name based on the title.
+Set `export const songTitle` to the chosen title in the score. Keep the
+same folder through revisions, even if the title changes.
+
+Run `init <folder> --json` with the bootstrap CLI. Source
 checkouts select a local snapshot. For an unpublished installed build, pass
 the matching archive with `--package`. Follow pending setup or resume instructions.
 Preserve existing folders and files on collision.

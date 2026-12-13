@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {access, readFile, readdir} from 'node:fs/promises';
 import {dirname, join, resolve} from 'node:path';
+import {initCommand} from '../web/launch/skill.mjs';
 
 const guides = ['README.md', 'stock/README.md', 'skills/audiocode/SKILL.md'];
 for (const name of await readdir('consumer', {recursive:true})) {
@@ -12,7 +13,6 @@ for (const guide of guides) {
     if (!/^[a-z]+:/i.test(target)) await access(resolve(dirname(guide), target));
   }
 }
-const pkg = JSON.parse(await readFile('package.json', 'utf8'));
 const skill = await readFile('skills/audiocode/SKILL.md', 'utf8');
-assert(skill.includes(`npx --yes ${pkg.name}@${pkg.version} init my-track --json`));
-console.log('Verified local links in', guides.length, 'guides and the launch skill version.');
+assert(skill.split('\n').includes(initCommand), 'Missing the title-based init command');
+console.log('Verified local links in', guides.length, 'guides and the launch skill command.');

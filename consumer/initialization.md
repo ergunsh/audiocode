@@ -1,9 +1,9 @@
 # Initialize a music project
 
-After the npm release is published, start with:
+Choose a title and an unused folder name. This example uses Night Ferry.
 
 ```sh
-npx --yes --package=audiocode audiocode init my-track --json
+npx --yes --package=audiocode audiocode init night-ferry --json
 ```
 
 The published CLI pins its exact AudioCode version in the project's package.json.
@@ -11,11 +11,10 @@ It uses npm installation and a lockfile, without repacking the installed runtime
 Use an exact version in the bootstrap package argument when selecting a release.
 The multi-host package targets Node.js >=24 on macOS arm64/x64 and Linux
 arm64/x64 (glibc >=2.35 and libstdc++6), with bundled native engines and companion.
-Windows and Alpine/musl are unsupported. Consumers need no compiler. Publication itself
-is a separate action; this documentation does not mean the package is already live.
+Windows and Alpine/musl are unsupported. Consumers need no compiler.
 
 A source-checkout invocation (such as node /path/to/audiocode/dist/cli.js init
-my-track --json) uses a local packed snapshot instead of fetching an unpublished
+night-ferry --json) uses a local packed snapshot instead of fetching an unpublished
 version from npm. An explicit --package <tarball> also selects a local archive;
 its build/docs identity must match the executing initializer. In these local
 modes, keep .audiocode/audiocode.tgz alongside package-lock.json. Published-project
@@ -54,7 +53,7 @@ are refused. --no-install creates pending-install setup. --offline restricts npm
 to available cache entries. Resume with the same initializer:
 
 ```sh
-audiocode init my-track --resume --json
+audiocode init night-ferry --resume --json
 ```
 
 Resume preserves source and custom instructions, selected dependency and matching

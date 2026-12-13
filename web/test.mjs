@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { readFile, readdir, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { preview } from 'vite';
+import { localSkill } from './launch/skill.mjs';
 import { render } from '../dist/index.js';
 import { compileProjectIr } from '../dist/ir.js';
 import { resolveProject } from '../dist/project-loader.js';
@@ -93,24 +94,30 @@ async function checkLaunch() {
     assert.deepEqual(skills.map(s => [s.name, s.files]), [['audiocode', ['SKILL.md']]]);
     const skill = await (await fetch(directory + 'audiocode/SKILL.md')).text();
     assert.equal(skill, await readFile('skills/audiocode/SKILL.md', 'utf8'));
-    assert.match(skill.replace(/\s+/g,' '),/one musical question.*two or three.*combine them.*knobs.*waveform.*envelope.*Retire unrelated controls/);
-    assert.match(skill,/docs foundations --json[\s\S]*auditionCanvas[\s\S]*Save variation[\s\S]*canvas audiocode\.project\.ts --json/);
+    assert.match(skill.replace(/\s+/g,' '), /same folder through revisions.*working title.*unused kebab-case.*init "\$slug" --json.*songTitle/);
+    assert(!skill.includes('my-track'));
+    const trial = localSkill(skill, '/tmp/AudioCode trial.tgz');
+    assert.match(trial, /audiocode init "\$slug" --package '\/tmp\/AudioCode trial\.tgz' --offline --json/);
+    assert.match(skill, /audiocode@latest init "\$slug" --json/);
+    assert.match(skill, /AGENTS\.md[\s\S]*npx --no-install audiocode docs --json[\s\S]*Canvas/);
+    // verify-agent-init checks the detailed Canvas workflow in the generated AGENTS.md.
     assert(!skill.includes('--package') && !skill.includes('skill-install.json'));
     // Capture the browser's clipboard call without changing the user's clipboard.
     await evaluate(`Object.defineProperty(navigator,'clipboard',{value:{
       async writeText(text){window.copied=text;}
     }}) && true`);
     await browser('click','#copy');
-    const command = 'npx skills use ergunsh/audiocode';
+    const command = 'npx skills add ergunsh/audiocode';
     const prompt = await evaluate('window.copied');
     assert((await readFile('README.md', 'utf8')).includes('\n'+prompt+'\n'), 'README must contain the exact copied prompt');
-    assert(prompt.includes(command) && prompt.includes('house track') && prompt.includes('preview'));
+    assert(prompt.includes(command) && prompt.includes('SKILL.md') && prompt.includes('house track') && prompt.includes('preview'));
+    const terminal = 'npx skills use ergunsh/audiocode --agent ';
     await browser('click','#terminal');
     await browser('click','#copy');
-    assert.equal(await evaluate('window.copied'),command+' --agent codex');
+    assert.equal(await evaluate('window.copied'),terminal+'codex');
     await browser('select','select','claude-code');
     await browser('click','#copy');
-    assert.equal(await evaluate('window.copied'),command+' --agent claude-code');
+    assert.equal(await evaluate('window.copied'),terminal+'claude-code');
     await browser('click','#agent');
     await browser('click','#copy');
     assert.equal(await evaluate('window.copied'),prompt);

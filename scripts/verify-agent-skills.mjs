@@ -14,6 +14,7 @@ const mark=name=>report.cases.push(name),hash=bytes=>createHash('sha256').update
 try{
  const info=await call(['skill','--json']),docs=await call(['docs','--json']);assert.equal(info.state,'packaged');assert.equal(info.buildIdentity,docs.buildIdentity);assert.equal(info.docIdentity,docs.docIdentity);await readFile(info.entry);
  const source=await readFile(info.entry,'utf8');assert(source.length<6000);
+ assert.match(source.replace(/\s+/g,' '),/working title.*unused kebab-case.*songTitle.*same folder through revisions/);
  assert.match(source,/docs foundations --json[\s\S]*auditionCanvas[\s\S]*Save variation[\s\S]*canvas <file> --json/);
  assert.match(source.replace(/\s+/g,' '),/one musical question.*two or three.*combine them.*knobs.*waveform.*envelope.*Retire unrelated controls/);
  for(const match of source.matchAll(/\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)/g))await readFile(resolve(info.sourceDirectory,match[1]));
