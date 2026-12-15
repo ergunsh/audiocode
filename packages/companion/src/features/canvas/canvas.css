@@ -62,43 +62,57 @@
   white-space:nowrap;
 }
 .song-header .progress-toggle {
+  position:relative;
   flex:none;
-  min-height:30px;
-  padding:0 9px;
+  min-height:24px;
+  padding:0 7px;
   border-radius:20px;
   font-size:12px;
   font-weight:500;
-  gap:6px;
+  gap:4px;
   color:var(--dim);
   background:var(--hover);
 }
+/* Keep the compact pill easy to tap. */
+.progress-toggle::before {content:"";position:absolute;inset:-9px 0}
 .song-header .progress-toggle:is([data-phase=Working],[data-phase=Updating]) {
   color:light-dark(#0053c2,#87c6ff);
   background:light-dark(#dceeff,#12345b);
-  font-weight:600;
 }
 /* The label, status mark and chevron keep their slots through every phase. */
-.progress-toggle .progress-copy {width:7.25em;white-space:nowrap}
-.progress-mark {display:grid;place-items:center;width:14px;height:14px}
-.progress-mark span {
-  width:13px;
-  height:13px;
-  border:2px solid currentColor;
-  border-right-color:transparent;
+.progress-toggle .progress-copy {width:4.5em;white-space:nowrap}
+.song-header .progress-toggle .lucide {width:12px;height:12px}
+.progress-dot {
+  width:6px;
+  height:6px;
+  margin-inline:3px;
   border-radius:50%;
+  background:currentColor;
+  box-shadow:0 0 0 2px color-mix(in srgb,currentColor 12%,transparent);
 }
-.song-header .progress-toggle .lucide {width:14px;height:14px}
-.progress-mark .lucide {stroke-width:2.3}
+.progress-dots {display:flex;align-items:center;justify-content:space-between;flex:none;width:18px;color:var(--active)}
+.progress-dots span {width:4px;height:4px;border-radius:50%;background:currentColor}
+.progress-toggle .progress-dots {width:12px;color:inherit}
+.progress-toggle .progress-dots span {width:3px;height:3px}
+@media (forced-colors:active) {
+  .progress-dot,.progress-dots span {forced-color-adjust:none;background:ButtonText}
+}
+.progress-toggle .progress-check {stroke-width:2.3}
 .progress-toggle[aria-expanded=true] .progress-chevron {transform:rotate(180deg)}
 .progress-row {display:grid;grid-template-rows:0fr;flex:none;opacity:0}
 .progress-row[data-open=true] {grid-template-rows:1fr;opacity:1}
 .progress-clip {min-height:0;overflow:hidden}
 #song-progress {color:var(--ink)}
+#song-progress:is([data-phase=Working],[data-phase=Updating]) {
+  flex-wrap:nowrap;
+  gap:8px;
+  font-weight:500;
+}
+#song-progress .progress-copy {width:auto}
 #song-progress[data-phase=Working] {
   background:var(--wash);
   border-color:light-dark(#c6e1ff,#1e4470);
   color:light-dark(#12325a,#acd6ff);
-  font-weight:560;
 }
 .progress-row .take-line[hidden] {display:none}
 .progress-copy {position:relative;display:block;width:100%;text-align:center;min-width:0}
@@ -109,9 +123,14 @@
   .progress-row .take-line {transition:display .24s allow-discrete}
   .progress-toggle {animation:ac-badge-in .22s ease-out}
   .progress-chevron {transition:transform .22s cubic-bezier(.22,1,.36,1)}
-  .progress-mark {animation:ac-mark .38s cubic-bezier(.22,1,.36,1)}
-  .progress-mark span {animation:ac-progress-spin .9s linear infinite}
-  @keyframes ac-progress-spin {to {transform:rotate(1turn)}}
+  .progress-check {animation:ac-mark .38s cubic-bezier(.22,1,.36,1)}
+  .progress-dots span {animation:ac-progress-dot 1.25s ease-in-out infinite}
+  .progress-dots span:nth-child(2) {animation-delay:-1.06s}
+  .progress-dots span:nth-child(3) {animation-delay:-.87s}
+  @keyframes ac-progress-dot {
+    0%,100% {transform:translateY(1.5px);opacity:.4}
+    50% {transform:translateY(-1.5px);opacity:1}
+  }
   .progress-copy {overflow:clip;overflow-clip-margin:2px}
   .progress-in {animation:ac-message-in .26s cubic-bezier(.22,1,.36,1) both}
   .progress-out {
@@ -131,31 +150,6 @@
     0% {opacity:.35;transform:scale(.62)}
     48% {opacity:1;transform:scale(1.2)}
     100% {transform:scale(1)}
-  }
-}
-/* Sweep just the visible line of working text, independently of its entrance. */
-@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
-  @supports (color:light-dark(black,white)) and ((background-clip:text) or (-webkit-background-clip:text)) {
-    #song-progress[data-phase=Working]:not([hidden]) .progress-words,
-    .progress-toggle[data-phase=Working][aria-expanded=false] .progress-words {
-      display:block;
-      width:fit-content;
-      max-width:100%;
-      margin-inline:auto;
-      background:linear-gradient(105deg,
-        var(--working-ink) 36%, var(--working-glint) 47% 53%, var(--working-ink) 64%
-      ) 100% 50% / 300% 100% no-repeat;
-      -webkit-background-clip:text;
-      background-clip:text;
-      color:transparent;
-      animation:ac-working-shimmer 1.8s linear .18s infinite;
-      --working-ink:light-dark(#11264a,#5faaff);
-      --working-glint:light-dark(#005de0,#fff);
-    }
-    @keyframes ac-working-shimmer {
-      0% {background-position:100% 50%}
-      92%,100% {background-position:0% 50%}
-    }
   }
 }
 .song-header nav { height:100%; gap:20px }
@@ -447,13 +441,12 @@
   .song-header nav { gap:12px }
 }
 @container page (min-width:761px) and (max-width:1000px) {
-  /* Protect the song name beside the wider agent badge. */
-  .song-header {grid-template-columns:minmax(280px,1fr) auto minmax(0,1fr)}
+  .song-header {grid-template-columns:minmax(246px,1fr) auto minmax(0,1fr)}
   .song-identity:has(.progress-toggle) .take {display:none}
 }
 @container page (max-width:760px) {
   .song-header { position:relative; height:auto; padding:0 18px; grid-template-columns:minmax(0,1fr) auto; gap:0 12px }
-  .song-header .progress-toggle {position:absolute; right:16px; bottom:6px}
+  .song-header .progress-toggle {position:absolute; right:16px; bottom:9px}
   .song-identity,.song-tools { height:54px }
   .song-identity i { height:17px }
   .song-mark { width:21px }
@@ -524,17 +517,11 @@
 @container editor (max-width:315px) {
   .ac .slot .patterns button.quiet { padding-inline:5px }
 }
-@container page (max-width:405px) {
+@container page (max-width:355px) {
   .song-header:has(.progress-toggle) nav .lucide {display:none}
-  .song-header .progress-toggle {padding-inline:9px; gap:4px}
 }
 @container page (max-width:385px) {
   .song-identity .take {display:none}
-}
-@container page (max-width:355px) {
-  .song-header:has(.progress-toggle) nav {gap:10px}
-  .song-header:has(.progress-toggle) nav>* {padding:0;font-size:12px}
-  .song-header .progress-toggle {padding-inline:6px;right:12px}
 }
 
 @media (max-height:680px) {

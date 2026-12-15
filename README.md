@@ -19,7 +19,7 @@ Make me a late-night house track with warm bass, soft drums and a glassy melody.
 
 Your agent names the song and creates a folder based on its title.
 Press **Play** to hear the first two to four bars while your agent builds
-the rest of the track in the same tab. Expand **Agent working** to see what’s
+the rest of the track in the same tab. Expand **Working** to see what’s
 changing. **Updated** means the next take is playable. **Ready** invites
 your feedback.
 

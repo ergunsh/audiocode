@@ -44,10 +44,14 @@ export function useSongActivity(source: DevState, progress: WorkspaceState['prog
 
   if (source.comparing || source.incoming !== undefined || source.buildStatus === 'error') return null;
   if (source.buildStatus === 'building' || (!playable && newTake)) {
-    return {label:'Updating', detail:'Preparing the next take…'};
+    return {label:'Updating', detail:'Preparing the next take'};
   }
   if (progress && !stale && progress.expiresAt !== expired && progress.expiresAt > Date.now()) {
-    if (progress.phase === 'working') return {label:'Working', detail:progress.message || 'Working on the next take…'};
+    if (progress.phase === 'working') {
+      // The animated dots already provide the trailing ellipsis.
+      const message = progress.message?.replace(/(?:…|\.{3})\s*$/, '');
+      return {label:'Working', detail:message || 'Working on the next take'};
+    }
     if (takeReady) return {label:'Ready', detail:'Ready for feedback.' + (source.takeNote ? ' ' + source.takeNote : '')};
   }
   // Keep the disclosure mounted on the first playable frame, before the

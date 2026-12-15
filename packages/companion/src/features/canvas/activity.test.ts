@@ -11,6 +11,19 @@ const mount = (initialProps:Props) => renderHook(
   ({source,progress,playable}:Props)=>useSongActivity(source,progress,playable), {initialProps});
 afterEach(()=>vi.useRealTimers());
 
+test('active messages leave the trailing ellipsis to the animated dots',()=>{
+  const props={source:song,playable:true};
+  const progress={phase:'working' as const,expiresAt:Date.now()+120000};
+  const {result,rerender}=mount({...props,progress});
+  expect(result.current?.detail).toBe('Working on the next take');
+  for(const message of ['Adding bass…','Adding bass...','Adding bass']) {
+    rerender({...props,progress:{...progress,message}});
+    expect(result.current?.detail).toBe('Adding bass');
+  }
+  rerender({...props,source:{...song,buildStatus:'building'}});
+  expect(result.current?.detail).toBe('Preparing the next take');
+});
+
 test('working expires offline and a newer milestone replaces the old timer',()=>{
   vi.useFakeTimers();
   const props={source:song,playable:true};

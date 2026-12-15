@@ -73,6 +73,10 @@ function PlayingSurface({transport, grid, sampleRate, end, ...props}: Omit<Compo
   return <Surface {...props} step={step}/>;
 }
 
+function ProgressDots() {
+  return <span className="progress-dots" aria-hidden><span/><span/><span/></span>;
+}
+
 // Only the present text belongs in the live region. A decorative copy of
 // the previous value exits behind it, without affecting layout or focus.
 function ProgressText({value}:{value:string}) {
@@ -82,7 +86,7 @@ function ProgressText({value}:{value:string}) {
     {pair.previous&&<span className="progress-out" aria-hidden data-text={pair.previous}/>}
     <span className="progress-in" onAnimationEnd={()=>{
       if(pair.previous)setPair({current:value,previous:''});
-    }}><span className="progress-words">{value}</span></span>
+    }}>{value}</span>
   </span>;
 }
 
@@ -157,6 +161,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
   const grid=clock?.grid?.status==='ready'?clock.grid.value.bars:undefined;
   const problem=source.buildError?.message || edit.failure || mix.error || (player.status.kind==='error'?player.status.detail:null);
   const activity=problem?null:notice;
+  const busy=activity?.label==='Working'||activity?.label==='Updating';
   const showDetail=activity?expanded:!!source.takeNote;
   const initialLoop=useRef(false);
   const draftLoop=useRef<ReturnType<Transport['getSnapshot']>['loop']|undefined>(undefined);
@@ -239,11 +244,11 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
         <SongMark/><i aria-hidden/><h1 title={title}>{title}</h1>
         <span className="take">Take {selected?.take??(source.take??1)-(source.comparing?1:0)}</span>
         {activity&&<button type="button" className="progress-toggle" data-phase={activity.label}
+          aria-label={activity.label==='Working'?'Agent working':undefined}
           aria-expanded={expanded} aria-controls="song-progress" onClick={toggle}>
-          <span className="progress-mark" aria-hidden key={activity.label}>
-            {activity.label==='Ready'||activity.label==='Updated'?<Check/>:<span/>}
-          </span>
-          <ProgressText value={activity.label==='Working'?'Agent working':activity.label}/>
+          {!busy ? <Check className="progress-check" aria-hidden/>
+            : expanded ? <span className="progress-dot" aria-hidden/> : <ProgressDots/>}
+          <ProgressText value={activity.label}/>
           <ChevronDown className="progress-chevron" aria-hidden/>
         </button>}
       </div>
@@ -274,6 +279,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
           <div className="take-line" id={activity?'song-progress':undefined} data-phase={activity?.label} role="status"
             aria-atomic="true" hidden={!showDetail}>
             <ProgressText key={showDetail?1:0} value={activity?.detail??source.takeNote??''}/>
+            {busy&&<ProgressDots/>}
           </div>
         </div>
       </div>}
