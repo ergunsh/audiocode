@@ -1,6 +1,7 @@
 import pkg from '../../package.json' with { type: 'json' };
 
-export const initCommand = `npx --yes ${pkg.name}@latest init "$slug" --json`;
+// Bound registry retries before the CLI can apply its own install settings.
+export const initCommand = `npx --yes --fetch-retries=0 --fetch-timeout=15000 ${pkg.name}@latest init "$slug" --json`;
 
 // Keep the agent's folder choice in the private, offline rehearsal.
 export function localSkill(skill, archive) {

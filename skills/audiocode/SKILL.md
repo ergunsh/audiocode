@@ -20,10 +20,13 @@ from the brief. Set `slug` to an unused kebab-case folder name based on the
 title. In the same shell, run this with Node.js 24+ and npm on macOS or Linux.
 
 ```sh
-npx --yes audiocode@latest init "$slug" --json
+npx --yes --fetch-retries=0 --fetch-timeout=15000 audiocode@latest init "$slug" --json
 ```
 
-Follow any setup recovery instructions. Work inside the returned `projectRoot`.
+If `npx` fails before AudioCode starts because the host restricts registry
+or npm cache access, use the host's permission flow and retry the command.
+If AudioCode returns recovery instructions, follow them. Work inside the
+returned `projectRoot`.
 
 Read the song's AGENTS.md and README.md. For a new track, follow
 `firstPreview` in the ready result. With older packages use the same order:
