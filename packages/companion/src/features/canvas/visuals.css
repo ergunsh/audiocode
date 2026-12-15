@@ -74,24 +74,60 @@
 .visual .visual-cursor {position:absolute;inset:0;border-left:1px solid var(--ink);pointer-events:none}
 .visual p {color:var(--dim);margin:0;text-align:center;padding:12px;font-size:13px}
 .visual-sections {display:flex;min-height:50px;align-items:center}
+.section-overview .visual-sections {height:86px}
 .canvas-page .visual-sections button {
-  flex:1 1 0;
+  position:absolute;
+  inset-block:0;
+  height:100%;
   border-radius:0;
-  height:48px;
   min-width:0;
   padding:0;
   letter-spacing:-.01em;
   font-size:13px;
+  font-weight:560;
   color:var(--ink);
   justify-content:flex-start;
+  align-items:flex-start;
+  overflow:hidden;
+  container:section / inline-size;
 }
 .visual-sections button+button {border-left:1px solid var(--edge)}
-.visual-sections button span {display:block;padding:0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.visual-sections button span,.visual-sections button small {
+  position:absolute;top:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.visual-sections button span {left:12px;right:12px;text-align:left}
+.visual-sections button span:where(:has(+small)) {right:calc(40% + 10px)}
+.visual-sections button small {right:12px;max-width:calc(40% - 6px);color:var(--dim);font:11px/16px var(--mono)}
 .visual-sections button:hover {background:var(--hover)}
 .visual-sections button:focus-visible {outline-offset:-3px}
 .canvas-page .visual-sections button[aria-pressed=true] {
   background:var(--wash);color:var(--active);box-shadow:inset 0 -2px var(--signal)
 }
-@container plot (max-width:480px) {
-  .visual-sections button span {font-size:12px;padding:0 6px}
+.section-waveform {
+  position:absolute;bottom:6px;left:0;width:100%;height:49px;pointer-events:none;stroke-width:.73;
+}
+.visual-sections .visual-cursor {z-index:2}
+.section-info,.section-info [role=status] {display:flex;align-items:center;gap:6px}
+.section-info {
+  flex-wrap:wrap;justify-content:space-between;margin-top:6px;min-height:30px;
+  font-size:12px;font-variant-numeric:tabular-nums;color:var(--dim);
+}
+.section-info svg.lucide {width:14px;height:14px}
+.section-info [role=status] svg {color:var(--active)}
+.canvas-page .slot .section-info button {
+  height:30px;padding:0 9px;gap:5px;font-size:12px;
+  background:var(--paper);color:var(--ink);box-shadow:var(--control-shadow);
+}
+.canvas-page .slot .section-info button:hover {background:var(--hover)}
+.section-info kbd {font:11px var(--mono);color:var(--dim);margin-left:3px}
+@container section (max-width:105px) {
+  .visual-sections button span {left:6px;right:5px;font-size:12px}
+  .visual-sections button small {display:none}
+}
+@container plot (max-width:640px) {
+  .section-overview .visual-sections {height:94px}
+  .visual-sections button span {left:6px;right:5px;font-size:12px}
+  .visual-sections button small {display:block;top:26px;left:6px;right:5px;max-width:none;text-align:left;font-size:10px}
+  .section-waveform {height:38px}
+  .section-info kbd {display:none}
 }

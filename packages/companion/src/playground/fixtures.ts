@@ -61,25 +61,29 @@ export const labels = new Map(['Bass','Kick','Hats','Snare','Shaker'].map(label 
 
 const sampleRate = 48000;
 const barFrames = sampleRate*2;
-const duration = 8;
 const lane = mixKey({kind:'bus',id:'lead'});
 const coordinate = (n:number,d=1) => ({numerator:String(n),denominator:String(d)});
 const identity = {projectPath:'playground',revision:'sample',generation:1,sampleRate};
-export const model:Arrangement = {
-  ...identity, projectHash:'sample', durationFrames:sampleRate*duration, graphExtentFromPreparedPlan:false,
-  parts:{nodes:[],edges:[],lanes:[{key:lane,role:'part',sources:[],noteData:'available'}]},
-  spans:['intro','verse','chorus','outro'].map((id,ordinal) => ({
-    id,ordinal,kind:'section',startFrame:ordinal*barFrames,endFrame:(ordinal+1)*barFrames,
-    startBars:coordinate(ordinal),endBars:coordinate(ordinal+1),
-  })),
-  grid:{status:'ready',value:{bars:Array.from({length:4},(_,bar) => ({
-    bar,startFrame:bar*barFrames,endFrame:(bar+1)*barFrames,numerator:4,denominator:4,
-    startBeats:coordinate(bar*4),endBeats:coordinate((bar+1)*4),
-    beats:Array.from({length:4},(_,i) => ({
-      beat:i+1,frame:(bar+i/4)*barFrames,quarterBeats:coordinate(bar*4+i),
+function song(boundaries:number[]):Arrangement {
+  const bars = boundaries.at(-1)!;
+  return {
+    ...identity, projectHash:'sample', durationFrames:barFrames*bars, graphExtentFromPreparedPlan:false,
+    parts:{nodes:[],edges:[],lanes:[{key:lane,role:'part',sources:[],noteData:'available'}]},
+    spans:['intro','verse','chorus','outro'].map((id,ordinal) => ({
+      id,ordinal,kind:'section',startFrame:boundaries[ordinal]!*barFrames,endFrame:boundaries[ordinal+1]!*barFrames,
+      startBars:coordinate(boundaries[ordinal]!),endBars:coordinate(boundaries[ordinal+1]!),
     })),
-  }))}},
-};
+    grid:{status:'ready',value:{bars:Array.from({length:bars},(_,bar) => ({
+      bar,startFrame:bar*barFrames,endFrame:(bar+1)*barFrames,numerator:4,denominator:4,
+      startBeats:coordinate(bar*4),endBeats:coordinate((bar+1)*4),
+      beats:Array.from({length:4},(_,i) => ({
+        beat:i+1,frame:(bar+i/4)*barFrames,quarterBeats:coordinate(bar*4+i),
+      })),
+    }))}},
+  };
+}
+export const model = song([0,1,2,3,4]);
+export const arrangementSong = song([0,2,6,10,12]);
 const notes:LanePreviewState = {
   errors:{}, views:[{...identity,lane,start:0,end:model.durationFrames,unavailableSources:[],
     notes:[57,60,64,67,64,62,60,64,60,62,64,69,67,64,62,60,64,67,69,72,69,67,64,67,62,64,60,64,57,60,62,57]
@@ -104,8 +108,18 @@ export function sampleNotes(values:Values):LanePreviewState {
   return {views:[{...view,notes:phrase}],errors:{}};
 }
 
+// Illustrative audio peaks for the silent preview, scaled to the sample song.
+const songPeaks = Float32Array.from(series(12*48,i => {
+  const bar = i/48;
+  const intensity = [.25,.5,.75,1,.75,.75,1,1,1,1,.5,.25][Math.floor(bar)]!;
+  const pulse = .38+.62*Math.exp(-(i%12)/4);
+  const variation = .78+.18*Math.cos(3.2*i)+.1*Math.sin(i*.65);
+  return Math.max(.02,intensity*pulse*variation*Math.min(1,12-bar));
+}));
+
 // Local clock only. The production loop selectors read the same transport interface.
-export function previewClock() {
+export function previewClock(score:Arrangement) {
+  const duration = score.durationFrames/score.sampleRate;
   const state = store<TransportSnapshot>({
     ...identity,duration,position:0,loop:null,playing:false,ready:true,buildStatus:'ready',
     mode:'interactive',requestedMode:'interactive',requestedRevision:null,clientId:'sample',
@@ -115,7 +129,8 @@ export function previewClock() {
   const transport:Transport = {
     ...state,ready:Promise.resolve(),currentTime:() => state.getSnapshot().position,
     seek:async position => update({position}),
-    setLoop:loop => update({loop,position:loop?.start ?? 0}),
+    peaks:() => songPeaks.slice(),
+    setLoop:loop => update(loop ? {loop,position:loop.start} : {loop:null}),
     play:async () => update({playing:true}), pause:() => update({playing:false}),
     replay:async () => update({position:0,playing:true}),
     selectMode:() => {},rebuild:async () => {},destroy:async () => {},

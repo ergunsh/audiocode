@@ -5,13 +5,14 @@ import {SoloContext} from '@/features/canvas/Solo';
 import {useWaveformLoop} from '@/features/canvas/WaveformLoop';
 import {createDomains} from '@/state/domains';
 import type {CanvasSpec, SoloTarget, Values} from '../../../sdk/src/canvas';
-import {labels, model, previewClock, sampleNotes, sampleSignals} from './fixtures';
+import {arrangementSong, labels, model, previewClock, sampleNotes, sampleSignals} from './fixtures';
 
 export function Preview({spec,values,change,animate}:{
   spec:CanvasSpec;values:Values;change:(patch:Values)=>void;animate:boolean;
 }) {
   const [domains] = useState(() => createDomains());
-  const [{transport,tick}] = useState(previewClock);
+  const score = typeof spec.layout==='object' && spec.layout.type==='Arrangement' ? arrangementSong : model;
+  const {transport,tick} = useMemo(() => previewClock(score),[score]);
   const [selected,select] = useState<readonly SoloTarget[]>([]);
   const loop = useSyncExternalStore(transport.subscribe, () => transport.getSnapshot().loop);
   const waveform = useWaveformLoop(transport,loop);
@@ -37,7 +38,7 @@ export function Preview({spec,values,change,animate}:{
       <div className="sheet" data-focused={focused || undefined}>
         <div className="composition">
           <SoloContext.Provider value={{labels,selected,choose:next => select(next==='full' ? [] : next)}}>
-            <VisualProvider model={model} domains={domains} transport={transport} waveform={waveform}
+            <VisualProvider model={score} domains={domains} transport={transport} waveform={waveform}
               signals={signals} layout={spec.layout} notes={notes} ready base="">
               <CanvasContent edit={{controls:spec.controls,target:values,applied:values,change,versions:[],failure:'',begin(){},end(){}}}
                 spec={spec} step={step}/>

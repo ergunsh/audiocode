@@ -1,6 +1,7 @@
 import {act,fireEvent,render,screen} from '@testing-library/react';
 import {expect,test,vi} from 'vitest';
 import type {Arrangement} from '@/data/arrangement';
+import type {LanePreviewState} from '@/data/notes';
 import type {Domains} from '@/state/domains';
 import type {LoopRange,Transport} from '@/transport/scheduler.js';
 import {useWaveformLoop} from './WaveformLoop';
@@ -19,10 +20,12 @@ const transport={
 } as unknown as Transport;
 const data:Signal={min:[-.25],max:[.5],rms:[.125],spectrum:[-20]};
 
-function TestViews({score,source='hats',player=transport}:{score?:Arrangement;source?:string;player?:Transport}){
+function TestViews({score,source='hats',player=transport,notes={views:[],errors:{}}}:{
+  score?:Arrangement;source?:string;player?:Transport;notes?:LanePreviewState;
+}){
   const waveform=useWaveformLoop(player,player.getSnapshot().loop);
   return <VisualProvider model={score} ready={!!score} domains={domains} waveform={waveform}
-    transport={player} base="/song" notes={{views:[],errors:{}}}>
+    transport={player} base="/song" notes={notes}>
     <Visual view={{type:'Waveform',source}}/>
     <Visual view={{type:'Envelope',source}}/>
     <Visual view={{type:'Spectrum',source}}/>
@@ -153,4 +156,31 @@ test('keyboard selection waits for Enter and Escape restores the original passag
   expect(setLoop).toHaveBeenLastCalledWith({start:9.96875,end:10},{playFromStart:true});
   fireEvent.keyDown(slider,{key:'Escape'});
   expect(setLoop).toHaveBeenLastCalledWith(passage);
+});
+
+test('Arrangement uses cached song peaks, falls back to current notes and clears a loop without seeking',()=>{
+  const {player,score,rerender,setLoop}=interactive();
+  const song={...score,projectPath:'/song',generation:1,spans:[
+    {kind:'section',ordinal:0,id:'intro',startFrame:0,endFrame:384000},
+    {kind:'section',ordinal:1,id:'verse',startFrame:384000,endFrame:576000},
+    {kind:'section',ordinal:2,id:'outro',startFrame:576000,endFrame:960000},
+  ]} as unknown as Arrangement;
+  const notes={views:[{projectPath:'/song',revision:'a',generation:1,sampleRate:48000,start:0,end:960000,
+    notes:[{onsetFrame:480000,gateEndFrame:490000,velocity:.8}]}],errors:{}} as unknown as LanePreviewState;
+  const peaks=vi.fn(()=>new Float32Array(200));
+  const seek=vi.fn();
+  const live={...player,peaks,seek};
+  rerender(<TestViews score={song} player={live} notes={notes}/>);
+  expect(screen.getByRole('img',{name:'Song note activity'})).toBeVisible();
+  expect(peaks).toHaveBeenCalledWith(20);
+  peaks.mockImplementation(()=>new Float32Array(200).fill(.5));
+  const state=live.getSnapshot();
+  vi.spyOn(live,'getSnapshot').mockReturnValue({...state,position:9});
+  act(()=>{for(const listener of listeners)listener();});
+  const wave=screen.getByRole('img',{name:'Song waveform'});
+  expect(wave.querySelector('path[stroke="var(--signal)"]')?.getAttribute('d')).toContain('M80.5 ');
+  expect(screen.getByRole('button',{name:'Loop Verse at 8 s'})).toHaveStyle({left:'40%',width:'20%'});
+  fireEvent.click(screen.getByRole('button',{name:'Exit loop'}));
+  expect(setLoop).toHaveBeenCalledExactlyOnceWith(null);
+  expect(seek).not.toHaveBeenCalled();
 });

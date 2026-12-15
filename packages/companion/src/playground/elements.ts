@@ -101,7 +101,7 @@ const views = {
     {type:'Envelope',title:'Amplitude envelope'}],
   PianoRoll: [ChartGantt, 'Inspect the timing and pitch of notes from a source.',
     {type:'PianoRoll',title:'Recorded notes',source:'lead'}],
-  Arrangement: [Columns2, 'Click a section to loop it. Click again to return to the whole song.',
+  Arrangement: [Columns2, 'Click a section or drag across the song to loop it. Click the same section again or press Esc to exit.',
     {type:'Arrangement',title:'Song sections'}],
 } satisfies Record<CanvasView['type'], [LucideIcon, string, CanvasView]>;
 

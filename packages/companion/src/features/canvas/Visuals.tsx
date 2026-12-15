@@ -1,5 +1,7 @@
 import {createContext,memo,useContext,useMemo,useEffect,useLayoutEffect,useState,useSyncExternalStore,type ReactNode} from 'react';
-import {Repeat2} from 'lucide-react';
+import {Repeat2,X} from 'lucide-react';
+import {noteActivity,useAudioPeaks} from './songPeaks';
+import type {GridBar} from '@/data/grid';
 import type {CanvasLayout,CanvasView} from '../../../../sdk/src/canvas';
 import type {Arrangement} from '@/data/arrangement';
 import {noteEnd,type LanePreviewState,type Note} from '@/data/notes';
@@ -8,6 +10,7 @@ import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
 import {useSignals,type Signal} from './signals';
 import {WaveformLoop,type WaveformControl} from './WaveformLoop';
+import {LoopSurface} from '../transport/LoopSelection';
 import './visuals.css';
 
 function noteLane(model:Arrangement,id:string) {
@@ -17,15 +20,19 @@ function noteLane(model:Arrangement,id:string) {
 
 export function visualLanes(layout:CanvasLayout|undefined,model:Arrangement|undefined,all:string[]){
   const keys=new Set<string>();
+  let overview=false;
   function visit(node:CanvasLayout){
     if(typeof node==='string'||!model)return;
     if('children' in node)node.children.forEach(visit);
+    if(node.type==='Arrangement')overview=true;
     if(node.type==='PianoRoll'){
       const lane=noteLane(model,node.source);
       if(lane)keys.add(lane.key);
     }
   }
   if(layout)visit(layout);
+  // Give explicitly requested piano rolls priority within the preview limit.
+  if(overview&&model)for(const lane of model.parts.lanes)if(lane.noteData==='available')keys.add(lane.key);
   return [...new Set([...keys,...all])].slice(0,32);
 }
 
@@ -77,28 +84,87 @@ function Cursor({transport,from,to,rate}:{transport:Transport;from:number;to:num
   return now>=from&&now<to?<i className="visual-cursor" style={{transform:'translateX('+(now-from)*100/(to-from)+'%)'}}/>:null;
 }
 
-function Sections({model,transport,ready,title}:Inputs & {title:string}){
+function sectionBars(bars:readonly GridBar[],start:number,end:number) {
+  const first=bars.find(b=>b.endFrame>start);
+  const last=bars.find(b=>b.endFrame>=end);
+  if(!first||!last)return null;
+  return first===last?String(first.bar+1):(first.bar+1)+'–'+(last.bar+1);
+}
+
+function SectionWaveform({model,transport,notes,end,bars}:{
+  model:Arrangement;transport:Transport;notes:LanePreviewState;end:number;bars:readonly GridBar[];
+}) {
+  const seconds=end/model.sampleRate;
+  const audio=useAudioPeaks(transport,seconds,true);
+  const score=useMemo(()=>noteActivity(notes.views.filter(v=>
+    v.projectPath===model.projectPath && v.revision===model.revision && v.generation===model.generation &&
+    v.sampleRate===model.sampleRate && v.start===0 && v.end>=end
+  ),seconds),[model,notes,seconds,end]);
+  const peaks=audio.some(Boolean)?audio:score;
+  const loop=useSyncExternalStore(transport.subscribe,()=>transport.getSnapshot().loop);
+  const paths=useMemo(()=>{
+    const lines=['',''];
+    const top=Math.max(.001,...peaks);
+    peaks.forEach((v,i)=>{
+      const time=(i+.5)*seconds/peaks.length;
+      const selected=!loop||(time>=loop.start&&time<loop.end);
+      const h=Math.max(.7,48*v/top);
+      lines[selected?1:0]+='M'+(i+.5)+' '+(50-h)+'v'+2*h;
+    });
+    return lines;
+  },[peaks,loop,seconds]);
+  return <svg className="section-waveform" viewBox={'0 0 '+peaks.length+' 100'} preserveAspectRatio="none"
+    role="img" aria-label={peaks===audio?'Song waveform':'Song note activity'}>
+    {bars.length<=128 && <path stroke="var(--line)" vectorEffect="non-scaling-stroke"
+      d={bars.slice(1).map(bar=>'M'+bar.startFrame/end*peaks.length+' 0v100').join('')}/>}
+    <path d={paths[0]} stroke="var(--dim)" opacity=".55"/>
+    <path d={paths[1]} stroke="var(--signal)"/>
+  </svg>;
+}
+
+function Sections({model,transport,ready,title,notes}:Inputs & {title:string}){
   if(!model)return <Frame title={title} busy><div className="visual-sections"/></Frame>;
   const {loop,duration}=transport.getSnapshot();
   const sections=model.spans.filter(s=>s.kind==='section'&&s.endFrame>s.startFrame);
   const rate=model.sampleRate;
   const end=sections.reduce((last,s)=>Math.max(last,s.endFrame),0)||model.durationFrames;
-  const bars=model.grid?.status==='ready'?model.grid.value.bars.filter(b=>b.startFrame<end).length:null;
-  return <Frame title={title} detail={bars?bars+(bars===1?' bar':' bars'):length(end/rate)}>
-    {sections.length>0&&sections.length<=128?<div className="visual-sections">
-      {sections.map(s=>{
-        const start=s.startFrame/rate,stop=Math.min(duration,s.endFrame/rate);
-        const label=songName(s.id);
-        const chosen=!!loop&&Math.round(loop.start*rate)===s.startFrame&&Math.round(loop.end*rate)===s.endFrame;
-        return <button type="button" key={s.ordinal} title={label+' · '+length(start)+' – '+length(stop)}
-          aria-label={'Loop '+label+' at '+length(start)} disabled={!ready||stop<=start}
-          style={{flexGrow:s.endFrame-s.startFrame}} aria-pressed={chosen}
-          onClick={()=>{
-            transport.setLoop(chosen?{start:0,end:Math.min(duration,end/rate)}:{start,end:stop});
-            if(!chosen)void transport.seek(start);
-          }}><span>{label}</span></button>;
-      })}
-      <Cursor transport={transport} from={0} to={end} rate={rate}/>
+  const bars=model.grid?.status==='ready'?model.grid.value.bars.filter(b=>b.startFrame<end):[];
+  const selected=loop&&sections.find(s=>Math.round(loop.start*rate)===s.startFrame&&Math.round(loop.end*rate)===s.endFrame);
+  const exitLoop=()=>transport.setLoop(null);
+  const whole=!loop||(loop.start===0&&Math.round(loop.end*rate)===end);
+  return <Frame title={title} detail={bars.length?bars.length+(bars.length===1?' bar':' bars'):length(end/rate)}>
+    {sections.length>0&&sections.length<=128?<div className="section-overview" onKeyDown={event=>{
+      if(event.key==='Escape'&&loop&&ready&&!event.defaultPrevented){
+        event.preventDefault();
+        exitLoop();
+      }
+    }}>
+      <LoopSurface className="visual-sections" transport={transport}
+        revision={model.revision} from={0} to={end} rate={rate} disabled={!ready}>
+        {sections.map(s=>{
+          const start=s.startFrame/rate,stop=Math.min(duration,s.endFrame/rate);
+          const label=songName(s.id);
+          const range=sectionBars(bars,s.startFrame,s.endFrame);
+          const chosen=selected===s;
+          return <button type="button" key={s.ordinal} title={label+' · '+length(start)+' – '+length(stop)}
+            aria-label={'Loop '+label+' at '+length(start)} disabled={!ready||stop<=start}
+            style={{left:s.startFrame/end*100+'%',width:(s.endFrame-s.startFrame)/end*100+'%'}} aria-pressed={chosen}
+            onClick={()=>{
+              if(chosen)return exitLoop();
+              transport.setLoop({start,end:stop});
+              void transport.seek(start);
+            }}><span>{label}</span>{range&&<small>{range}</small>}</button>;
+        })}
+        <SectionWaveform model={model} transport={transport} notes={notes} bars={bars} end={end}/>
+        <Cursor transport={transport} from={0} to={end} rate={rate}/>
+      </LoopSurface>
+      <div className="section-info">
+        <div role="status">{loop&&<Repeat2/>}{whole?'Whole song · '+length(end/rate):
+          (selected?songName(selected.id):'Selection')+' · '+Number(loop.start.toFixed(2))+'–'+length(loop.end)}</div>
+        {loop&&<button type="button" aria-keyshortcuts="Escape" disabled={!ready} onClick={exitLoop}>
+          <X/>Exit loop<kbd aria-hidden="true">Esc</kbd>
+        </button>}
+      </div>
     </div>:<div className="visual-sections"><p>{sections.length?'Open Arrangement to see all sections':'No named sections'}</p></div>}
   </Frame>;
 }

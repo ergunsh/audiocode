@@ -55,10 +55,76 @@ test('sample layouts validate as complete SDK specs and cover the entire element
   expect(new Set(samples.flatMap(sample => elementsIn(sample.spec)))).toEqual(new Set(elements));
 });
 
+test('Arrangement renders the compact waveform directly from the SDK fragment', () => {
+  history.replaceState(null,'','#ArrangementView');
+  render(<Playground/>);
+  const button = (name:string) => screen.getByRole('button',{name});
+  const editor = screen.getByLabelText('Example JSON') as HTMLTextAreaElement;
+  const original = editor.value;
+  expect(screen.getByRole('img',{name:'Song waveform'})).toBeVisible();
+  expect(screen.queryByRole('group',{name:'Compare Arrangement designs'})).toBeNull();
+  expect(screen.queryByRole('button',{name:/^(Current|Tracks|Waveform)$/})).toBeNull();
+  fireEvent.click(button('Loop Chorus at 12 s'));
+  expect(screen.getByRole('status')).toHaveTextContent('Chorus · 12–20 s');
+  expect(button('Loop Chorus at 12 s')).toHaveAttribute('aria-pressed','true');
+  fireEvent.click(button('Exit loop'));
+  expect(screen.getByRole('status')).toHaveTextContent('Whole song · 24 s');
+  expect(button('Loop Chorus at 12 s')).toHaveAttribute('aria-pressed','false');
+  expect(editor.value).toBe(original);
+});
+
+test('Arrangement exits section and dragged loops without rewinding the playhead', () => {
+  history.replaceState(null,'','#ArrangementView');
+  render(<Playground/>);
+  const chorus = screen.getByRole('button',{name:'Loop Chorus at 12 s'});
+  const plot = chorus.parentElement!;
+  const cursor = () => plot.querySelector('.visual-cursor')?.getAttribute('style');
+  const wholeSong = () => {
+    expect(screen.queryByRole('button',{name:'Exit loop'})).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Whole song');
+    expect(plot.querySelector('.loop-tint')).toBeNull();
+  };
+  fireEvent.click(chorus);
+  const start = cursor();
+  fireEvent.click(chorus);
+  wholeSong();
+  expect(cursor()).toBe(start);
+  vi.spyOn(plot,'getBoundingClientRect').mockReturnValue({left:0,width:240} as DOMRect);
+  fireEvent.pointerDown(chorus,{button:0,pointerId:1,clientX:150});
+  fireEvent.pointerUp(chorus,{button:0,pointerId:1,clientX:50});
+  expect(screen.getByRole('status')).toHaveTextContent('Selection · 5–15 s');
+  const selection = cursor();
+  expect(selection).not.toBe(start);
+  fireEvent.click(screen.getByRole('button',{name:'Exit loop'}));
+  wholeSong();
+  expect(cursor()).toBe(selection);
+  fireEvent.click(chorus);
+  expect(screen.getByRole('button',{name:'Exit loop'})).toBeVisible();
+  fireEvent.keyDown(chorus,{key:'Escape'});
+  wholeSong();
+  expect(chorus).toHaveAttribute('aria-pressed','false');
+});
+
+test('percussion layer and Solo remain separate actions within the shared outline', () => {
+  history.replaceState(null,'','#MultiSelect');
+  render(<Playground/>);
+  const solo = screen.getByRole('button',{name:'Solo Kick'});
+  const layer = screen.getByRole('button',{name:'Kick'});
+  expect(layer.closest('.texture')).toContainElement(solo);
+  fireEvent.click(solo);
+  expect(layer).toHaveAttribute('aria-pressed','true');
+  expect(solo).toHaveAttribute('aria-pressed','true');
+  fireEvent.click(solo);
+  expect(layer).toHaveAttribute('aria-pressed','true');
+  fireEvent.click(layer);
+  expect(solo).toBeDisabled();
+});
+
 test('the layouts gallery supports presets, linked displays and lookup by element type', () => {
   history.replaceState(null,'','#layouts');
   render(<Playground/>);
   expect(screen.getAllByRole('article')).toHaveLength(samples.length);
+  expect(screen.getAllByRole('img',{name:'Song waveform'})).toHaveLength(2);
   const room = within(screen.getByRole('article',{name:/Room presets ·/}));
   fireEvent.click(room.getByText('Distant choir'));
   expect(room.getByLabelText('Reverb mix')).toHaveAttribute('aria-valuetext','80 %');

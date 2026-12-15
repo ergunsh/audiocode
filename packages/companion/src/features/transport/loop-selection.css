@@ -1,0 +1,8 @@
+.loop-surface {touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.loop-surface[aria-disabled=false],.loop-surface[data-loopable=true],.arrangement-graphics[data-loopable=true] canvas:first-child {cursor:crosshair}
+.loop-overlay,.loop-tint {position:absolute;inset-block:0;pointer-events:none}
+.loop-overlay {right:0;z-index:1}
+.loop-tint {
+  background:color-mix(in srgb,var(--signal,var(--primary)) 15%,transparent);
+  box-shadow:inset 2px 0 var(--signal,var(--primary)),inset -2px 0 var(--signal,var(--primary));
+}

@@ -79,8 +79,41 @@
 }
 .canvas-page .slot .module-heading button.solo:hover { color:var(--ink); background:var(--hover) }
 .canvas-page .slot .texture { display:inline-flex; min-width:0 }
+.canvas-page .slot .texture:has(.solo) {
+  --layer-line:var(--edge);
+  border-radius:7px;
+  box-shadow:var(--control-shadow);
+}
+.canvas-page .slot .texture:has(.solo):has(>button:first-child[aria-pressed=true]) {
+  --layer-line:color-mix(in srgb,var(--signal) 40%,transparent);
+  color:var(--active);
+  background:var(--wash);
+  box-shadow:inset 0 0 0 1px var(--signal);
+}
+.canvas-page .slot .texture:has(.solo) button {
+  background:transparent;
+  box-shadow:none;
+  color:inherit;
+  min-width:0;
+}
 .canvas-page .slot .texture:has(.solo) button:first-child { border-radius:7px 0 0 7px; padding-inline:10px }
-.canvas-page .slot .texture button.solo { border-radius:0 7px 7px 0; width:34px; padding:0; color:var(--dim); margin-left:-1px }
+.canvas-page .slot .texture button.solo {
+  border-radius:0 7px 7px 0; flex:none; width:34px; padding:0;
+  border-left:1px solid var(--layer-line);
+}
+.canvas-page .slot .texture:has(.solo) button:first-child:enabled:hover {
+  background:color-mix(in srgb,currentColor 7%,transparent);
+}
+.canvas-page .slot .texture button.solo[aria-pressed=false] {
+  /* Keep the shared inset outline visible around the neutral fill. */
+  border:1px solid transparent;
+  border-left-color:var(--layer-line);
+  background:var(--hover) padding-box;
+  color:var(--dim);
+}
+.canvas-page .slot .texture button.solo[aria-pressed=false]:enabled:hover {
+  background-color:var(--line);
+}
 .canvas-page .slot .module button.solo[aria-pressed=true] {
   color:var(--paper); background:var(--active); box-shadow:none;
 }
