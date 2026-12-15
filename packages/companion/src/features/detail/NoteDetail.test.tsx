@@ -14,7 +14,7 @@ test('note geometry clips to native section boundaries and hit testing returns r
  const geometry=noteGeometry(view,642),box=geometry.boxes[0]!;expect(box.x).toBe(52);expect(box.width).toBe(10);expect(hitNote(geometry.boxes,53,box.y+1)).toBe(0);expect(hitNote(geometry.boxes,1,1)).toBeNull();
 });
 test('accessible note data and viewport buttons change presentation without transport commands',async()=>{
- const domains=createDomains();domains.setPreferences({projects:{'/p.ts':{selection:'p',start:0,end:1440000}}});domains.notes.set({status:'ready',value:view});const transport={getSnapshot:()=>({revision:'r',playing:false}),currentTime:()=>0,seek:vi.fn()} as unknown as Transport;
+ const domains=createDomains();domains.setPreferences({projects:{'/p.ts':{selection:'p',start:0,end:1440000}}});domains.notes.set({status:'ready',value:view});const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:false}),currentTime:()=>0,seek:vi.fn()} as unknown as Transport;
  render(<NoteDetail model={model} lane="p" domains={domains} transport={transport} retry={vi.fn()}/>);
  const user=userEvent.setup();await user.click(screen.getByText('Note details'));
  expect(screen.getByRole('table',{name:'Effective notes'})).toBeVisible();expect(screen.getAllByText('0.500 s')).toHaveLength(2);

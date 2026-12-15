@@ -14,15 +14,17 @@ function readout(knob: Axis, index: number) {
 type DialProps = {
   knob: Axis;
   index: number;
+  initial: Values;
   showLabel?: boolean;
   adjust: (value: number) => void;
 };
 
-function Dial({knob, index, showLabel, adjust}: DialProps) {
+function Dial({knob, index, initial, showLabel, adjust}: DialProps) {
   const drag = useRef<{id:number; x:number; y:number; start:number} | null>(null);
   const max = knob.values.length - 1;
   const fraction = index / max;
   const label = readout(knob, index);
+  const home = knob.values.indexOf(Number(initial[knob.key]));
   function step(next:number) {
     const value = Math.max(0, Math.min(max, Math.round(next)));
     if (value !== index) adjust(knob.values[value]!);
@@ -35,7 +37,8 @@ function Dial({knob, index, showLabel, adjust}: DialProps) {
     <div className="dial-wheel" role="slider" tabIndex={0} aria-label={knob.label}
       aria-valuemin={0} aria-valuemax={max} aria-valuenow={index}
       aria-valuetext={label+' · '+knob.low+' to '+knob.high}
-      title="Drag up or right to increase. Use arrow keys for one step."
+      title={'Double-click to reset to '+readout(knob,home)+'. Drag up or right to increase. Use arrow keys for one step.'}
+      onDoubleClick={()=>step(home)}
       onKeyDown={event=>{
         const next:Record<string,number>={ArrowUp:index+1,ArrowRight:index+1,ArrowDown:index-1,ArrowLeft:index-1,
           PageUp:index+Math.ceil(max/5),PageDown:index-Math.ceil(max/5),Home:0,End:max};
@@ -79,15 +82,15 @@ function Dial({knob, index, showLabel, adjust}: DialProps) {
   </div>;
 }
 
-export function SingleKnob({knob,value,change}:{knob:Axis;value:number;change:(patch:Values)=>void}) {
-  return <Dial knob={knob} index={knob.values.indexOf(value)} adjust={next=>change({[knob.key]:next})}/>;
+export function SingleKnob({knob,value,initial,change}:{knob:Axis;value:number;initial:Values;change:(patch:Values)=>void}) {
+  return <Dial knob={knob} initial={initial} index={knob.values.indexOf(value)} adjust={next=>change({[knob.key]:next})}/>;
 }
 
-export function Knobs({control,values,change}: {
-  control:Group; values:Values; change:(patch:Values)=>void;
+export function Knobs({control,values,initial,change}: {
+  control:Group; values:Values; initial:Values; change:(patch:Values)=>void;
 }) {
   return <div className="dial-row" style={{'--count':control.knobs.length} as CSSProperties}>
-    {control.knobs.map(knob=><Dial key={knob.key} knob={knob} showLabel
+    {control.knobs.map(knob=><Dial key={knob.key} knob={knob} initial={initial} showLabel
       index={knob.values.indexOf(values[knob.key] as number)} adjust={value=>change({[knob.key]:value})}/>)}
   </div>;
 }

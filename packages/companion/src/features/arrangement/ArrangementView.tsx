@@ -1,3 +1,4 @@
+import {LoopSurface} from '../transport/LoopSelection';
 import {projectNotes} from '@/data/notes';
 import {useTimelinePan} from './useTimelinePan';
 import {Tabs,TabsList,TabsTrigger,TabsContent} from '@/components/ui/tabs';
@@ -144,6 +145,7 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
   const destinations=model.parts.edges.filter(edge=>edge.from===selected&&edge.role!=='detector').map(edge=>nodeIds.get(edge.to));
   const sections=model.spans.filter(span=>span.kind==='section');
   const returns=rows.filter(row=>row.lane.role==='return').length;
+  const timeline={transport,revision:model.revision,from:range.start,to:range.end,rate:model.sampleRate};
   const visibleSections=sections.filter(section=>section.endFrame>range.start&&section.startFrame<range.end);
   return <section ref={panel} className="arrangement-panel" aria-label="Arrangement">
     <div className="arrangement-title"><h2>Arrangement</h2><small className="sr-only">Authored regions · {model.revision}</small><span className="sr-only">{rows.length-returns} parts · {returns} returns</span><TimelineNavigation model={model} lane={selected} domains={domains}/></div>
@@ -151,17 +153,17 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
     <div className="timeline-head">
       <div className="lane-caption"><span>Parts</span><span>{rows.length}</span></div>
       <div className="timeline-head-content">
-        <div className="section-strip" aria-label="Authored sections">{visibleSections.slice(0,512).map(section=>{const left=Math.max(0,(section.startFrame-range.start)/(range.end-range.start)),right=Math.min(1,(section.endFrame-range.start)/(range.end-range.start));return <span key={section.ordinal} title={`${section.id} · Bars ${bar(section.startBars)}–${bar(section.endBars)}`} style={{left:`${left*100}%`,width:`${(right-left)*100}%`}}><strong>{section.id}</strong></span>;})}{!sections.length&&<span>Standalone source</span>}{visibleSections.length>512&&<span className="section-overflow">Zoom in for all section labels</span>}</div>
-        <div className="arrangement-ruler">{model.grid?.status==='ready'?<InteractiveRuler transport={transport} revision={model.revision} duration={model.durationFrames} grid={model.grid.value} start={range.start} end={range.end} rate={model.sampleRate} width={width}/>:<div>{[0,.25,.5,.75,1].map(fraction=><span key={fraction}>{time(range.start+(range.end-range.start)*fraction,model.sampleRate)}</span>)}</div>}</div>
+        <LoopSurface {...timeline} className="section-strip" aria-label="Authored sections">{visibleSections.slice(0,512).map(section=>{const left=Math.max(0,(section.startFrame-range.start)/(range.end-range.start)),right=Math.min(1,(section.endFrame-range.start)/(range.end-range.start));return <span key={section.ordinal} title={`${section.id} · Bars ${bar(section.startBars)}–${bar(section.endBars)}`} style={{left:`${left*100}%`,width:`${(right-left)*100}%`}}><strong>{section.id}</strong></span>;})}{!sections.length&&<span>Standalone source</span>}{visibleSections.length>512&&<span className="section-overflow">Zoom in for all section labels</span>}</LoopSurface>
+        <div className="arrangement-ruler">{model.grid?.status==='ready'?<InteractiveRuler transport={transport} revision={model.revision} duration={model.durationFrames} grid={model.grid.value} start={range.start} end={range.end} rate={model.sampleRate} width={width}/>:<LoopSurface {...timeline} className="time-ruler">{[0,.25,.5,.75,1].map(fraction=><span key={fraction}>{time(range.start+(range.end-range.start)*fraction,model.sampleRate)}</span>)}</LoopSurface>}</div>
       </div>
     </div>
     {model.grid?.status==='error'&&<div className="detail-message" role="status">Musical grid unavailable: {model.grid.message} <Button variant="ghost" onClick={retry}>Retry musical grid</Button></div>}
     <div className="arrangement-viewport" ref={viewport} onScroll={event=>setScroll(event.currentTarget.scrollTop)}>
       <div className="arrangement-spacer" style={{height:Math.max(viewHeight,layout.offsets.at(-1)!)}}>
-        <div className="arrangement-graphics" style={{marginLeft:labelWidth,width,height:viewHeight}}>
+        <LoopSurface {...timeline} className="arrangement-graphics" style={{marginLeft:labelWidth,width,height:viewHeight}}>
           <canvas ref={canvas} data-note-preview-lanes={previews.length} data-waveform-sources={waveforms.reduce((sum,view)=>sum+view.sources.length,0)} data-note-previews={previews.reduce((count,view)=>count+view.notes.length,0)} aria-hidden="true" style={{width,height:viewHeight}} onClick={event=>{const index=hitRow(event.clientY-event.currentTarget.getBoundingClientRect().top,scroll,rows.length,rowHeight,layout);if(index!==null)select(index,true);}}/>
           <canvas ref={playhead} aria-hidden="true" className="arrangement-playhead" style={{width,height:viewHeight}}/>
-        </div>
+        </LoopSurface>
         {rows.slice(visible.first,visible.last).map((row,local)=>{const index=visible.first+local;return <div key={row.lane.key} data-tone={laneTone(row)} className={`lane-label ${row.lane.role} ${selected===row.lane.key?'selected':''}`} style={{top:rowBounds(index,rowHeight,layout).top,height:rowBounds(index,rowHeight,layout).height,width:labelWidth}}><Button className="lane-expand" variant="ghost" size="icon" aria-label={`${expanded.has(row.lane.key)?'Collapse':'Expand'} lane ${row.id}`} aria-expanded={expanded.has(row.lane.key)} onClick={()=>setExpanded(current=>{const next=new Set(current);if(next.has(row.lane.key))next.delete(row.lane.key);else next.add(row.lane.key);return next;})}>{expanded.has(row.lane.key)?<ChevronDown/>:<ChevronRight/>}</Button><button className="lane-select" data-lane-index={index} aria-label={`Select ${row.id}`} aria-pressed={selected===row.lane.key} tabIndex={index===tabIndex?0:-1} onClick={()=>select(index)} onKeyDown={event=>{const next=event.key==='ArrowDown'?index+1:event.key==='ArrowUp'?index-1:event.key==='Home'?0:event.key==='End'?rows.length-1:null;if(next!==null){event.preventDefault();select(Math.max(0,Math.min(rows.length-1,next)),true);}}}>{row.lane.role==='return'?<CornerDownRight/>:laneTone(row)==='percussion'?<Drum/>:row.lane.noteData==='available'?<Piano/>:<Waves/>}<span><strong title={row.id}>{row.id}</strong><small className="sr-only" title={previewState.errors[row.lane.key]??waveformState.errors[row.lane.key]}>{previewState.errors[row.lane.key]?'Preview unavailable':waveformState.errors[row.lane.key]?'Waveform unavailable':row.lane.role==='return'?'Return':row.lane.noteData==='available'?'Notes':'Audio'} · {row.lane.sources.length} {row.lane.sources.length===1?'source':'sources'}</small></span></button>{nodes.get(row.lane.key)&&<PartMix compact selected={selected===row.lane.key} node={nodes.get(row.lane.key)!} label={row.id} domains={domains} transport={transport}/>}</div>;})}
       </div>
     </div>

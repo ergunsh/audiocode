@@ -131,3 +131,14 @@
   .section-waveform {height:38px}
   .section-info kbd {display:none}
 }
+.step-ruler {
+  position:relative;display:flex;width:100%;height:24px;
+  overflow:hidden;border-radius:4px;background:var(--soft);border:1px solid var(--edge);
+}
+.step-ruler>i {flex:1;border-right:1px solid var(--line)}
+.step-ruler>i:nth-child(4n) {border-color:var(--edge)}
+.step-ruler>i[data-now] {background:var(--wash);box-shadow:inset 0 -2px var(--signal)}
+.step-ruler .wave-hint {top:50%;transform:translate(-50%,-50%)}
+.step-ruler .wave-selector:not(:has(.wave-range)) .wave-hint {
+  display:block;color:var(--dim);background:var(--soft);box-shadow:none;
+}

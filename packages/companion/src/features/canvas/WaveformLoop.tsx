@@ -1,5 +1,6 @@
-import {useEffect,useId,useRef,useState,type PointerEvent} from 'react';
-import {pointerFrame,type FrameRange} from '@/music/timeline';
+import {useEffect,useId,useState} from 'react';
+import {adjacentBoundary,snappedLoop,type FrameRange} from '@/music/timeline';
+import {interval,useLoopDrag,visibleLoop} from '../transport/LoopSelection';
 import type {LoopRange,Transport} from '@/transport/scheduler.js';
 
 // Keep the passage that supplied the plot while listening to a smaller
@@ -25,24 +26,23 @@ export function useWaveformLoop(transport:Transport,loop:LoopRange|null){
 }
 
 export type WaveformControl=ReturnType<typeof useWaveformLoop>;
-const interval=(a:number,b:number)=>a===b?null:{start:Math.min(a,b),end:Math.max(a,b)};
 
-export function WaveformLoop({control,title,from,to,rate}:{
-  control:WaveformControl;title:string;from:number;to:number;rate:number;
+export function WaveformLoop({control,title,from,to,rate,boundaries}:{
+  control:WaveformControl;title:string;from:number;to:number;rate:number;boundaries?:number[];
 }){
   const description=useId();
-  const pointer=useRef<{id:number;x:number;anchor:number}|null>(null);
   const [cursor,setCursor]=useState(from);
   const [anchor,setAnchor]=useState<number>();
-  const [drag,setDrag]=useState<FrameRange|null>(null);
+  const snap=boundaries?(a:number,b:number)=>snappedLoop(boundaries,a,b):undefined;
+  const drag=useLoopDrag({from,to,snap,onSelect:commit,onStart:frame=>{setAnchor(undefined);setCursor(frame);}});
   const {selection}=control;
-  const draft=drag??(anchor===undefined?null:interval(anchor,cursor));
-  const range=draft??(selection&&{start:Math.round(selection.start*rate),end:Math.round(selection.end*rate)});
+  const draft=drag.preview??(anchor===undefined?null:interval(anchor,cursor));
+  const active=visibleLoop(selection??(boundaries?control.passage:null),from,to,rate);
+  const range=draft??(active&&(selection||active.start>from||active.end<to)?active:null);
   const percent=(frames:number)=>100*frames/(to-from)+'%';
   const seconds=(frame:number)=>((frame-from)/rate).toFixed(3);
   function cancel(){
-    pointer.current=null;
-    setDrag(null);
+    drag.cancel();
     setAnchor(undefined);
   }
   function commit(value:FrameRange){
@@ -50,52 +50,26 @@ export function WaveformLoop({control,title,from,to,rate}:{
     setCursor(value.start);
     control.select({start:value.start/rate,end:value.end/rate});
   }
-  function frame(event:PointerEvent<HTMLDivElement>){
-    const rect=event.currentTarget.getBoundingClientRect();
-    return pointerFrame(event.clientX-rect.left,rect.width,{start:from,end:to});
-  }
-  function dragged(event:PointerEvent<HTMLDivElement>){
-    const held=pointer.current;
-    return held&&Math.abs(event.clientX-held.x)>=4?interval(held.anchor,frame(event)):null;
-  }
   return <>
     <div role="slider" className="wave-selector" tabIndex={0} aria-label={title+' loop'}
       aria-describedby={description} aria-valuemin={0} aria-valuemax={(to-from)/rate}
       aria-valuenow={(cursor-from)/rate} aria-valuetext={seconds(cursor)+' seconds'+
         (range?', loop '+seconds(range.start)+' to '+seconds(range.end)+' seconds':'')}
-      onPointerDown={event=>{
-        if(event.button!==0||pointer.current)return;
-        event.currentTarget.focus({preventScroll:true});
-        event.currentTarget.setPointerCapture(event.pointerId);
-        const start=frame(event);
-        pointer.current={id:event.pointerId,x:event.clientX,anchor:start};
-        setAnchor(undefined);
-        setCursor(start);
-      }}
-      onPointerMove={event=>{
-        if(pointer.current?.id!==event.pointerId)return;
-        setDrag(dragged(event));
-      }}
-      onPointerUp={event=>{
-        if(pointer.current?.id!==event.pointerId)return;
-        const next=dragged(event);
-        if(next)commit(next);else cancel();
-      }}
-      onPointerCancel={event=>{if(pointer.current?.id===event.pointerId)cancel();}}
-      onLostPointerCapture={event=>{if(pointer.current?.id===event.pointerId)cancel();}}
+      {...drag.handlers}
       onBlur={cancel}
       onDoubleClick={control.restore}
       onKeyDown={event=>{
         if(event.key==='Escape'){
           event.preventDefault();
-          if(pointer.current||anchor!==undefined)cancel();else control.restore();
+          if(drag.isDragging()||anchor!==undefined)cancel();else control.restore();
           return;
         }
-        if(pointer.current)return;
+        if(drag.isDragging())return;
         if(event.key==='Enter'&&draft){event.preventDefault();commit(draft);return;}
-        const step=Math.max(1,Math.round((to-from)/64));
+        const move=(direction:number)=>boundaries?adjacentBoundary(boundaries,cursor,direction):
+          cursor+direction*Math.max(1,Math.round((to-from)/64));
         const next=event.key==='Home'?from:event.key==='End'?to:
-          event.key==='ArrowLeft'?cursor-step:event.key==='ArrowRight'?cursor+step:null;
+          event.key==='ArrowLeft'?move(-1):event.key==='ArrowRight'?move(1):null;
         if(next===null)return;
         event.preventDefault();
         setAnchor(event.shiftKey?anchor??cursor:undefined);

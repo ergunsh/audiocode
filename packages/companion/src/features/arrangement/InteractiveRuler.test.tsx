@@ -1,4 +1,4 @@
-import {render,screen} from '@testing-library/react';
+import {fireEvent,render,screen} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {expect,test,vi} from 'vitest';
 import {TimelineNavigation} from './TimelineNavigation';
@@ -34,4 +34,15 @@ test('A release crossing a bar line keeps its playable extent without adding a s
  render(<TimelineNavigation domains={createDomains()} lane="bass" model={model}/>);
  expect(screen.getByLabelText('Timeline view options')).toHaveTextContent('Bar 1');
  expect(screen.getByLabelText('Shared timeline viewport')).toHaveTextContent('0.000–2.030 s');
+});
+
+test('dragging on a zoomed ruler snaps and starts playback even without intermediate events',()=>{
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({ready:true,revision:'r',duration:6,loop:null}),currentTime:()=>0,seek:vi.fn(),setLoop:vi.fn()} as unknown as Transport;
+ render(<InteractiveRuler grid={grid} start={96000} end={288000} duration={288000} rate={48000} width={600} revision="r" transport={transport}/>);
+ const ruler=screen.getByRole('slider');
+ vi.spyOn(ruler,'getBoundingClientRect').mockReturnValue({left:50,width:600} as DOMRect);
+ fireEvent.pointerDown(ruler,{pointerId:1,button:0,clientX:605});
+ fireEvent.pointerUp(ruler,{pointerId:1,button:0,clientX:340});
+ expect(transport.setLoop).toHaveBeenCalledExactlyOnceWith({start:4,end:6},{playFromStart:true});
+ expect(transport.seek).not.toHaveBeenCalled();
 });

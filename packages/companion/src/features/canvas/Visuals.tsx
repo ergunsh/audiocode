@@ -10,7 +10,7 @@ import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
 import {useSignals,type Signal} from './signals';
 import {WaveformLoop,type WaveformControl} from './WaveformLoop';
-import {LoopSurface} from '../transport/LoopSelection';
+import {LoopSurface,visibleLoop} from '../transport/LoopSelection';
 import './visuals.css';
 
 function noteLane(model:Arrangement,id:string) {
@@ -41,23 +41,19 @@ type Inputs={
   notes:LanePreviewState;ready:boolean;domains:Domains;waveform:WaveformControl;
 };
 const Context=createContext<(Inputs & {
-  signals:ReturnType<typeof useSignals>;start:number;end:number;plotStart:number;stop:number;bar?:number;
+  signals:ReturnType<typeof useSignals>;start:number;end:number;stop:number;bar?:number;
 })|null>(null);
 
 export function VisualProvider(props:Inputs & {children:ReactNode;signals?:ReturnType<typeof useSignals>}){
   const {model,layout,base,ready,transport,children}=props;
-  const {loop}=transport.getSnapshot();
-  const rate=model?.sampleRate??48000;
-  const start=Math.round((loop?.start??0)*rate);
-  const end=Math.min(model?.durationFrames??0,loop?Math.round(loop.end*rate):Infinity);
-  // The note roll follows playback. Audio plots share the original scope so
-  // a waveform drag neither zooms the graph nor requests new native audio.
   const {passage}=props.waveform;
-  const plotStart=Math.round((passage?.start??0)*rate);
+  const rate=model?.sampleRate??48000;
+  // A local loop keeps the original passage in view across all time plots.
+  const start=Math.round((passage?.start??0)*rate);
+  const end=Math.min(model?.durationFrames??0,passage?Math.round(passage.end*rate):Infinity);
   const grid=model?.grid;
-  const bar=grid?.status==='ready'?grid.value.bars.find(b=>b.startFrame<=plotStart&&b.endFrame>plotStart):undefined;
-  const stop=Math.min(model?.durationFrames??0,passage?Math.round(passage.end*rate):Infinity,
-    bar?.endFrame??Infinity,plotStart+rate*3);
+  const bar=grid?.status==='ready'?grid.value.bars.find(b=>b.startFrame<=start&&b.endFrame>start):undefined;
+  const stop=Math.min(end,bar?.endFrame??Infinity,start+rate*3);
   const hasNotes=useMemo(()=>!!visualLanes(layout,model,[]).length,[layout,model]);
   // Keep the scrubber complete and crop the roll locally, independently of
   // the saved zoom of the full Arrangement.
@@ -67,8 +63,8 @@ export function VisualProvider(props:Inputs & {children:ReactNode;signals?:Retur
     canvasOverview.set(true);
     return ()=>canvasOverview.set(false);
   },[canvasOverview,hasNotes]);
-  const signals=useSignals(base,model,layout,plotStart,stop,ready&&!props.signals);
-  return <Context.Provider value={{...props,signals:props.signals??signals,start,end,plotStart,stop,bar:bar&&bar.bar+1}}>{children}</Context.Provider>;
+  const signals=useSignals(base,model,layout,start,stop,ready&&!props.signals);
+  return <Context.Provider value={{...props,signals:props.signals??signals,start,end,stop,bar:bar&&bar.bar+1}}>{children}</Context.Provider>;
 }
 
 const length=(n:number)=>Number(n.toFixed(2))+' s';
@@ -82,6 +78,35 @@ function Frame({title,detail,busy,action,children}:{title:string;detail?:string;
 function Cursor({transport,from,to,rate}:{transport:Transport;from:number;to:number;rate:number}){
   const now=useSyncExternalStore(transport.subscribe,()=>transport.getSnapshot().position)*rate;
   return now>=from&&now<to?<i className="visual-cursor" style={{transform:'translateX('+(now-from)*100/(to-from)+'%)'}}/>:null;
+}
+
+// These editors use drag to paint, so selection lives in a separate row.
+export function StepRuler(props:{title:string;count:number;step:number}) {
+  const input=useContext(Context);
+  if(!input?.model)return null;
+  return <BarLoop {...props} model={input.model} transport={input.transport} control={input.waveform}/>;
+}
+
+function BarLoop({model,transport,control,title,count,step}:{
+  model:Arrangement;transport:Transport;control:WaveformControl;title:string;count:number;step:number;
+}){
+  const rate=model.sampleRate;
+  const grid=model.grid?.status==='ready'?model.grid.value.bars:undefined;
+  const current=useSyncExternalStore(transport.subscribe,()=>{
+    const frame=transport.getSnapshot().position*rate;
+    return grid?.find(b=>frame>=b.startFrame&&frame<b.endFrame)??null;
+  });
+  // Keep the bar under the pointer even if playback advances during the drag.
+  const [held,hold]=useState<typeof current>();
+  const bar=held===undefined?current:held;
+  const from=bar?.startFrame??0,to=Math.min(bar?.endFrame??Infinity,model.durationFrames);
+  const boundaries=Array.from({length:count+1},(_,i)=>from+Math.round(i*(to-from)/count));
+  return <div className="step-ruler" onGotPointerCapture={()=>hold(current)} onLostPointerCapture={()=>hold(undefined)}
+    title={'Drag to loop '+(bar?'bar '+(bar.bar+1):'the song')+' by step'}>
+    {boundaries.slice(1).map((_,i)=><i key={i} data-now={i===Math.floor(step*count/16)||undefined}/>)}
+    <WaveformLoop key={JSON.stringify([model.revision,from,to])} control={control} title={title}
+      from={from} to={to} rate={rate} boundaries={boundaries}/>
+  </div>;
 }
 
 function sectionBars(bars:readonly GridBar[],start:number,end:number) {
@@ -182,7 +207,7 @@ const NotePlot=memo(function NotePlot({notes,from,to}:{notes:Note[];from:number;
 });
 
 function Roll({id,title}:{id:string;title:string}){
-  const {model,notes,transport,start,end}=useContext(Context)!;
+  const {model,notes,transport,start,end,ready,waveform}=useContext(Context)!;
   const lane=model&&noteLane(model,id);
   const view=lane&&notes.views.find(v=>v.lane===lane.key&&v.revision===model.revision&&v.generation===model.generation);
   const list=useMemo(()=>{
@@ -195,6 +220,8 @@ function Roll({id,title}:{id:string;title:string}){
   return <Frame title={title} detail={songName(id)} busy={pending}>
     <div className="visual-plot roll-plot">
       {pending?null:issue?<p>{issue}</p>:<><NotePlot notes={list!} from={start} to={end}/>
+        {ready&&model&&end>start&&<WaveformLoop key={JSON.stringify([model.revision,start,end])} control={waveform} title={title}
+          from={start} to={end} rate={model.sampleRate}/>}
         <Cursor transport={transport} from={start} to={end} rate={model!.sampleRate}/></>}
     </div>
   </Frame>;
@@ -229,7 +256,7 @@ export function Visual({view}:{view:CanvasView}){
 }
 
 function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
-  const {model,transport,signals,plotStart:start,stop,bar,ready,waveform}=useContext(Context)!;
+  const {model,transport,signals,start,stop,bar,ready,waveform}=useContext(Context)!;
   const data=model&&signals?.get(source);
   // Keep the last shape in its own slot during a revision. The old reading
   // is never exposed as a current measurement or used to draw a playhead.
@@ -244,12 +271,12 @@ function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
   const spectrum=type==='Spectrum';
   const peak=data&&typeof data!=='string'?maximum(data,type):null;
   const level=peak===null?'':peak===0?'Silent':(20*Math.log10(peak)).toFixed(1)+' dBFS '+(type==='Envelope'?'RMS':'peak');
-  const interactive=type==='Waveform'&&ready&&model&&stop>start&&peak!==null;
-  const selection=type==='Waveform'?waveform.selection:undefined;
+  const interactive=!spectrum&&ready&&model&&stop>start&&peak!==null;
+  const selection=!spectrum&&model&&visibleLoop(waveform.selection,start,stop,model.sampleRate)?waveform.selection:undefined;
   const whole=!!(model&&selection&&Math.round(selection.start*model.sampleRate)===start
     &&Math.round(selection.end*model.sampleRate)===stop);
-  const action=type==='Waveform'&&<button type="button" className="wave-loop" disabled={!interactive}
-    aria-label={'Loop '+title} aria-pressed={whole} title={whole?'Restore previous passage':'Loop the full waveform in the mix'}
+  const action=!spectrum&&<button type="button" className="wave-loop" disabled={!interactive}
+    aria-label={'Loop '+title} aria-pressed={whole} title={whole?'Restore previous passage':'Loop the full plot in the mix'}
     onClick={()=>{
       if(!interactive)return;
       if(whole)waveform.restore();

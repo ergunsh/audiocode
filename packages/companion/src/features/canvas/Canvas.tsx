@@ -323,10 +323,10 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
           {player.playing?<Pause/>:<Play/>}
         </button>
         <button className="repeat" aria-pressed={!!loop} aria-label={loop?'Exit loop':'Loop song'}
-          title={loop?'Exit loop':'Loop song'} disabled={!player.ready} onClick={()=>transport.setLoop(loop?null:{start:0,end})}><Repeat2/>{passage&&<span>{loopLabel}</span>}</button>
+          title={loop?'Exit loop':'Loop song'} disabled={!player.ready} onClick={()=>transport.setLoop(loop?null:{start:0,end})}><Repeat2/></button>
         <div className="scrubber">
           <Elapsed transport={transport}/>
-          <Meter passage={!!passage} transport={transport} end={total} views={notes.views} lanes={map?null:overviewLanes}/>
+          <Meter loopLabel={loopLabel} transport={transport} end={total} views={notes.views} lanes={map?null:overviewLanes}/>
           <span>{time(Math.round(total))}</span>
         </div>
         <div className="metadata">

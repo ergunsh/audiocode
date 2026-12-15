@@ -14,6 +14,6 @@ test('waveform error recovery is keyboard accessible and cannot be mistaken for 
 });
 test('real zero extrema expose silence and source-signal semantics as readable text',()=>{
  const domains=createDomains();domains.waveforms.set({views:[{projectPath:'p',revision:'r',generation:1,lane:'c',start:0,end:48000,sources:[{kind:'clip',sourceId:'c',identity:'sha256:'+'a'.repeat(64),pcmHash:'sha256:'+'b'.repeat(64),sampleRate:48000,start:0,end:48000,bins:1,channels:[[[0,0]],[[0,0]]]}]}],errors:{}});
- render(<WaveformDetail model={model} lane="c" domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+ render(<WaveformDetail model={model} lane="c" domains={domains} transport={{subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as unknown as Transport} retry={vi.fn()}/>);
  expect(screen.getByText('Silence in this range.')).toBeVisible();expect(screen.getByText(/L 0.0000 to 0.0000/)).toBeVisible();expect(screen.getByText(/Authored signal before bus routing/)).toBeVisible();
 });

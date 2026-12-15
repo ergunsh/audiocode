@@ -19,13 +19,13 @@ describe('Audition controls',()=>{
     expect(validSpec({...spec,initial:{tone:2}})).toBe(false);
     expect(validSpec({...spec,controls:[{...control,options:['A','A']}]})).toBe(false);
     const change=vi.fn();
-    render(<ControlView control={control} values={spec.initial} step={-1} change={change}/>);
+    render(<ControlView control={control} initial={spec.initial} values={spec.initial} step={-1} change={change}/>);
     fireEvent.click(screen.getByRole('button',{name:/Bright/}));
     expect(change).toHaveBeenCalledWith({tone:1});
   });
   it('binds a score-defined pad to real units and handles keyboard changes',()=>{
     const change=vi.fn();
-    render(<ControlView control={pad} values={initial} step={-1} change={change}/>);
+    render(<ControlView control={pad} initial={initial} values={initial} step={-1} change={change}/>);
     const thumb=screen.getByRole('slider');
     expect(thumb).toHaveAttribute('aria-valuetext','400 Hz · 20 ms');
     fireEvent.keyDown(thumb,{key:'ArrowUp'});
@@ -34,7 +34,7 @@ describe('Audition controls',()=>{
   it('cycles a step and applies the supplied preset',()=>{
     const change=vi.fn();
     const control:Control={id:'tick',kind:'bus',label:'Ticks',title:'Choose hits',type:'Steps',key:'hits',presets:{Quiet:'0'.repeat(16)}};
-    render(<ControlView control={control} values={{hits:'1'.repeat(16)}} step={2} change={change}/>);
+    render(<ControlView control={control} initial={{hits:'0'.repeat(16)}} values={{hits:'1'.repeat(16)}} step={2} change={change}/>);
     fireEvent.click(screen.getByRole('button',{name:'Step 1, closed'}));
     expect(change).toHaveBeenCalledWith({hits:'2'+'1'.repeat(15)});
     fireEvent.click(screen.getByRole('button',{name:'Quiet'}));

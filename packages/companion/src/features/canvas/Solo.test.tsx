@@ -32,7 +32,7 @@ test('solo works independently of edits, retains labels while loading and applie
     return <SoloContext.Provider value={solo.context}>
       <Solo label="Harmony" targets={harmony.solo}/>
       <Solo label="Missing" targets={[bass,{kind:'bus',id:'absent'}]}/>
-      <ControlView control={texture} values={{low:1,high:0}} change={change} step={0}/>
+      <ControlView control={texture} initial={{low:1,high:0}} values={{low:1,high:0}} change={change} step={0}/>
       {solo.adjusted&&<button onClick={solo.reset}>Hear full mix</button>}
     </SoloContext.Provider>;
   }

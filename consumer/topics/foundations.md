@@ -97,6 +97,8 @@ its own sound. Individual MultiSelect options can have their own `solo` lists.
 - A `Slider`, `Knob` or `Decay` uses one `axis`. A `Pad` uses `x` and `y`.
   Each axis declares `key`, `unit`, `low`, `high` and 2–64 increasing numeric
   `values`. `Knobs` takes 2–6 such axes in `knobs`, each with a `label`.
+  Double-click a knob to restore that axis's `initial` value. Double-click
+  a mixer gain control to return to 0 dB relative to the authored mix.
 - A `Choice` uses a `key` bound to a zero-based index into 2–12 named
   `options`. A `MultiSelect` has 1–12 `options` with a `key` and `label`
   each. Bind each option independently to 0 or 1.
@@ -132,8 +134,8 @@ For sound design, try `{type:"Waveform", source:"kick"}` for the transient,
 bar of the loop, up to three seconds, using the score's own mix. Use a
 unique part ID or omit `source` for the master. The [drum and bass
 recipe](../recipes/canvas.ts) pairs two views with their controls.
-Each Waveform includes **Loop** to play its full time range in the current
-mix. Drag to loop a smaller slice. Press **Loop** to expand the selection
+Waveform and Envelope include **Loop** to play the full plot in the current
+mix. After selecting a smaller slice, press **Loop** to expand the selection
 and press it again to restore the previous passage.
 Every view can have a short `title`. Use at most eight views and four
 distinct audio targets. Leave them out when listening alone is clearer.
@@ -142,6 +144,13 @@ Use `loopBars: [9, 12]` for an initial focus. Preview (C) lets the listener
 select the whole song, a section, a bar range and any combination of sounds.
 Arrangement provides detailed mixing. Preview selections never restrict
 which controls the listener can edit.
+
+Click the bottom player to seek. Drag in either direction and release to
+play the selection on repeat. You can also drag across Arrangement lanes,
+section strips, notes, waveforms and envelopes. The Arrangement ruler
+snaps to bars. In editable Steps, PianoRoll and Curve controls, drag on
+the strip above the cells to loop whole steps in the current bar. Use
+**Exit loop** in the player to return to normal playback.
 
 **Save variation** records the entire applied control combination locally
 and leaves the draft open. Original and numbered saves can be heard without

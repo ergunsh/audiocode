@@ -36,7 +36,7 @@ function Editor() {
     onPointerCancelCapture={e=>edit.end(e.pointerId)}>
     <button onClick={edit.undo} disabled={!edit.past.length}>Undo variation</button>
     <button onClick={edit.redo} disabled={!edit.future.length}>Redo variation</button>
-    <ControlView control={group} step={0} values={values}
+    <ControlView control={group} initial={initial} step={0} values={values}
     change={patch=>{expect(patch).not.toHaveProperty('bass');edit.change(patch);}}/></div>;
 }
 const slider=(name:string)=>screen.getByRole('slider',{name});
@@ -75,4 +75,17 @@ test('one continuous drag creates one undo step and pointer cancellation ends it
   fireEvent.click(button('Undo variation'));
   expect(values()[0]).toBe('50%');
   expect(button('Undo variation')).toBeDisabled();
+});
+
+test('double-click resets only the chosen knob to its authored value and is undoable',()=>{
+  render(<Editor/>);
+  fireEvent.keyDown(slider('Tone'),{key:'End'});
+  fireEvent.keyDown(slider('Pitch'),{key:'Home'});
+  fireEvent.doubleClick(slider('Tone'));
+  expect(values()).toEqual(['50%','-12 st']);
+  fireEvent.doubleClick(slider('Tone'));
+  fireEvent.click(button('Undo variation'));
+  expect(values()).toEqual(['100%','-12 st']);
+  fireEvent.doubleClick(slider('Pitch'));
+  expect(values()).toEqual(['100%','0 st']);
 });

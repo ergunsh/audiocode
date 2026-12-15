@@ -392,7 +392,6 @@
 .song-player { flex:none; z-index:6; position:relative; border-top:1px solid var(--line); background:var(--paper) }
 .deck { height:80px; margin:auto; padding-inline:clamp(20px,3vw,48px); display:flex; align-items:center; gap:12px; max-width:1640px }
 .song-player .deck>button { width:34px; padding:0; height:34px }
-.song-player .deck>button.repeat { width:auto; padding:0 10px; font-size:12px; gap:7px }
 .song-player .deck>button#play { border-radius:50%; height:40px; width:40px }
 .song-player #play[aria-pressed=false] svg { margin-left:2px }
 .song-player #play svg { height:16px; width:16px; fill:currentColor }
@@ -400,11 +399,10 @@
 .song-player .scrubber { display:flex; align-items:center; gap:17px; flex:1; margin:0 18px; min-width:0 }
 .song-player .scrubber>span:first-child { color:var(--ink) }
 .song-player .meter { flex:1; min-width:0; position:relative; height:32px; color:light-dark(#bbb,#565656) }
-.meter>svg,.meter .meter-played,.meter .meter-played svg,.meter input { position:absolute; inset:0; width:100%; height:100% }
+.meter>svg,.meter .meter-played,.meter .meter-played svg { position:absolute; inset:0; width:100%; height:100% }
 .meter .meter-played { color:var(--ink); clip-path:inset(0 100% 0 0) }
-.meter input { opacity:0; margin:0; touch-action:pan-y; cursor:pointer }
-.meter:has(input:focus-visible) { outline:2px solid var(--signal); outline-offset:4px }
-.meter .loop-tint { position:absolute; inset-block:-3px; border-inline:1px solid var(--signal); background:var(--wash) }
+.meter .loop-overlay { inset-block:-3px }
+.meter .loop-tint { background:color-mix(in srgb,var(--signal) 20%,transparent) }
 .meter .needle { position:absolute; inset:-3px auto -3px 0; width:2px; pointer-events:none; background:var(--signal) }
 .deck .metadata { display:flex; align-items:center; gap:16px; flex:none; font-size:12px }
 .deck .metadata span+span { border-left:1px solid var(--edge); padding-left:16px }
@@ -436,7 +434,7 @@
 @container page (max-width:1000px) {
   .ac .slot { padding-inline:36px }
   .song-identity { gap:8px }
-  .deck .metadata span:last-child:not(:only-child),.song-player .repeat span { display:none }
+  .deck .metadata span:last-child:not(:only-child),.song-player .loop-caption { display:none }
   .song-player .scrubber { margin-inline:6px; gap:12px }
   .song-header nav { gap:12px }
 }
@@ -507,7 +505,7 @@
   .song-player .deck .skip-back { grid-column:2 }
   .song-player .deck #play { width:36px; height:36px }
   .song-player .meter { height:21px }
-  .song-player .meter input { height:38px; top:-8px }
+  .song-player .meter::before { content:""; position:absolute; inset:-8px 0 }
   .deck .playback-options { justify-self:end }
   .deck .metadata { display:flex; grid-column:1; grid-row:2; font-size:11px }
   .deck .metadata span:last-child { display:none }

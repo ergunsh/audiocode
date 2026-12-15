@@ -1,4 +1,4 @@
-import {act,render} from '@testing-library/react';
+import {act,fireEvent,render} from '@testing-library/react';
 import {afterEach,expect,test,vi} from 'vitest';
 import {store} from '@/state/store';
 import type {NoteView} from '@/data/notes';
@@ -18,14 +18,15 @@ function player(){
     observe(){resize(400);}
     disconnect=disconnect;
   });
-  const playback=store({revision:'r1',takeId:'one',position:1,ready:true,playing:true} as TransportSnapshot);
+  const playback=store({revision:'r1',takeId:'one',position:1,ready:true,playing:true,duration:20,sampleRate:48000,loop:null} as TransportSnapshot);
   const peaks=vi.fn(()=>new Float32Array(200));
-  const transport={...playback,peaks,currentTime:()=>playback.getSnapshot().position} as unknown as Transport;
+  const seek=vi.fn(),setLoop=vi.fn();
+  const transport={...playback,seek,setLoop,peaks,currentTime:()=>playback.getSnapshot().position} as unknown as Transport;
   const lanes=['melody','bass'];
-  const meter=(views:NoteView[])=><Meter transport={transport} views={views} lanes={lanes} end={20} passage={false}/>;
+  const meter=(views:NoteView[])=><Meter transport={transport} views={views} lanes={lanes} end={20}/>;
   const view=render(meter([]));
   const visible=()=>Array.from(view.container.querySelectorAll('.meter>svg path'),(path,i)=>path.getAttribute('opacity')==='1'?i:-1).filter(i=>i>=0);
-  return {playback,peaks,visible,view,resize:(width:number)=>resize(width),disconnect,
+  return {playback,seek,setLoop,peaks,visible,view,resize:(width:number)=>resize(width),disconnect,
     update:(views:NoteView[])=>view.rerender(meter(views))};
 }
 
@@ -78,4 +79,59 @@ test('audio-only peaks stay visible after PCM eviction and never carry into the 
   expect(visible()).toEqual([4,90]);
   act(()=>playback.set({...playback.getSnapshot(),takeId:'two'}));
   expect(visible()).toEqual([]);
+});
+
+function scrubber(){
+  const controls=player();
+  const slider=controls.view.getByRole('slider',{name:'Song position'});
+  vi.spyOn(slider,'getBoundingClientRect').mockReturnValue({left:50,width:400} as DOMRect);
+  return {...controls,slider};
+}
+const point=(clientX:number)=>({pointerId:1,clientX,button:0});
+
+test('the player previews in either direction and only starts the selected loop on release',()=>{
+  const {slider,seek,setLoop}=scrubber();
+  fireEvent.pointerDown(slider,point(350));
+  fireEvent.pointerMove(slider,point(150));
+  expect(slider.querySelector('.loop-tint')).toHaveStyle({left:'25%',width:'50%'});
+  expect(setLoop).not.toHaveBeenCalled();
+  fireEvent.pointerUp(slider,point(150));
+  expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:5,end:15},{playFromStart:true});
+  fireEvent.pointerDown(slider,point(250));
+  fireEvent.pointerUp(slider,point(550));
+  expect(setLoop).toHaveBeenLastCalledWith({start:10,end:20},{playFromStart:true});
+  expect(seek).not.toHaveBeenCalled();
+});
+
+test('a short press seeks and cancelled, interrupted or stale player drags do nothing',()=>{
+  const {slider,playback,seek,setLoop}=scrubber();
+  fireEvent.pointerDown(slider,point(149));
+  fireEvent.pointerUp(slider,point(150));
+  expect(seek).toHaveBeenCalledExactlyOnceWith(5);
+  for(const cancel of [
+    ()=>fireEvent.pointerCancel(slider,point(250)),
+    ()=>fireEvent.keyDown(slider,{key:'Escape'}),
+    ()=>act(()=>playback.set({...playback.getSnapshot(),revision:'r2'})),
+    ()=>act(()=>playback.set({...playback.getSnapshot(),ready:false})),
+  ]){
+    fireEvent.pointerDown(slider,point(150));
+    fireEvent.pointerMove(slider,point(250));
+    cancel();
+    fireEvent.pointerUp(slider,point(250));
+    expect(slider.querySelector('.loop-tint')).toBeNull();
+  }
+  expect(setLoop).not.toHaveBeenCalled();
+  expect(seek).toHaveBeenCalledOnce();
+});
+
+test('the player keeps keyboard seek and supports Shift selection, Enter and Escape',()=>{
+  const {slider,seek,setLoop}=scrubber();
+  fireEvent.keyDown(slider,{key:'ArrowRight'});
+  expect(seek).toHaveBeenCalledExactlyOnceWith(1.01);
+  fireEvent.keyDown(slider,{key:'End',shiftKey:true});
+  expect(setLoop).not.toHaveBeenCalled();
+  fireEvent.keyDown(slider,{key:'Enter'});
+  expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:1,end:20},{playFromStart:true});
+  fireEvent.keyDown(slider,{key:'Escape'});
+  expect(setLoop).toHaveBeenLastCalledWith(null);
 });

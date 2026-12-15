@@ -1,4 +1,4 @@
-import {render,screen,within} from '@testing-library/react';
+import {fireEvent,render,screen,within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {expect,test,vi} from 'vitest';
 import {PartMix,MixStatus} from './MixControls';
@@ -16,6 +16,8 @@ test.each([false,true])('gain, mute, solo and reset remain keyboard accessible (
   const mute=within(group).getByRole('button',{name:'Mute return'});expect(mute).toHaveAttribute('aria-pressed','true');mute.focus();await user.keyboard('{Enter}');expect(setMix).toHaveBeenLastCalledWith({kind:'bus',id:'return'},{mute:false});
   within(group).getByRole('button',{name:'Solo return'}).focus();await user.keyboard(' ');expect(setMix).toHaveBeenLastCalledWith({kind:'bus',id:'return'},{solo:true});
   screen.getByRole('slider',{name:`${compact?'Lane gain':'Relative gain'} for return`}).focus();await user.keyboard('{ArrowRight}');expect(setMix).toHaveBeenLastCalledWith({kind:'bus',id:'return'},{trimDb:.5});
+  fireEvent.doubleClick(within(group).getByRole('slider'));
+  expect(setMix).toHaveBeenLastCalledWith({kind:'bus',id:'return'},{trimDb:0});
   screen.getByRole('button',{name:'Reset mix'}).focus();await user.keyboard('{Enter}');expect(resetMix).toHaveBeenCalledOnce();
   expect(domains.listening.getSnapshot()).toBeNull();
 });

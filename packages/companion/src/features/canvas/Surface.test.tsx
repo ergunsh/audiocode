@@ -169,3 +169,11 @@ test('Canvas visuals are opt-in, data only, and bounded independently of control
   expect(valid(Array(9).fill(views[0]))).toBe(false);
   expect(valid(Array.from({length:5},(_,i)=>({type:'Waveform',source:'part'+i})))).toBe(false);
 });
+
+test('double-clicking a single knob restores the score default even with a modified draft',()=>{
+  render(<Editor canvas={{...snapshot,values:{...initial,tone:3}}}/>);
+  fireEvent.doubleClick(slider('Tone'));
+  expect(slider('Tone')).toHaveAttribute('aria-valuenow','0');
+  click('Undo');
+  expect(slider('Tone')).toHaveAttribute('aria-valuenow','2');
+});

@@ -4,8 +4,9 @@ import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'reac
 import { keysFor, type NativeControl as Control, type Values } from '../../../../sdk/src/canvas';
 import { Knobs, SingleKnob } from './Knobs';
 import { Solo } from './Solo';
+import { StepRuler } from './Visuals';
 
-type EditorProps = {control: Control; values: Values; applied?:Values; change: (patch: Values) => void; step: number};
+type EditorProps = {control: Control; values: Values; initial: Values; applied?:Values; change: (patch: Values) => void; step: number};
 type PadControl = Extract<Control, {type: 'Pad'}>;
 
 export function describe(c: Control, v: Values) {
@@ -120,6 +121,7 @@ function Steps({control:c, values, change, step}: EditorProps & {control:Extract
   const pattern = String(values[c.key]);
   const set = (next:string) => change({[c.key]:next});
   return <div className="steps">
+    <StepRuler title={c.label} count={16} step={step}/>
     <div className="beats">{[0,1,2,3].map(beat =>
       <div className="beat" key={beat}><span className="tiny">0{beat+1}</span><div className="cells">
         {[0,1,2,3].map(offset => {
@@ -203,9 +205,12 @@ export const ControlView = memo(function ControlView(props:EditorProps) {
     case 'Pad': return <Pad {...props} control={control} values={resolved}/>;
     case 'Decay': return <Decay {...props} control={control} values={resolved}/>;
     case 'Curve':
-    case 'PianoRoll': return <Sequence {...props} control={control} values={resolved}/>;
+    case 'PianoRoll': return <>
+      <StepRuler title={control.label} count={control.keys.length} step={props.step}/>
+      <Sequence {...props} control={control} values={resolved}/>
+    </>;
     case 'Knob': return <SingleKnob knob={{...control.axis,label:control.label}}
-      value={Number(resolved[control.axis.key])} change={props.change}/>;
+      value={Number(resolved[control.axis.key])} initial={props.initial} change={props.change}/>;
     case 'Slider': {
       const a=control.axis;
       return <div className="axis-slider">

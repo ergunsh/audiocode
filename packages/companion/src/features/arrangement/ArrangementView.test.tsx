@@ -82,7 +82,7 @@ test('shared-source fan-out fails visibly at the geometry reservation limit',()=
 });
 test('virtual lanes support keyboard end/home and remain keyboard reachable after scrolling',async()=>{
   const domains=createDomains();domains.arrangement.set({status:'ready',value:fixture()});
-  const transport={getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport;
+  const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as unknown as Transport;
   const user=userEvent.setup();render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
   expect(screen.getAllByRole('button',{name:/Select p/}).length).toBeLessThan(12);
   screen.getByRole('button',{name:'Select p0'}).focus();await user.keyboard('{End}');
@@ -104,7 +104,7 @@ test('metadata errors expose an explicit retry without fabricated lanes',async()
 test('standalone graph details preserve the authored root separately from its generated graph ID',async()=>{
   const domains=createDomains(),model=fixture(),key='["graph","g"]';
   domains.arrangement.set({status:'ready',value:{...model,graphExtentFromPreparedPlan:true,spans:[],parts:{nodes:[{key,kind:'graph',id:'g',origins:[{kind:'generated'}],rootId:'lead-tone',rootOrigins:[{kind:'authored',authoredId:'lead-tone'}],audiblePath:true,directToMaster:true}],edges:[],lanes:[{key,role:'part',sources:[key],noteData:'unavailable'}]}}});
-  render(<ArrangementView domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+  render(<ArrangementView domains={domains} transport={{subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as unknown as Transport} retry={vi.fn()}/>);
   expect(screen.getByRole('button',{name:'Select lead-tone'})).toBeVisible();
   await userEvent.setup().click(screen.getByRole('tab',{name:'Routing'}));
   expect(screen.getByText('Root lead-tone · Authored ID')).toBeVisible();
@@ -113,7 +113,7 @@ test('standalone graph details preserve the authored root separately from its ge
 test('a metadata remount restores the selected lane into the virtual viewport',()=>{
   const domains=createDomains();domains.setPreferences({projects:{'/song.ts':{selection:key('p39'),start:0,end:480000}}});
   domains.arrangement.set({status:'ready',value:fixture()});
-  render(<ArrangementView domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+  render(<ArrangementView domains={domains} transport={{subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as unknown as Transport} retry={vi.fn()}/>);
   expect(screen.getByRole('button',{name:'Select p39'})).toHaveAttribute('tabindex','0');
   expect(document.querySelector('.arrangement-viewport')!.scrollTop).toBe(1408);
 });
@@ -122,7 +122,7 @@ test('selected lane restoration uses the measured short viewport after a metadat
  try{
   const domains=createDomains();domains.setPreferences({projects:{'/song.ts':{selection:key('p39'),start:0,end:480000}}});
   domains.arrangement.set({status:'ready',value:fixture()});
-  render(<ArrangementView domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+  render(<ArrangementView domains={domains} transport={{subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as unknown as Transport} retry={vi.fn()}/>);
   expect(screen.getByRole('button',{name:'Select p39'})).toHaveAttribute('tabindex','0');
   expect(document.querySelector('.arrangement-viewport')!.scrollTop).toBe(1660);
  }finally{height.mockRestore();}
@@ -137,7 +137,7 @@ test('lane preview clips the same native onset and section cut as detail without
 test('removed selection is announced and a shortened viewport is reconciled in preferences',async()=>{
  const domains=createDomains();domains.setPreferences({projects:{'/song.ts':{selection:key('gone'),start:1440000,end:2880000}}});
  domains.arrangement.set({status:'ready',value:fixture()});
- render(<ArrangementView domains={domains} transport={{getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as Transport} retry={vi.fn()}/>);
+ render(<ArrangementView domains={domains} transport={{subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as unknown as Transport} retry={vi.fn()}/>);
  expect(screen.getByText('Previously selected part gone is no longer present in this revision. Showing p0.')).toBeVisible();
  expect(domains.preferences.getSnapshot().projects['/song.ts']).toEqual({selection:key('p0'),start:0,end:480000});
  await userEvent.setup().click(screen.getByRole('button',{name:'Select p1'}));
@@ -154,7 +154,7 @@ test('expanded rows preserve canvas hit testing and virtual row bounds',()=>{
 test('lane expansion and horizontal scrolling change presentation without transport commands',async()=>{
  const domains=createDomains();domains.arrangement.set({status:'ready',value:fixture()});
  domains.setPreferences({projects:{'/song.ts':{selection:key('p0'),start:0,end:240000}}});
- const transport={getSnapshot:()=>({revision:'r',playing:true}),currentTime:()=>1,seek:vi.fn(),pause:vi.fn()} as unknown as Transport;
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:true}),currentTime:()=>1,seek:vi.fn(),pause:vi.fn()} as unknown as Transport;
  const {container}=render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
  const user=userEvent.setup();await user.click(screen.getByRole('button',{name:'Expand lane p0'}));
  expect(screen.getByRole('button',{name:'Collapse lane p0'})).toHaveAttribute('aria-expanded','true');
@@ -172,7 +172,7 @@ test('lane expansion and horizontal scrolling change presentation without transp
 test('trackpad pinch anchors musical time, batches gestures, clamps zoom and leaves transport alone',async()=>{
  const domains=createDomains();domains.arrangement.set({status:'ready',value:fixture()});
  domains.setPreferences({projects:{'/song.ts':{selection:key('p0'),start:0,end:480000}}});
- const transport={getSnapshot:()=>({revision:'r',playing:true}),currentTime:()=>1,seek:vi.fn(),pause:vi.fn()} as unknown as Transport;
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:true}),currentTime:()=>1,seek:vi.fn(),pause:vi.fn()} as unknown as Transport;
  const {container}=render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
  const grid=container.querySelector('.arrangement-graphics')!;
  vi.spyOn(grid,'getBoundingClientRect').mockReturnValue({left:100,width:600} as DOMRect);
@@ -190,7 +190,7 @@ test('trackpad pinch anchors musical time, batches gestures, clamps zoom and lea
 
 test('detail panel toggles by button or Escape and restores focus without losing selection',async()=>{
  const domains=createDomains();domains.arrangement.set({status:'ready',value:fixture()});
- const transport={getSnapshot:()=>({revision:'r'}),currentTime:()=>0,seek:vi.fn()} as unknown as Transport;
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0,seek:vi.fn()} as unknown as Transport;
  render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
  const user=userEvent.setup();
  await user.click(screen.getByRole('tab',{name:'Routing'}));

@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Pause, Play, SkipBack, RefreshCw, Repeat2, RotateCcw, Ellipsis } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Slider } from '@/components/ui/slider';
+import { PositionSlider } from './LoopSelection';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Domains } from '@/state/domains';
 import type { Transport, PlaybackMode, ListeningPolicy } from '@/transport/scheduler.js';
@@ -38,7 +38,6 @@ export function PlaybackOptions({transport,fixedMode=false}:{transport:Transport
   // needs the per-tick clock, including after a pointer commit while paused.
   const [open,setOpen]=useState(false);
   const state=useSyncExternalStore(open ? transport.subscribe : noClock, transport.getSnapshot);
-  const [draft,setDraft]=useState<number|null>(null);
   return (
       <details className="playback-options" onToggle={event=>setOpen(event.currentTarget.open)}><summary aria-label="Playback options"><Ellipsis/></summary><div className="playback-options-panel">
         <div className="transport-option-actions"><Button size="sm" variant="ghost" aria-label="Replay audition" title="Replay from the last audition start or loop start" disabled={!state.ready} onClick={() => void transport.replay()}><RotateCcw/>Replay audition</Button><Button variant="ghost" size="sm" aria-label="Rebuild project" onClick={() => void transport.rebuild()}><RefreshCw/>Rebuild</Button></div>
@@ -47,7 +46,11 @@ export function PlaybackOptions({transport,fixedMode=false}:{transport:Transport
         <Select value={state.listeningPolicy ?? 'responsive'} disabled={!state.ready || state.playing} onValueChange={value => transport.selectListeningPolicy?.(value as ListeningPolicy)}><SelectTrigger aria-label="Listening stability"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="responsive">Responsive (150 ms)</SelectItem><SelectItem value="stable">Stable (350 ms)</SelectItem></SelectContent></Select>
         <p className="transport-footnote">{state.playing ? 'Pause to change listening stability.' : 'Stable helps prevent interruptions; live edits and mix changes may take up to 200 ms longer.'}</p>
         </>}
-        <div className="seek-row"><Slider aria-label="Seek position in seconds" min={0} max={Math.max(state.duration,1)} step={0.01} value={[draft ?? state.position]} disabled={!state.ready} onValueChange={value => setDraft(value[0] ?? 0)} onValueCommit={value => {setDraft(null); void transport.seek(value[0] ?? 0);}}/></div>
+        <div className="seek-row">
+          <PositionSlider className="position-track" state={state} transport={transport} end={state.duration} label="Seek position in seconds">
+            <span className="position-thumb" style={{left:(state.duration?100*state.position/state.duration:0)+'%'}}/>
+          </PositionSlider>
+        </div>
         <div className="status-row"><div role="status" aria-live="polite"><strong id="status-label">{state.status.label}</strong><span id="status-detail">{state.status.detail}</span></div></div>
         <div className="transport-footnote">{state.projectPath} <span id="playing-revision">{state.revision}</span><span id="playing-mode">{state.mode === 'interactive' ? 'Interactive · approximate transport state' : state.mode === 'exact' ? 'Exact playback' : 'Fast · approximate mastering'}</span></div>
       </div></details>

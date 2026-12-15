@@ -12,8 +12,8 @@ import './panel.css';
 const label=(n:number)=>n?'Variation '+n:'Original';
 type Editor=Pick<Audition,'target'|'versions'|'failure'|'applied'|'change'|'controls'|'begin'|'end'>;
 
-function Module({control:c,edit,step,held}:{
-  control:Control;edit:Editor;step:number;held:boolean;
+function Module({control:c,edit,initial,step,held}:{
+  control:Control;edit:Editor;initial:CanvasSnapshot['initial'];step:number;held:boolean;
 }) {
   if(c.type==='Panel')return <section className="module" data-control="Panel" data-module={c.id} aria-label={c.label}>
     {(c.solo||c.kind)&&<div className="module-heading">
@@ -43,7 +43,7 @@ function Module({control:c,edit,step,held}:{
         </select>
       </label>}
     </div>
-    <ControlView control={c} change={edit.change} values={target} applied={edit.applied}
+    <ControlView control={c} change={edit.change} values={target} initial={initial} applied={edit.applied}
       step={['Steps','PianoRoll','Curve'].includes(c.type)?step:-1}/>
   </section>;
 }
@@ -51,10 +51,10 @@ function Module({control:c,edit,step,held}:{
 export function CanvasContent({edit,spec,step,held=false,session}:{
   edit:Editor;spec:CanvasSpec;step:number;held?:boolean;session?:string;
 }) {
-  const {layout}=spec;
+  const {initial,layout}=spec;
   const byId=new Map(edit.controls.map(c=>[c.id,c]));
   function render(node:CanvasLayout, i=0):ReactNode {
-    if(typeof node==='string')return <Module key={node} held={held} control={byId.get(node)!} edit={edit} step={step}/>;
+    if(typeof node==='string')return <Module key={node} held={held} control={byId.get(node)!} edit={edit} initial={initial} step={step}/>;
     if(node.type==='Text')return <p key={i} className="canvas-copy">{node.text}</p>;
     if(node.type==='Button')return <button key={i} className="patch" aria-pressed={same(node.patch,edit.target)}
       onClick={()=>edit.change(node.patch)}>{node.label}</button>;

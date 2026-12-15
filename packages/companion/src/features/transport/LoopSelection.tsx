@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type PointerEvent, type MouseEvent} from 'react';
 import {pointerFrame, type FrameRange} from '@/music/timeline';
-import type {LoopRange, Transport} from '@/transport/scheduler.js';
+import type {LoopRange, Transport, TransportSnapshot} from '@/transport/scheduler.js';
 import './loop-selection.css';
 
 export function interval(a:number,b:number) {
@@ -113,5 +113,61 @@ export function LoopSurface({transport,revision,from,to,rate,gutter=0,disabled=f
     {children}
     {enabled&&range&&(preview||range.start>from||range.end<to)&&
       <RangeTint range={range} from={from} to={to} gutter={gutter}/>}
+  </div>;
+}
+
+// The footer waveform and the seek track in Playback options share one interaction.
+export function PositionSlider({transport,state,end,label,loopLabel,children,className,ref}:{
+  transport:Transport;state:TransportSnapshot;end:number;label:string;loopLabel?:string;
+  children?:React.ReactNode;className:string;ref?:React.Ref<HTMLDivElement>;
+}) {
+  const {position,ready,revision,sampleRate,loop}=state;
+  const rate=sampleRate||48000,to=Math.round(end*rate);
+  const enabled=ready&&to>0;
+  const [keyboard,setKeyboard]=useState<{anchor:number;cursor:number}|null>(null);
+  const select=(range:FrameRange)=>playSelection(transport,revision,range,rate);
+  const drag=useLoopDrag({from:0,to,enabled,revision,onStart:()=>setKeyboard(null),onSelect:select,
+    onTap:frame=>void transport.seek(frame/rate)});
+  useEffect(()=>setKeyboard(null),[revision,to,enabled]);
+  const draft=drag.preview??(keyboard&&interval(keyboard.anchor,keyboard.cursor));
+  const active=visibleLoop(loop,0,to,rate);
+  const range=draft??(active&&(active.start>0||active.end<to)?active:null);
+  const cursor=keyboard?.cursor??Math.min(to,Math.round(position*rate));
+  function cancel(){
+    drag.cancel();
+    setKeyboard(null);
+  }
+  return <div ref={ref} className={className+' loop-surface'} role="slider" aria-label={label}
+    aria-valuemin={0} aria-valuemax={end} aria-valuenow={cursor/rate}
+    aria-valuetext={(cursor/rate).toFixed(2)+' seconds'} aria-disabled={!enabled} tabIndex={enabled?0:-1}
+    title="Click to seek. Drag to loop, or use Shift + arrows and Enter. Escape clears the loop."
+    {...drag.handlers} onBlur={cancel}
+    onKeyDown={event=>{
+      if(!enabled)return;
+      if(event.key==='Escape'){
+        event.preventDefault();
+        if(!drag.isDragging()&&!keyboard)transport.setLoop(null);
+        cancel();
+        return;
+      }
+      if(drag.isDragging())return;
+      if(event.key==='Enter'&&draft){event.preventDefault();select(draft);cancel();return;}
+      const step=Math.max(1,Math.round(rate*.01));
+      const next=event.key==='Home'?0:event.key==='End'?to:
+        event.key==='PageUp'?cursor+step*10:event.key==='PageDown'?cursor-step*10:
+        event.key==='ArrowRight'||event.key==='ArrowUp'?cursor+step:
+        event.key==='ArrowLeft'||event.key==='ArrowDown'?cursor-step:null;
+      if(next===null)return;
+      event.preventDefault();
+      const frame=Math.max(0,Math.min(to,next));
+      if(event.shiftKey)setKeyboard({anchor:keyboard?.anchor??cursor,cursor:frame});
+      else {setKeyboard(null);void transport.seek(frame/rate);}
+    }}>
+    {children}
+    {range&&<RangeTint range={range} from={0} to={to}/>}
+    {range&&(draft||loopLabel)&&<span className={draft?'loop-duration':'loop-caption'} aria-hidden
+      style={{left:'clamp(60px, '+(range.start+range.end)*50/to+'%, 100% - 60px)'}}>
+      {draft?((draft.end-draft.start)/rate).toFixed(2)+' s':loopLabel}
+    </span>}
   </div>;
 }
