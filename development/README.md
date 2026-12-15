@@ -1,0 +1,11 @@
+# AudioCode development
+
+Keep internal development documents here. Put proposals, audits and acceptance criteria in [backlog/](backlog/). Use [docs/](docs/) for design notes and technical reference material.
+
+## Backlog
+
+- [Simplify playback and rendering to two paths](backlog/playback-and-rendering.md)
+- [Make verification reliable and fast for coding agents](backlog/developer-verification.md)
+- [AudioCode product debt audit](backlog/product-debt-audit.md)
+
+For guides shipped with AudioCode, see [consumer/](../consumer/README.md).
