@@ -4,9 +4,9 @@
 //! its independently declared tail is enforced by the route executor.
 
 use crate::audio::buffer::DecodedAudio;
-use crate::dsp::processor::EffectProcessor;
 #[cfg(test)]
 use crate::dsp::processor::MAX_CHECKPOINT_STATE_BYTES;
+use crate::dsp::processor::{EffectProcessor, HistoryStorage, state_reservation};
 use crate::error::{EngineError, Result};
 use crate::ir::effect_control::{EffectParameter, EffectUnit};
 use crate::ir::types::EffectIr;
@@ -458,11 +458,11 @@ pub(crate) fn tail_frames(effect: &EffectIr, sample_rate: u32) -> Result<usize> 
     Ok(config(effect, sample_rate)?.tail_frames)
 }
 
-fn checkpoint_sample_count(config: &Config) -> Result<usize> {
+fn history_sample_count(config: &Config) -> Result<usize> {
     let predelay = config
         .predelay_frames
         .checked_mul(2)
-        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "reverb checkpoint is too large"))?;
+        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "reverb state is too large"))?;
     config
         .comb_frames
         .iter()
@@ -470,18 +470,38 @@ fn checkpoint_sample_count(config: &Config) -> Result<usize> {
         .chain(config.allpass_frames.iter().flatten())
         .try_fold(predelay, |sum, frames| {
             sum.checked_add(*frames)
-                .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "reverb checkpoint is too large"))
+                .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "reverb state is too large"))
         })
 }
 
 pub(crate) fn checkpoint_state_bytes_bound(effect: &EffectIr, sample_rate: u32) -> Result<usize> {
     let controls = super::prepared_control::parameters_bytes(&serde_json::to_value(effect)?)?;
-    let config = config(effect, sample_rate)?;
-    checkpoint_sample_count(&config)?
-        .checked_mul(CHECKPOINT_SAMPLE_BITS_BYTES_BOUND)
-        .and_then(|bytes| bytes.checked_add(CHECKPOINT_FIXED_BYTES_BOUND))
-        .and_then(|bytes| bytes.checked_add(controls))
-        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "reverb checkpoint is too large"))
+    state_bytes_bound(
+        &config(effect, sample_rate)?,
+        HistoryStorage::Checkpoint,
+        controls,
+    )
+}
+
+fn state_bytes_bound(config: &Config, storage: HistoryStorage, controls: usize) -> Result<usize> {
+    let (sample_bytes, overhead) = match storage {
+        HistoryStorage::Live => {
+            // The processor owns the predelay headers inline. Each channel also
+            // owns one heap entry per comb and diffuser, plus their sample buffers.
+            let stages = size_of::<[[Comb; 4]; 2]>() + size_of::<[[AllPass; 2]; 2]>();
+            (
+                size_of::<f32>(),
+                size_of::<ReverbEffectProcessor>() + stages,
+            )
+        }
+        HistoryStorage::Checkpoint => (
+            CHECKPOINT_SAMPLE_BITS_BYTES_BOUND,
+            CHECKPOINT_FIXED_BYTES_BOUND,
+        ),
+    };
+    state_reservation(history_sample_count(config)?, sample_bytes, overhead)?
+        .checked_add(controls)
+        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "reverb state is too large"))
 }
 
 impl ReverbEffectProcessor {
@@ -496,6 +516,27 @@ impl ReverbEffectProcessor {
                 "moving room state exceeds 16 MiB",
             ));
         }
+        Ok(Self::from_config(config))
+    }
+
+    pub(crate) fn for_audition(
+        effect: &EffectIr,
+        sample_rate: u32,
+        storage: HistoryStorage,
+        controls: usize,
+    ) -> Result<(Self, usize)> {
+        let config = config(effect, sample_rate)?;
+        let bytes = state_bytes_bound(&config, storage, controls)?;
+        if bytes > super::processor::MAX_CHECKPOINT_STATE_BYTES {
+            return Err(EngineError::new(
+                "RESOURCE_LIMIT",
+                "audition effect state exceeds 16 MiB",
+            ));
+        }
+        Ok((Self::from_config(config), bytes))
+    }
+
+    fn from_config(config: Config) -> Self {
         let predelay = std::array::from_fn(|_| {
             (config.predelay_frames > 0).then(|| DelayLine::new(config.predelay_frames))
         });
@@ -515,12 +556,12 @@ impl ReverbEffectProcessor {
                 })
                 .collect()
         });
-        Ok(Self {
+        Self {
             config,
             predelay,
             combs,
             diffusers,
-        })
+        }
     }
 }
 
@@ -1240,6 +1281,49 @@ mod tests {
                 "INVALID_CHECKPOINT"
             );
         }
+    }
+
+    #[test]
+    fn moving_room_admits_live_buffers_even_when_their_checkpoint_is_too_large() {
+        let mut room = effect(0.2, 700.0, 0.5, 10_000.0, 0.5, Value::Null);
+        let EffectIr::Reverb(spec) = &mut room else {
+            unreachable!()
+        };
+        spec.size = json!({"kind":"control-v1", "control": crate::ir::control::control_json(
+            "curve", "norm", "project", json!({
+                "points": [
+                    {"at":{"unit":"ms","value":0}, "value":{"unit":"norm","value":0.2}},
+                    {"at":{"unit":"ms","value":100}, "value":{"unit":"norm","value":0.8}}
+                ], "interpolation":"step"
+            }), vec![])
+        });
+        let controls =
+            super::super::prepared_control::parameters_bytes(&serde_json::to_value(&room).unwrap())
+                .unwrap();
+        let audition =
+            |storage| ReverbEffectProcessor::for_audition(&room, 96_000, storage, controls);
+        assert!(
+            matches!(audition(HistoryStorage::Checkpoint), Err(error) if error.code == "RESOURCE_LIMIT")
+        );
+        let (processor, bytes) = audition(HistoryStorage::Live).unwrap();
+        assert!(processor.config.motion.is_some());
+        let samples: usize = processor
+            .predelay
+            .iter()
+            .flatten()
+            .chain(processor.combs.iter().flatten().map(|comb| &comb.line))
+            .chain(
+                processor
+                    .diffusers
+                    .iter()
+                    .flatten()
+                    .map(|stage| &stage.line),
+            )
+            .map(|line| line.values.len())
+            .sum();
+        assert_eq!(samples, history_sample_count(&processor.config).unwrap());
+        assert!(bytes >= samples * size_of::<f32>() + controls);
+        assert!(bytes < MAX_CHECKPOINT_STATE_BYTES);
     }
 
     #[test]

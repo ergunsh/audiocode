@@ -1,14 +1,14 @@
-//! Retained ordered authored-effect chain for dev-only Fast audition.
+//! Retained ordered authored-effect chain for development playback.
 //! Ordinary renders continue to use the whole-vector effect path.
 
 use crate::audio::buffer::DecodedAudio;
 use crate::dsp::compressor::{self, CompressorState};
-use crate::dsp::delay_effect::{self, DelayEffectProcessor};
+use crate::dsp::delay_effect::DelayEffectProcessor;
 use crate::dsp::distortion;
 use crate::dsp::eq::{self, EqEffectProcessor};
 use crate::dsp::limiter::{self, LimiterEnvelopeState};
-use crate::dsp::processor::{EffectProcessor, MAX_CHECKPOINT_STATE_BYTES};
-use crate::dsp::reverb::{self, ReverbEffectProcessor};
+use crate::dsp::processor::{EffectProcessor, HistoryStorage, MAX_CHECKPOINT_STATE_BYTES};
+use crate::dsp::reverb::ReverbEffectProcessor;
 use crate::error::{EngineError, Result};
 use crate::ir::types::EffectIr;
 use serde::{Deserialize, Serialize};
@@ -61,9 +61,9 @@ pub(crate) struct RetainedAuditionChain {
 // Each serialized stereo frame has two quoted u32 bit strings (12 bytes
 // each), their comma, brackets and an outer separator: at most 28 bytes.
 // The fixed allowance covers processor kind/version, counters and gain state.
-fn stereo_checkpoint_bytes_bound(frames: usize) -> Result<usize> {
+fn stereo_history_bytes_bound(frames: usize, storage: HistoryStorage) -> Result<usize> {
     frames
-        .checked_mul(28)
+        .checked_mul(storage.stereo_frame_bytes(28))
         .and_then(|bytes| bytes.checked_add(256))
         .filter(|bytes| *bytes <= MAX_CHECKPOINT_STATE_BYTES)
         .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "audition history exceeds 16 MiB"))
@@ -105,6 +105,7 @@ impl RetainedAuditionChain {
                 "audition input extent is reversed",
             ));
         }
+        let storage = HistoryStorage::for_audition(reservation.as_deref());
         let mut active_end = input_active_end;
         let mut latency_frames = 0_usize;
         // Include the chain envelope even for an empty chain.
@@ -137,11 +138,15 @@ impl RetainedAuditionChain {
                 ),
                 EffectIr::Compressor(_) => {
                     let latency = compressor::latency_frames(&effect, sample_rate)?;
-                    let state_bytes = stereo_checkpoint_bytes_bound(latency.saturating_add(1))?
-                        .checked_add(controls)
-                        .ok_or_else(|| {
-                            EngineError::new("RESOURCE_LIMIT", "compressor controls are too large")
-                        })?;
+                    let state_bytes =
+                        stereo_history_bytes_bound(latency.saturating_add(1), storage)?
+                            .checked_add(controls)
+                            .ok_or_else(|| {
+                                EngineError::new(
+                                    "RESOURCE_LIMIT",
+                                    "compressor controls are too large",
+                                )
+                            })?;
                     let processor = CompressorState::new(&effect, sample_rate)?;
                     let latency = processor.latency_frames();
                     (
@@ -154,30 +159,32 @@ impl RetainedAuditionChain {
                 EffectIr::Limiter(_) => {
                     let latency = limiter::latency_frames(&effect, sample_rate)?;
                     let state_bytes =
-                        stereo_checkpoint_bytes_bound(latency.max(24).saturating_add(1))?;
+                        stereo_history_bytes_bound(latency.max(24).saturating_add(1), storage)?;
                     let processor = LimiterEnvelopeState::new(&effect, sample_rate)?;
                     let latency = processor.latency_frames();
                     (RetainedEffect::Limiter(processor), latency, 0, state_bytes)
                 }
-                EffectIr::Delay(_) => (
-                    RetainedEffect::Delay(DelayEffectProcessor::new(
+                EffectIr::Delay(_) => {
+                    let (processor, bytes) = DelayEffectProcessor::for_audition(
                         &effect,
                         sample_rate,
                         tempo_bpm,
-                    )?),
-                    0,
-                    delay_effect::tail_frames(&effect, sample_rate, tempo_bpm)?,
-                    delay_effect::checkpoint_state_bytes_bound(&effect, sample_rate, tempo_bpm)?,
-                ),
-                EffectIr::Reverb(_) => (
-                    RetainedEffect::Reverb(Box::new(ReverbEffectProcessor::new(
+                        storage,
+                        controls,
+                    )?;
+                    let tail = processor.tail_frames();
+                    (RetainedEffect::Delay(processor), 0, tail, bytes)
+                }
+                EffectIr::Reverb(_) => {
+                    let (processor, bytes) = ReverbEffectProcessor::for_audition(
                         &effect,
                         sample_rate,
-                    )?)),
-                    0,
-                    reverb::tail_frames(&effect, sample_rate)?,
-                    reverb::checkpoint_state_bytes_bound(&effect, sample_rate)?,
-                ),
+                        storage,
+                        controls,
+                    )?;
+                    let tail = processor.tail_frames();
+                    (RetainedEffect::Reverb(Box::new(processor)), 0, tail, bytes)
+                }
                 EffectIr::Distortion(_) => {
                     let processor = distortion::DistortionState::new(
                         &effect,
@@ -621,7 +628,9 @@ mod tests {
 
     #[test]
     fn serialized_dynamics_history_refuses_oversize_before_construction() {
-        assert!(stereo_checkpoint_bytes_bound(usize::MAX).is_err());
+        for storage in [HistoryStorage::Live, HistoryStorage::Checkpoint] {
+            assert!(stereo_history_bytes_bound(usize::MAX, storage).is_err());
+        }
         for effect in effects(60_000.0) {
             let result =
                 RetainedAuditionChain::new(0, vec![effect], 96_000, 0, 192_000, None, None);

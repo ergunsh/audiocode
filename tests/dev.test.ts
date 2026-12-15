@@ -655,6 +655,53 @@ test("Interactive live-state admission counts dense sample definitions once and 
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 
+function exceedsSessionStateLimit(error: unknown): boolean {
+  const failure = error as {code?: string; details?: {reason?: string; completeStateBytesBound?: number; limitBytes?: number}};
+  assert.equal(failure.code, "RESOURCE_LIMIT");
+  assert.equal(failure.details?.reason, "session-state-limit");
+  assert.equal(failure.details?.limitBytes, 16 * 1024 * 1024);
+  assert.ok((failure.details?.completeStateBytesBound ?? 0) > 16 * 1024 * 1024);
+  return true;
+}
+
+test("Interactive counts live delay and reverb buffers while checkpoint playback bounds their JSON", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-effect-state-"));
+  const part = s(kick808()).pattern("x ~ ~ ~").id("part");
+  const arrangement = arrange(section("loop", {length: beats(16), layers: [part]}));
+  const prepare = async (delayMs: number, predelayMs: number) => (await prepareProject(project({
+    tempo: bpm(120), arrangement,
+    master: master({
+      input: bus({id: "main", input: arrangement, chain: [
+        delayFx({time: ms(delayMs), feedback: norm(.25), mix: norm(.3), maxTail: ms(30_000)}),
+      ]}),
+      chain: [reverb({size: norm(.7), predelay: ms(predelayMs), decay: ms(1200),
+        damping: norm(.5), mix: norm(.2), maxTail: ms(30_000)})],
+    }),
+    executionContext: {projectRoot: root},
+  }))).prepared;
+  try {
+    // Each serialized effect fits separately, but their combined checkpoint exceeds 16 MiB.
+    const prepared = await prepare(4000, 5000);
+    await assert.rejects(() => NativeDevSession.open(prepared, 48000, "fast"), exceedsSessionStateLimit);
+    const session = await NativeDevSession.open(prepared, 48000, "interactive");
+    try {
+      const bound = session.opened.effectStateBytesBound;
+      assert.ok(bound >= (4 + 5) * 48000 * 2 * 4, "include both stereo histories");
+      assert.ok(bound < 5 * 1024 * 1024, "exclude JSON expansion of both histories");
+      await session.seekFrames(0);
+      const first = await session.advanceFrames(0, 3600);
+      assert.ok(first.bytes.subarray(44).some(byte => byte !== 0));
+      await session.seekFrames(0);
+      const repeated = await session.advanceFrames(0, 3600);
+      assert.deepEqual(repeated.bytes.subarray(44), first.bytes.subarray(44));
+    } finally { await session.close(); }
+
+    // Two 23-second stereo buffers exceed the same limit even as raw f32 samples.
+    const large = await prepare(23_000, 23_000);
+    await assert.rejects(() => NativeDevSession.open(large, 48000, "interactive"), exceedsSessionStateLimit);
+  } finally { await rm(root, {recursive: true, force: true}); }
+});
+
 test("Interactive live-state admission does not charge unused serialized synth checkpoints", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-state-"));
   const voice = subtractive({
@@ -669,13 +716,7 @@ test("Interactive live-state admission does not charge unused serialized synth c
     master: master({input: bus({id: "main", input: arrangement})}), executionContext: {projectRoot: root}});
   try {
     const {prepared} = await prepareProject(song);
-    await assert.rejects(() => NativeDevSession.open(prepared, 48000, "fast"), error => {
-      const failure = error as {code?: string; details?: {reason?: string; completeStateBytesBound?: number}};
-      assert.equal(failure.code, "RESOURCE_LIMIT");
-      assert.equal(failure.details?.reason, "session-state-limit");
-      assert.ok((failure.details?.completeStateBytesBound ?? 0) > 16 * 1024 * 1024);
-      return true;
-    });
+    await assert.rejects(() => NativeDevSession.open(prepared, 48000, "fast"), exceedsSessionStateLimit);
     const session = await NativeDevSession.open(prepared, 48000, "interactive");
     try {
       assert.ok(session.opened.completeStateBytesBound < 16 * 1024 * 1024);

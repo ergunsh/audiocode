@@ -3,7 +3,7 @@
 //! and a finite tail contract while contributing no processor latency.
 
 use crate::audio::buffer::DecodedAudio;
-use crate::dsp::processor::EffectProcessor;
+use crate::dsp::processor::{EffectProcessor, HistoryStorage, state_reservation};
 use crate::error::{EngineError, Result};
 use crate::ir::canonical::{canonical_json, sha256_prefixed};
 use crate::ir::clock::MusicalClock;
@@ -285,13 +285,26 @@ pub(crate) fn checkpoint_state_bytes_bound(
     tempo_bpm: impl Into<Option<f64>>,
 ) -> Result<usize> {
     let controls = super::prepared_control::parameters_bytes(&serde_json::to_value(effect)?)?;
-    config(effect, sample_rate, tempo_bpm.into())?
-        .delay_frames
-        .checked_mul(2)
-        .and_then(|samples| samples.checked_mul(CHECKPOINT_SAMPLE_BYTES_BOUND))
-        .and_then(|bytes| bytes.checked_add(CHECKPOINT_FIXED_BYTES_BOUND))
-        .and_then(|bytes| bytes.checked_add(controls))
-        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "delay checkpoint is too large"))
+    state_bytes_bound(
+        &config(effect, sample_rate, tempo_bpm.into())?,
+        HistoryStorage::Checkpoint,
+        controls,
+    )
+}
+
+fn state_bytes_bound(config: &Config, storage: HistoryStorage, controls: usize) -> Result<usize> {
+    // The allocated length includes interpolation guard frames for moving taps.
+    let overhead = match storage {
+        HistoryStorage::Live => size_of::<DelayEffectProcessor>(),
+        HistoryStorage::Checkpoint => CHECKPOINT_FIXED_BYTES_BOUND,
+    };
+    state_reservation(
+        config.delay_frames,
+        storage.stereo_frame_bytes(2 * CHECKPOINT_SAMPLE_BYTES_BOUND),
+        overhead,
+    )?
+    .checked_add(controls)
+    .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "delay state is too large"))
 }
 
 impl DelayEffectProcessor {
@@ -300,15 +313,40 @@ impl DelayEffectProcessor {
         sample_rate: u32,
         tempo_bpm: impl Into<Option<f64>>,
     ) -> Result<Self> {
-        let config = config(effect, sample_rate, tempo_bpm.into())?;
-        Ok(Self {
+        Ok(Self::from_config(config(
+            effect,
+            sample_rate,
+            tempo_bpm.into(),
+        )?))
+    }
+
+    pub(crate) fn for_audition(
+        effect: &EffectIr,
+        sample_rate: u32,
+        tempo_bpm: Option<f64>,
+        storage: HistoryStorage,
+        controls: usize,
+    ) -> Result<(Self, usize)> {
+        let config = config(effect, sample_rate, tempo_bpm)?;
+        let bytes = state_bytes_bound(&config, storage, controls)?;
+        if bytes > super::processor::MAX_CHECKPOINT_STATE_BYTES {
+            return Err(EngineError::new(
+                "RESOURCE_LIMIT",
+                "audition effect state exceeds 16 MiB",
+            ));
+        }
+        Ok((Self::from_config(config), bytes))
+    }
+
+    fn from_config(config: Config) -> Self {
+        Self {
             left: vec![0.0; config.delay_frames],
             right: vec![0.0; config.delay_frames],
             config,
             index: 0,
             damp_left: 0.0,
             damp_right: 0.0,
-        })
+        }
     }
 
     pub(crate) fn delay_frames(&self) -> usize {
@@ -588,7 +626,15 @@ mod tests {
         spec.clock = Some(clock);
         let mut full = impulse(3100);
         let original = full.clone();
-        let mut processor = DelayEffectProcessor::new(&effect, 1000, None).unwrap();
+        let (mut processor, bytes) =
+            DelayEffectProcessor::for_audition(&effect, 1000, None, HistoryStorage::Live, 0)
+                .unwrap();
+        assert_eq!(processor.left.len(), processor.delay_frames() + 2);
+        assert_eq!(
+            bytes,
+            size_of::<DelayEffectProcessor>()
+                + (processor.left.len() + processor.right.len()) * size_of::<f32>()
+        );
         processor.process_range(&mut full, 0, 3100).unwrap();
         for (frame, value) in [(500, 1.0), (1000, 0.5), (2000, 0.25), (3000, 0.125)] {
             assert!((full.data[0][frame] - value).abs() < 1e-6, "frame {frame}");

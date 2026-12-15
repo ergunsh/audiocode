@@ -1,4 +1,4 @@
-//! Retained arrangement routing for dev-only Fast audition.
+//! Retained arrangement routing for development playback.
 //!
 //! Every bus is compiled once into dependency order. Shared buses therefore
 //! advance once even when both a direct input and one or more sends consume
@@ -10,7 +10,7 @@ use crate::dsp::audition_gain::AuditionGain;
 use crate::dsp::audition_solo::{SourceContribution, has_selection, mix_sources};
 use crate::dsp::audition_source::{MixKind, MixTarget};
 use crate::dsp::duck::DuckProcessor;
-use crate::dsp::processor::{EffectProcessor, MAX_CHECKPOINT_STATE_BYTES};
+use crate::dsp::processor::{EffectProcessor, HistoryStorage, MAX_CHECKPOINT_STATE_BYTES};
 use crate::dsp::route_fader::RouteFader;
 use crate::dsp::width::WidthProcessor;
 use crate::dsp::{compressor, delay_effect, limiter, reverb};
@@ -492,9 +492,11 @@ impl StereoDelay {
         self.left.len()
     }
 
-    fn state_bytes_bound(&self) -> usize {
-        // Two JSON strings per frame: up to ten u32 digits, quotes and comma.
-        self.frames().saturating_mul(26).saturating_add(128)
+    fn state_bytes_bound(&self, storage: HistoryStorage) -> usize {
+        // Checkpoints encode two strings per frame, each with up to ten digits, quotes and comma.
+        self.frames()
+            .saturating_mul(storage.stereo_frame_bytes(26))
+            .saturating_add(128)
     }
 
     fn checkpoint(&self) -> StereoDelayCheckpoint {
@@ -1048,6 +1050,7 @@ impl RetainedAuditionRoute {
         }
         let limiter_count = nodes.iter().map(|node| node.chain.limiter_count()).sum();
         let workspace_before_controls = workspace_bytes;
+        let storage = HistoryStorage::for_audition(reservation.as_deref());
         let state_bytes_bound = nodes.iter().try_fold(256_usize, |total, node| {
             let mut controls = node.fader.state_bytes_bound()?;
             for input in &node.inputs {
@@ -1083,7 +1086,7 @@ impl RetainedAuditionRoute {
                     sum,
                     input
                         .compensation
-                        .state_bytes_bound()
+                        .state_bytes_bound(storage)
                         .saturating_add(serde_json::to_vec(&input_identity(&input.source))?.len())
                         .saturating_add(64),
                     "audition state is too large",
@@ -1091,8 +1094,8 @@ impl RetainedAuditionRoute {
             })?;
             let duck = node.duck.as_ref().map_or(0, |duck| {
                 duck.program_compensation
-                    .state_bytes_bound()
-                    .saturating_add(duck.detector_compensation.state_bytes_bound())
+                    .state_bytes_bound(storage)
+                    .saturating_add(duck.detector_compensation.state_bytes_bound(storage))
                     .saturating_add(DUCK_STATE_BYTES_BOUND)
             });
             let width = if node.width.is_some() {
@@ -1774,7 +1777,11 @@ mod state_bound_tests {
             delay.right.fill(-1e-30);
             let state = serde_json::to_value(delay.checkpoint()).unwrap();
             let bytes = crate::ir::canonical::canonical_json(&state).unwrap().len();
-            assert!(bytes <= delay.state_bytes_bound());
+            assert!(bytes <= delay.state_bytes_bound(HistoryStorage::Checkpoint));
+            assert_eq!(
+                delay.state_bytes_bound(HistoryStorage::Live),
+                frames * 8 + 128
+            );
             if frames > 0 {
                 assert!(
                     bytes > frames * 8,

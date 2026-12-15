@@ -20,6 +20,30 @@ use serde_json::Value;
 
 pub(crate) const MAX_CHECKPOINT_STATE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Interactive seeks reset retained buffers. Only checkpointed playback needs
+/// room for the serialized representation of the same history.
+#[derive(Clone, Copy)]
+pub(crate) enum HistoryStorage {
+    Live,
+    Checkpoint,
+}
+
+impl HistoryStorage {
+    pub(crate) fn for_audition(plan: Option<&crate::render::preparation::PlanReservation>) -> Self {
+        match plan {
+            Some(_) => Self::Live,
+            None => Self::Checkpoint,
+        }
+    }
+
+    pub(crate) fn stereo_frame_bytes(self, checkpoint_bytes: usize) -> usize {
+        match self {
+            Self::Live => size_of::<[f32; 2]>(),
+            Self::Checkpoint => checkpoint_bytes,
+        }
+    }
+}
+
 pub(crate) fn state_reservation(elements: usize, bytes: usize, overhead: usize) -> Result<usize> {
     elements
         .checked_mul(bytes)
