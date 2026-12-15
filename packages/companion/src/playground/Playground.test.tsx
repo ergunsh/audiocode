@@ -1,0 +1,118 @@
+import {fireEvent, render, screen, within} from '@testing-library/react';
+import {afterEach, expect, test, vi} from 'vitest';
+import {validSpec} from '../../../sdk/src/canvas';
+import {elements, elementsIn, examples, samples} from './catalog';
+import {Playground} from './Playground';
+
+afterEach(() => {
+  history.replaceState(null,'','/');
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+test('each catalog entry represents a distinct SDK element and validates in a Canvas', () => {
+  expect(new Set(examples.map(e => e.id)).size).toBe(examples.length);
+  const host = elements.find(e => e.id==='Slider')!.spec;
+  for (const {id,group,name,spec} of elements) {
+    const view = group==='Views';
+    expect(validSpec(view ? {...host,layout:{type:'Stack',children:['mix',spec.layout]}} : spec),id).toBe(true);
+    if (group==='Controls') expect(spec.controls[0]?.type).toBe(name);
+    else expect(JSON.stringify(spec.layout)).toContain('"type":"'+name+'"');
+  }
+});
+
+test('gallery renders production editors and plots with isolated values and local loops', () => {
+  const request = vi.spyOn(globalThis,'fetch');
+  render(<Playground/>);
+  expect(screen.getAllByRole('article')).toHaveLength(elements.length);
+  expect(screen.getByRole('img',{name:'Stereo sample peaks'})).toBeVisible();
+  expect(screen.getByRole('img',{name:/32 notes/})).toBeVisible();
+  const loop = screen.getByRole('button',{name:'Loop Stereo peaks'});
+  fireEvent.click(loop);
+  expect(loop).toHaveAttribute('aria-pressed','true');
+  fireEvent.click(loop);
+  expect(loop).toHaveAttribute('aria-pressed','false');
+  const buttons = within(screen.getByRole('article',{name:/Button ·/}));
+  const mix = buttons.getByRole('slider');
+  fireEvent.click(buttons.getByText('Washed out'));
+  expect(mix).toHaveAttribute('aria-valuetext','90 %');
+  expect(within(screen.getByRole('article',{name:/Slider ·/})).getByRole('slider')).toHaveAttribute('aria-valuetext','35 %');
+  fireEvent.click(buttons.getByLabelText('Reset Button'));
+  expect(buttons.getByRole('slider')).toHaveAttribute('aria-valuetext','15 %');
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('sample layouts validate as complete SDK specs and cover the entire element catalog', () => {
+  for (const sample of samples) expect(validSpec(sample.spec),sample.name).toBe(true);
+  expect(new Set(samples.flatMap(sample => elementsIn(sample.spec)))).toEqual(new Set(elements));
+});
+
+test('the layouts gallery supports presets, linked displays and lookup by element type', () => {
+  history.replaceState(null,'','#layouts');
+  render(<Playground/>);
+  expect(screen.getAllByRole('article')).toHaveLength(samples.length);
+  const room = within(screen.getByRole('article',{name:/Room presets ·/}));
+  fireEvent.click(room.getByText('Distant choir'));
+  expect(room.getByLabelText('Reverb mix')).toHaveAttribute('aria-valuetext','80 %');
+  expect(room.getByLabelText('Cutoff')).toHaveAttribute('aria-valuenow','3');
+  const eq = within(screen.getByRole('article',{name:/Three-band EQ ·/}));
+  const plot = eq.getByRole('img').querySelector('path')!;
+  const previous = plot.getAttribute('d');
+  fireEvent.click(eq.getByText('Warm'));
+  expect(plot.getAttribute('d')).not.toBe(previous);
+  fireEvent.change(screen.getByLabelText('Find a layout'),{target:{value:'PianoRoll'}});
+  expect(screen.getAllByRole('article')).toHaveLength(1);
+  expect(screen.getByRole('link',{name:'PianoRoll view'})).toHaveAttribute('href','#PianoRollView');
+  expect(screen.getByRole('link',{name:'PianoRoll control'})).toHaveAttribute('href','#PianoRoll');
+  expect(screen.getByRole('img',{name:/28 notes/})).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Pitch 4'),{target:{value:'2'}});
+  expect(screen.getByRole('img',{name:/32 notes/})).toBeVisible();
+});
+
+test('focused layouts have editable JSON and navigate independently of individual elements', () => {
+  history.replaceState(null,'','#DrumsAndBass');
+  render(<Playground/>);
+  expect(screen.getByRole('link',{name:'Next layout'})).toHaveAttribute('href','#MelodyWriter');
+  expect(screen.getByRole('link',{name:'Previous layout'})).toHaveAttribute('href','#TapeDelay');
+  const editor = screen.getByLabelText('Example JSON') as HTMLTextAreaElement;
+  expect(validSpec(JSON.parse(editor.value))).toBe(true);
+  fireEvent.change(editor,{target:{value:editor.value.replace('Kick waveform','Drum hits')}});
+  fireEvent.click(screen.getByText('Apply JSON'));
+  expect(screen.getByText('Drum hits')).toBeVisible();
+});
+
+test('inspection rejects invalid specs, applies edits, and retains them through filtering', () => {
+  history.replaceState(null,'','#Decay');
+  render(<Playground/>);
+  const editor = screen.getByLabelText('Example JSON') as HTMLTextAreaElement;
+  const edited = editor.value.replace('Kick length','Kick tail');
+  fireEvent.change(editor,{target:{value:'{}'}});
+  fireEvent.click(screen.getByText('Apply JSON'));
+  expect(screen.getByRole('alert')).toBeVisible();
+  fireEvent.change(editor,{target:{value:edited}});
+  fireEvent.click(screen.getByText('Apply JSON'));
+  expect(screen.getByLabelText('Kick tail')).toBeVisible();
+  const search = screen.getByLabelText('Find an element');
+  fireEvent.change(search,{target:{value:'PianoRoll'}});
+  expect(screen.getAllByRole('article')).toHaveLength(2);
+  fireEvent.change(search,{target:{value:'Decay'}});
+  expect(screen.getByLabelText('Kick tail')).toBeVisible();
+});
+
+test('feedback stays local and distinguishes the two PianoRoll elements across reloads', ({onTestFinished}) => {
+  // jsdom does not implement the modal dialog API.
+  const prototype = HTMLDialogElement.prototype;
+  if (!prototype.showModal) {
+    prototype.showModal = function () { this.open = true; };
+    onTestFinished(() => { Reflect.deleteProperty(prototype,'showModal'); });
+  }
+  const first = render(<Playground/>);
+  const roll = within(screen.getByRole('article',{name:'PianoRoll · Views'}));
+  fireEvent.click(roll.getByLabelText('Note on PianoRoll'));
+  fireEvent.change(screen.getByRole('textbox',{name:'PianoRoll · Views'}),{target:{value:'Check the cursor'}});
+  first.unmount();
+  render(<Playground/>);
+  fireEvent.click(screen.getByText('Notes 1'));
+  expect(screen.getByRole('textbox',{name:'PianoRoll · Views'})).toHaveValue('Check the cursor');
+  expect(screen.queryByRole('textbox',{name:'PianoRoll · Controls'})).toBeNull();
+});

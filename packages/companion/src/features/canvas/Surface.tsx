@@ -1,6 +1,6 @@
 import {type ReactNode} from 'react';
 import {BookmarkPlus, ChevronDown, LoaderCircle, Redo2, RotateCcw, Undo2} from 'lucide-react';
-import type {CanvasLayout, CanvasSnapshot, Control, Passage} from '../../../../sdk/src/canvas';
+import type {CanvasLayout, CanvasSnapshot, CanvasSpec, Control, Passage} from '../../../../sdk/src/canvas';
 import {ControlView, describe} from './Controls';
 import {partValues, same, type Audition} from './audition';
 import {Solo} from './Solo';
@@ -8,9 +8,10 @@ import {Visual} from './Visuals';
 import './surface.css';
 
 const label=(n:number)=>n?'Variation '+n:'Original';
+type Editor=Pick<Audition,'target'|'versions'|'failure'|'applied'|'change'|'controls'>;
 
 function Module({control:c,edit,step}:{
-  control:Control;edit:Audition;step:number;
+  control:Control;edit:Editor;step:number;
 }) {
   const {target,versions}=edit;
   const current=partValues(c,target);
@@ -39,12 +40,11 @@ function Module({control:c,edit,step}:{
   </section>;
 }
 
-export function Surface({edit,snapshot,step,held,passage,blocked}:{
-  edit:Audition;snapshot:CanvasSnapshot;step:number;held:boolean;passage?:Passage;blocked:boolean;
+export function CanvasContent({edit,spec,step}:{
+  edit:Editor;spec:CanvasSpec;step:number;
 }) {
-  const {listen,controls,versions}=edit;
-  const {initial}=snapshot;
-  const byId=new Map(controls.map(c=>[c.id,c]));
+  const {layout}=spec;
+  const byId=new Map(edit.controls.map(c=>[c.id,c]));
   function render(node:CanvasLayout, i=0):ReactNode {
     if(typeof node==='string')return <Module key={node} control={byId.get(node)!} edit={edit} step={step}/>;
     if(node.type==='Text')return <p key={i} className="canvas-copy">{node.text}</p>;
@@ -56,6 +56,14 @@ export function Surface({edit,snapshot,step,held,passage,blocked}:{
       {node.children.map(render)}
     </div>;
   }
+  return layout?render(layout):<div className="auto-grid">{edit.controls.map(c=>render(c.id))}</div>;
+}
+
+export function Surface({edit,snapshot,step,held,passage,blocked}:{
+  edit:Audition;snapshot:CanvasSnapshot;step:number;held:boolean;passage?:Passage;blocked:boolean;
+}) {
+  const {listen,controls,versions}=edit;
+  const {initial}=snapshot;
   const last=snapshot.variations?.at(-1);
   // Keep the latest save or the version being compared within easy reach.
   const visibleSave=versions.find(v=>v.number===(listen?.number||last?.number));
@@ -86,7 +94,7 @@ export function Surface({edit,snapshot,step,held,passage,blocked}:{
           onPointerDownCapture={e=>edit.begin(e.pointerId)}
           onPointerUpCapture={e=>edit.end(e.pointerId)} onPointerCancelCapture={e=>edit.end(e.pointerId)}
           onLostPointerCapture={e=>edit.end(e.pointerId)}>
-          {snapshot.layout?render(snapshot.layout):<div className="auto-grid">{controls.map(c=>render(c.id))}</div>}
+          <CanvasContent edit={edit} spec={snapshot} step={step}/>
         </div>
       </div>
     </div>

@@ -146,6 +146,10 @@ The default copyable prompt always uses the public GitHub skill.
 
 ## Development
 
+- `npm run playground` opens the internal [Companion playground](http://127.0.0.1:5173/playground.html).
+  Try each Canvas element or browse [sample layouts](http://127.0.0.1:5173/playground.html#layouts)
+  with silent sample data, edit the JSON, and copy review notes saved in your
+  browser. No song or native engine is required.
 - `npm test` builds the project and runs the SDK, native audio smoke and
   companion unit tests.
 - `npm run check` checks guide links, types, generated fixtures and Rust.

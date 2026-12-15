@@ -24,6 +24,7 @@
     "build:engine": "cargo build --release --manifest-path engine/Cargo.toml --offline",
     "build:sdk": "tsc -p tsconfig.build.json && npm run build:companion && node scripts/build-stock.mjs && node scripts/build-agent-docs.mjs && node scripts/build-third-party-notices.mjs",
     "build:companion": "node scripts/build-companion.mjs",
+    "playground": "npm run dev --workspace @audiocode/companion -- --open /playground.html",
     "build:web": "tsc -p web/tsconfig.json && node web/build.mjs",
     "preview:web": "vite preview web --host 127.0.0.1",
     "test:web": "node web/test.mjs",

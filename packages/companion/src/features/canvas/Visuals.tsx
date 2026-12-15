@@ -37,7 +37,7 @@ const Context=createContext<(Inputs & {
   signals:ReturnType<typeof useSignals>;start:number;end:number;plotStart:number;stop:number;bar?:number;
 })|null>(null);
 
-export function VisualProvider(props:Inputs & {children:ReactNode}){
+export function VisualProvider(props:Inputs & {children:ReactNode;signals?:ReturnType<typeof useSignals>}){
   const {model,layout,base,ready,transport,children}=props;
   const {loop}=transport.getSnapshot();
   const rate=model?.sampleRate??48000;
@@ -60,8 +60,8 @@ export function VisualProvider(props:Inputs & {children:ReactNode}){
     canvasOverview.set(true);
     return ()=>canvasOverview.set(false);
   },[canvasOverview,hasNotes]);
-  const signals=useSignals(base,model,layout,plotStart,stop,ready);
-  return <Context.Provider value={{...props,signals,start,end,plotStart,stop,bar:bar&&bar.bar+1}}>{children}</Context.Provider>;
+  const signals=useSignals(base,model,layout,plotStart,stop,ready&&!props.signals);
+  return <Context.Provider value={{...props,signals:props.signals??signals,start,end,plotStart,stop,bar:bar&&bar.bar+1}}>{children}</Context.Provider>;
 }
 
 const length=(n:number)=>Number(n.toFixed(2))+' s';
