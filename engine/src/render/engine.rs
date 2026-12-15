@@ -2279,6 +2279,7 @@ fn effect_chain_latency(project: &ProjectIr, chain: &[String], sample_rate: u32)
             crate::ir::types::EffectIr::Limiter(_) => limiter::latency_frames(effect, sample_rate)?,
             crate::ir::types::EffectIr::Delay(_) => 0,
             crate::ir::types::EffectIr::Reverb(_) => 0,
+            crate::ir::types::EffectIr::Wasm(_) => 0,
             crate::ir::types::EffectIr::Distortion(_) => distortion::latency_frames(effect)?,
             crate::ir::types::EffectIr::Eq { .. } => 0,
         };
@@ -2312,6 +2313,7 @@ fn apply_effect_chain(
             crate::ir::types::EffectIr::Limiter(_) => "limiter",
             crate::ir::types::EffectIr::Delay(_) => "delay",
             crate::ir::types::EffectIr::Reverb(_) => "reverb",
+            crate::ir::types::EffectIr::Wasm(_) => "wasm-v1",
             crate::ir::types::EffectIr::Distortion(_) => "distortion",
         };
         audit::record_effect(effect_kind, audio.frames());
@@ -2398,6 +2400,16 @@ fn apply_effect_chain(
                     let truncate_at = active_end.min(channel.len());
                     channel[truncate_at..].fill(0.0);
                 }
+            }
+            crate::ir::types::EffectIr::Wasm(spec) => {
+                let mut processor = crate::dsp::wasm::Processor::new(spec)?;
+                processor.bind_seed(seed)?;
+                let extra = crate::dsp::wasm::tail_frames(spec, audio.sample_rate)?;
+                active_end = active_end
+                    .checked_add(extra)
+                    .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "DSP extent overflow"))?;
+                tail += extra;
+                processor.process(audio, 0, input_active_start + latency, active_end)?;
             }
             crate::ir::types::EffectIr::Distortion(_) => {
                 distortion::process(
@@ -6710,6 +6722,9 @@ fn effect_chain_tail_frames(
                 delay_effect::tail_frames(effect, sample_rate, tempo_bpm)?
             }
             crate::ir::types::EffectIr::Reverb(_) => reverb::tail_frames(effect, sample_rate)?,
+            crate::ir::types::EffectIr::Wasm(spec) => {
+                crate::dsp::wasm::tail_frames(spec, sample_rate)?
+            }
             crate::ir::types::EffectIr::Distortion(_) => 0,
             crate::ir::types::EffectIr::Eq { .. }
             | crate::ir::types::EffectIr::Compressor(_)

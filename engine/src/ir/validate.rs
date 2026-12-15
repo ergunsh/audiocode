@@ -1317,6 +1317,7 @@ fn validate_effect_unit_shape(value: &Value, name: &str) -> Result<()> {
 }
 
 fn validate_effects(project: &ProjectIr) -> Result<()> {
+    let mut wasm_count = 0;
     let mut referenced = BTreeSet::new();
     for chain in project
         .buses
@@ -1330,6 +1331,15 @@ fn validate_effects(project: &ProjectIr) -> Result<()> {
                     "INVALID_IR",
                     format!("processor chain refers to missing effect: {effect_id}"),
                 ));
+            }
+            if matches!(project.effects[effect_id], EffectIr::Wasm(_)) {
+                wasm_count += 1;
+                if wasm_count > 8 {
+                    return Err(EngineError::new(
+                        "RESOURCE_LIMIT",
+                        "at most eight project DSP instances",
+                    ));
+                }
             }
             referenced.insert(effect_id.as_str());
         }
@@ -1622,6 +1632,10 @@ fn validate_effects(project: &ProjectIr) -> Result<()> {
                     "mix": reverb.mix,
                     "maxTail": reverb.max_tail,
                 })
+            }
+            EffectIr::Wasm(spec) => {
+                crate::dsp::wasm::Processor::new(spec)?;
+                json!({"type":"wasm-v1","wasm":spec.wasm,"parameters":spec.parameters,"maxTail":spec.max_tail})
             }
             EffectIr::Distortion(distortion) => {
                 EffectParameter::prepare(&distortion.drive, EffectUnit::Normalized)?;

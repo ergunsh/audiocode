@@ -1,6 +1,6 @@
 import {fireEvent,render,screen} from '@testing-library/react';
 import {expect,test,vi} from 'vitest';
-import {validSpec,type Control} from '../../../../sdk/src/canvas';
+import {validSpec,type NativeControl} from '../../../../sdk/src/canvas';
 import {mixKey} from '@/data/mix';
 import {emptyMix,type MixView} from '@/state/mix-controller';
 import type {Transport} from '@/transport/scheduler.js';
@@ -10,9 +10,9 @@ import {ControlView} from './Controls';
 const bass={kind:'bus',id:'bass'} as const;
 const keys={kind:'bus',id:'keys'} as const;
 const labels=new Map([[mixKey(bass),'Bass'],[mixKey(keys),'Keys']]);
-const texture:Control={type:'MultiSelect',id:'layers',label:'Layers',title:'Textures',
+const texture:NativeControl={type:'MultiSelect',id:'layers',label:'Layers',title:'Textures',
   options:[{key:'low',label:'Bass',solo:[bass]},{key:'high',label:'Keys',solo:[keys]}]};
-const harmony:Control={type:'Choice',id:'harmony',title:'Harmony',label:'Harmony',key:'tone',options:['Open','Tense'],solo:[bass,keys]};
+const harmony:NativeControl={type:'Choice',id:'harmony',title:'Harmony',label:'Harmony',key:'tone',options:['Open','Tense'],solo:[bass,keys]};
 
 test('control and texture solos require bounded, distinct native mix identities',()=>{
   const valid=(solo:unknown)=>validSpec({initial:{low:1,high:0,tone:0},controls:[texture,{...harmony,solo}]});

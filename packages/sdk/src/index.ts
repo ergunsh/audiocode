@@ -23,6 +23,7 @@ export type { BufferTransform } from "./assets.js";
 export { TempoMap, MeterMap, tempoMap, meterMap } from "./musical-time.js";
 export type { TempoPoint, MeterPoint } from "./musical-time.js";
 export { project, projectContext, standalone } from "./project.js";
+export { defineEffect } from "./project-effect.js";
 export { Bus, Effect, Master, bus, compressor, delayFx, distortion, eq, limiter, master, reverb, send } from "./mix.js";
 export type { BusInput, DelayEffectOptions, DistortionKind, DistortionOptions, DspGraph, DspGraphEdge, DspGraphNode, DuckOptions, EqBand, LimiterOptions, ReverbOptions, SendOptions, WidthOptions } from "./mix.js";
 export { Arrangement, Clip, Section, SectionRepeat, arrange, audioClip, section } from "./arrangement.js";

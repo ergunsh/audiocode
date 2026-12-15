@@ -197,7 +197,20 @@ export interface DspGraph {
   readonly edges: readonly DspGraphEdge[];
 }
 
+export interface WasmDefinition {
+  readonly wasm: string;
+  readonly parameters: readonly {
+    readonly key: string;
+    readonly unit: string;
+    readonly min: number;
+    readonly max: number;
+    readonly value: Mod<Norm | Hz | Ms | DbGain>;
+  }[];
+  readonly maxTail: Ms;
+}
+
 type EffectDefinition =
+  | { readonly kind: "wasm-v1"; readonly definition: WasmDefinition }
   | { readonly kind: "eq"; readonly bands: readonly EqBand[] }
   | ({ readonly kind: "compressor" } & NormalizedCompressorOptions)
   | ({ readonly kind: "limiter" } & NormalizedLimiterOptions)
@@ -466,6 +479,7 @@ export function effectSemantic(spec: EffectDefinition): Readonly<Record<string, 
     mix: spec.mix,
     maxTail: spec.maxTail,
   });
+  if (spec.kind === "wasm-v1") return Object.freeze({ type: "wasm-v1", ...spec.definition });
   if (spec.kind === "distortion") return Object.freeze({
     type: "distortion",
     drive: spec.drive,
@@ -484,6 +498,8 @@ export function effectSemantic(spec: EffectDefinition): Readonly<Record<string, 
     lookahead: spec.lookahead,
   });
 }
+
+export const makeWasmEffect = Symbol("makeWasmEffect");
 
 /** An immutable, addressable authored mix processor. */
 export class Effect {
@@ -524,6 +540,16 @@ export class Effect {
     return new Effect({ kind: "reverb", ...normalizeReverb(options) });
   }
 
+  /** @internal Construction is private to the typed project DSP factory. */
+  static [makeWasmEffect](definition: WasmDefinition): Effect {
+    for (const p of definition.parameters) {
+      validateEffectValue(p.value, p.unit, p.key);
+      const n = staticEffectValue(p.value);
+      if (n !== undefined && (n < p.min || n > p.max)) throw new AudioCodeError("INVALID_EFFECT", p.key + " outside DSP bounds");
+    }
+    return new Effect({kind:"wasm-v1", definition});
+  }
+
   static distortion(options: DistortionOptions): Effect {
     const normalized = normalizeDistortion(options);
     return new Effect({
@@ -536,6 +562,7 @@ export class Effect {
 
   id(name: string): Effect {
     const spec = effectSpec(this);
+    if (spec.kind === "wasm-v1") return new Effect({kind:spec.kind, definition:spec.definition}, name);
     if (spec.kind === "eq") return new Effect({ kind: "eq", bands: spec.bands }, name);
     if (spec.kind === "limiter") return new Effect({
       kind: "limiter",

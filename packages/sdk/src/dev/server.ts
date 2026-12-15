@@ -8,6 +8,7 @@ import {validateAdjustments,type RemovedMixTarget} from './mix.js';
 import { inspectSignal } from "./scope.js";
 import { queryMetadata, type MetadataKind } from "./metadata.js";
 import { MetadataReader } from "./metadata-reader.js";
+import { servePanel } from "./panel.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
@@ -1576,6 +1577,10 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
 }
 
 export async function serveBrowserAsset(pathname: string, response: ServerResponse): Promise<boolean> {
+  if (pathname === "/canvas-panel.html") {
+    servePanel(response);
+    return true;
+  }
   // Only generated Vite asset basenames are admitted; no filesystem path API.
   const asset = pathname === "/" || pathname === "/index.html" ? "index.html"
     : /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2?)$/.test(pathname) ? pathname.slice(1)

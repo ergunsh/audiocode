@@ -405,6 +405,9 @@ impl AuthoredRoutePlan {
                         (0, reverb::tail_frames(effect, sample_rate)?)
                     }
                     crate::ir::types::EffectIr::Eq { .. } => (0, 0),
+                    crate::ir::types::EffectIr::Wasm(spec) => {
+                        (0, crate::dsp::wasm::tail_frames(spec, sample_rate)?)
+                    }
                     crate::ir::types::EffectIr::Distortion(_) => {
                         (crate::dsp::distortion::latency_frames(effect)?, 0)
                     }
@@ -837,6 +840,12 @@ impl RetainedAuditionRoute {
                 )
             })
             .collect()
+    }
+
+    pub(crate) fn adopt_parameters(&mut self, candidate: &mut Self) {
+        for (old, new) in self.nodes.iter_mut().zip(&mut candidate.nodes) {
+            old.chain.adopt_parameters(&mut new.chain);
+        }
     }
 
     pub(crate) fn adopt_faders(

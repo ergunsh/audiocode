@@ -10,7 +10,7 @@ const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').rep
 
 function codeBlock({ lang, text }) {
   const prompt = lang === 'text prompt';
-  const label = { ts: 'TypeScript', js: 'JavaScript', sh: 'Terminal' }[lang] ?? 'Prompt';
+  const label = { ts: 'TypeScript', js: 'JavaScript', sh: 'Terminal', rust: 'Rust' }[lang] ?? 'Prompt';
   let code = escape(text);
   if (lang === 'ts' || lang === 'js') {
     // Match whole tokens before escaping, so a literal can never become markup.

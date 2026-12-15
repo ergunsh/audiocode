@@ -3,7 +3,9 @@ import { resolveCanvas } from "./canvas.js";
 import type { Values } from "../canvas.js";
 import { stableStringify } from "../canonical.js";
 import { resolveProject } from "../project-loader.js";
-import { prepareProject } from "../runtime.js";
+import { effectBinding } from "../project-effect.js";
+import { validValues } from "../canvas.js";
+import { prepareProject, type EffectPreview } from "../runtime.js";
 import { AudioCodeError } from "../units.js";
 import { discoverWatchFiles } from "./dependencies.js";
 import { PreparedProjects } from "./prepared-projects.js";
@@ -18,6 +20,7 @@ interface ChildRequest {
 // always start another process, including for changes in imported modules.
 let loaded: Awaited<ReturnType<typeof resolveProject>> | undefined;
 const variants = new PreparedProjects();
+let direct: EffectPreview | undefined;
 async function evaluate({projectPath, watchRoots, preview}: ChildRequest) {
   const startedAt = Date.now();
   const source = loaded ??= await resolveProject(projectPath);
@@ -28,9 +31,14 @@ async function evaluate({projectPath, watchRoots, preview}: ChildRequest) {
     const cached = await variants.get(path, watchRoots, variant);
     if (cached) return cached;
   }
-  const {project, canvas} = preview ? resolveCanvas(source, preview) : definition;
-  const result = await prepareProject(project, preview && process.send
-    ? prepared => process.send?.({published:prepared}) : undefined);
+  const {canvas} = definition;
+  const binding = !preview && effectBinding(source.project, source.auditionCanvas);
+  const publish = preview && process.send
+    ? (published:import("../runtime.js").PreparedProject) => process.send?.({published}) : undefined;
+  const result = preview && direct && canvas && validValues(canvas.controls,preview)
+    ? await direct(preview,publish)
+    : await prepareProject(preview ? resolveCanvas(source,preview).project : source.project, publish,
+        binding ? {...binding,save: fn => {direct=fn;}} : undefined);
   const watchFiles = await discoverWatchFiles(path, result.prepared.projectRoot,
     result.prepared.artifactRoot, watchRoots);
   const value = {path, ...(canvas && {canvas}), ...(source.songTitle && {songTitle: source.songTitle}),

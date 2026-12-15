@@ -1,3 +1,5 @@
+import { binaryHash, semanticHash } from "./canonical.js";
+import type { Values } from "./canvas.js";
 import { resolveNativeEngine } from "./native-engine.js";
 import { compilerProvenance, type CompilerProvenance } from "./compiler-provenance.js";
 import { execFile } from "node:child_process";
@@ -665,8 +667,47 @@ async function preparedNativeBuild(
   }};
 }
 
-export async function prepareProject(project: AudioProject, onPublished?: (prepared: PreparedProject) => void): Promise<PreparedProjectResult> {
+type Materialized = Awaited<ReturnType<typeof materializeIr>>;
+type Published = (prepared: PreparedProject) => void;
+export type EffectPreview = (values: Values, onPublished?: Published) => Promise<PreparedProjectResult>;
+
+// Only a generated Canvas with a single explicitly bound, literal effect
+// can reuse the immutable compiled score. A new source evaluation discards it.
+// Keep the native validation, project hash and revision handshake identical.
+function bindPreview(base: Materialized, id: string, hash: string): EffectPreview | undefined {
+  const effect = base.ir.effects[id];
+  if (effect?.type !== "wasm-v1" || effect.structuralHash !== hash ||
+      Object.keys(base.ir.assets).length || effect.parameters.some(p => "kind" in p.value)) return;
+  return async (values, onPublished) => {
+    const parameters = effect.parameters.map(p => {
+      const n = values[p.key];
+      if (typeof n !== "number" || !Number.isFinite(n) || n < p.min || n > p.max) {
+        throw new AudioCodeError("INVALID_CANVAS","DSP parameter outside bounds");
+      }
+      return {...p,value:{unit:p.unit,value:n}};
+    });
+    const semantic = {type:effect.type,wasm:effect.wasm,parameters,maxTail:effect.maxTail};
+    const updated = {...semantic,id,structuralHash:semanticHash(semantic)};
+    const canonical = canonicalStringify({...base.ir,effects:{...base.ir.effects,[id]:updated}});
+    const projectHash = binaryHash(canonical);
+    const irPath = resolve(base.ctx.artifactRoot, "build", `${projectHash.slice(7)}.ir.json`);
+    await publishNativeInput(irPath, `${canonical}\n`);
+    return prepareMaterialized({ctx:base.ctx,projectHash,irPath,provenance:{...base.provenance,projectHash}},onPublished);
+  };
+}
+
+export async function prepareProject(project: AudioProject, onPublished?: Published,
+  binding?: {id:string; hash:string; save:(preview:EffectPreview)=>void}): Promise<PreparedProjectResult> {
   const artifact = await materializeIr(project, true);
+  const result = await prepareMaterialized(artifact, onPublished);
+  if (binding) {
+    const preview = bindPreview(artifact,binding.id,binding.hash);
+    if (preview) binding.save(preview);
+  }
+  return result;
+}
+
+async function prepareMaterialized(artifact: Omit<Materialized,"ir">, onPublished?: Published): Promise<PreparedProjectResult> {
   const prepared: PreparedProject = {
     projectHash: artifact.projectHash,
     irPath: artifact.irPath,

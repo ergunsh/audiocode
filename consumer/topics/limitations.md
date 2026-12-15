@@ -7,7 +7,14 @@ Use admitted primitives/custom instruments and explicit render measurements.
 A function in the v1 design is not evidence of availability in this package.
 No plugin hosting, graphical music editing, hardware realtime audio or daemon.
 
+[Custom Rust effects and HTML panels](dsp.md) are experimental. Use
+`audiocode docs dsp` from the same version as your project. Keep the
+generated processor with the score. Older engines may reject it.
+
 Diagnostic -> recovery:
+- DSP_BUILD_FAILED / INVALID_EFFECT: check the [toolchain, key order and
+  processor limits](dsp.md#processor-limits-and-recovery).
+- INVALID_CANVAS: check layout IDs, values and [panel bindings](dsp.md#reuse-a-panel).
 - PROJECT_NOT_FOUND: name the entry or create audiocode.project.ts in cwd.
 - INVALID_PROJECT_EXPORT: default-export the AudioProject, not master.
 - MISSING_EXECUTION_CONTEXT: bind projectContext(import.meta.url).

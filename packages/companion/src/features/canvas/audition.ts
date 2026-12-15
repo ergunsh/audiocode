@@ -18,7 +18,7 @@ const remember = (items:Values[], values:Values) => [...items.slice(-31),values]
 // on screen, with one Undo back to the untouched draft.
 export function useVariations(initial: Values) {
   const [book,set] = useState<History>(()=>({past:[],future:[],draft:initial}));
-  const pointer=useRef<{id:number;token:symbol}|null>(null);
+  const pointer=useRef<{id:number|symbol;token:symbol}|null>(null);
   const change=useCallback((patch:Values)=>{
     const gesture=pointer.current?.token;
     set(old=>{
@@ -28,10 +28,10 @@ export function useVariations(initial: Values) {
       return {draft:{...current,...patch},past:continuing?old.past:remember(old.past,old.draft),future:[],gesture};
     });
   },[]);
-  const end=(id:number)=>{if(pointer.current?.id===id)pointer.current=null;};
+  const end=(id:number|symbol)=>{if(pointer.current?.id===id)pointer.current=null;};
   return {
     ...book, target:book.listen?.values??book.draft, change,
-    begin:(id:number)=>{pointer.current={id,token:Symbol()};},end,
+    begin:(id:number|symbol)=>{pointer.current={id,token:Symbol()};},end,
     undo:()=>set(b=>!b.past.length?b:{
       past:b.past.slice(0,-1),draft:b.past.at(-1)!,future:remember(b.future,b.draft)}),
     redo:()=>set(b=>!b.future.length?b:{

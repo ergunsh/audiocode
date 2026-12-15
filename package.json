@@ -35,6 +35,7 @@
     "check:sdk": "tsc -p tsconfig.json --noEmit",
     "check:engine": "cargo check --manifest-path engine/Cargo.toml --all-targets --offline",
     "check:companion": "npm run typecheck --workspace @audiocode/companion",
+    "test:dsp": "node scripts/verify-project-dsp.mjs && node scripts/verify-project-panel.mjs",
     "test:companion": "npm run test --workspace @audiocode/companion",
     "test:compile": "tsc -p tsconfig.tests.json",
     "test:sdk": "node --test dist-tests/tests/sdk.test.js dist-tests/tests/canonical.test.js dist-tests/tests/milestone3.test.js dist-tests/tests/pattern.test.js dist-tests/tests/pattern-property.test.js dist-tests/tests/mininotation.test.js dist-tests/tests/harmony.test.js dist-tests/tests/arrangement.test.js dist-tests/tests/sample-player.test.js dist-tests/tests/pattern-control.test.js dist-tests/tests/effect-control.test.js",

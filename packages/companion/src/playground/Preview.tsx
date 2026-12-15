@@ -39,7 +39,7 @@ export function Preview({spec,values,change,animate}:{
           <SoloContext.Provider value={{labels,selected,choose:next => select(next==='full' ? [] : next)}}>
             <VisualProvider model={model} domains={domains} transport={transport} waveform={waveform}
               signals={signals} layout={spec.layout} notes={notes} ready base="">
-              <CanvasContent edit={{controls:spec.controls,target:values,applied:values,change,versions:[],failure:''}}
+              <CanvasContent edit={{controls:spec.controls,target:values,applied:values,change,versions:[],failure:'',begin(){},end(){}}}
                 spec={spec} step={step}/>
             </VisualProvider>
           </SoloContext.Provider>

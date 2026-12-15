@@ -1,5 +1,5 @@
 import {
-  Activity, AudioLines, ChartColumn, ChartGantt, ChartSpline, CircleDot, Columns2,
+  Activity, AudioLines, ChartColumn, ChartGantt, ChartSpline, CircleDot, CodeXml, Columns2,
   Crosshair, Grid2X2, ListChecks, MousePointerClick, Piano, Radio, Rows2,
   SlidersHorizontal, Type, Waves, type LucideIcon,
 } from 'lucide-react';
@@ -64,6 +64,24 @@ export const controls = {
     type:'PianoRoll', id:'lead', title:'Lead melody', label:'Pitch', keys,
     levels:['Rest','A3','C4','D4','E4','G4','A4'],
   }, sequence(1,3,4,0,6,5,4,2)),
+  Panel: control(CodeXml, 'Choose a mix preset or move the slider. Both edit the same value.', {
+    type:'Panel', id:'presets', label:'Mix presets', title:'Mix presets', height:88, bind:{wet:'mix'},
+    html:`<style>
+      div { display:flex; gap:6px; margin:8px 0 }
+      button { flex:1; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--soft); color:var(--ink) }
+      button[aria-pressed=true] { border-color:var(--signal); color:var(--signal) }
+    </style>
+    <div><button value="0">Dry</button><button value="50">Half</button><button value="100">Wet</button></div>
+    <output></output>
+    <script>
+      const buttons = document.querySelectorAll('button');
+      for (const button of buttons) button.onclick = () => audiocode.set({wet:Number(button.value)});
+      audiocode.watch(({wet}) => {
+        for (const button of buttons) button.setAttribute('aria-pressed', Number(button.value) === wet);
+        document.querySelector('output').value = wet + '% wet';
+      });
+    </script>`,
+  }, {mix:35}),
   Slider: control(SlidersHorizontal, 'Slide through the exact values defined by the score.', mix, {mix:35}),
   Choice: control(Radio, 'Pick one option. The value is its zero-based index.', presets, {room:1}),
   MultiSelect: control(ListChecks, 'Toggle layers independently. Use the headphones to isolate a layer.', {
@@ -115,7 +133,7 @@ const layouts = {
 
 export const elements:Example[] = [
   ...Object.entries(controls).map(([name,{icon,hint,control,initial}]) => ({
-    id:name, group:groups[0], name, icon, hint, spec:{controls:[control],initial},
+    id:name, group:groups[0], name, icon, hint, spec:{controls:control.type==='Panel' ? [control,mix] : [control],initial},
   })),
   // A standalone view is a layout fragment, not a complete auditionCanvas.
   ...Object.entries(views).map(([name,[icon,hint,layout]]) => ({

@@ -177,7 +177,9 @@ function normalizeLayers(source: Signal | Buffer | Materialization | PlayableLay
 /** Optional named auditionCanvas export in a dev project. Only preview runs in the project process. */
 export interface AuditionCanvas<T extends import("./canvas.js").Values> {
   readonly loopBars?: readonly [number, number];
-  readonly controls: readonly import("./canvas.js").Control[];
+  /** @experimental A custom view of every control. Use a bound Panel for a reusable view. */
+  readonly panel?: import("./canvas.js").CanvasPanel;
+  readonly controls: readonly import("./canvas.js").Control<Extract<keyof T, string>>[];
   readonly layout?: import("./canvas.js").CanvasLayout;
   readonly initial: T;
   readonly preview: (values: T) => AudioProject;

@@ -143,6 +143,7 @@ type EffectWire<T> = T extends Control<unknown> ? ModulatedParameter
   : T extends object ? {readonly [K in keyof T]: EffectWire<T[K]>} : T;
 
 export type EffectIR = EffectWire<
+  | ({ readonly id: string; readonly type: "wasm-v1"; readonly structuralHash: string } & import("./mix.js").WasmDefinition)
   | {
       readonly id: string;
       readonly type: "eq";

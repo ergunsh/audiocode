@@ -98,7 +98,7 @@ export const samples:Example[] = [
     hint:'With no explicit layout, Canvas gives the knobs a full row and fits the other controls below.',
     spec:{
       controls:[
-        Knobs.control,
+        Knobs.control, controls.Panel.control,
         {type:'Choice',id:'time',title:'Echo spacing',label:'Time',key:'time',options:['1/8','1/4','3/8','1/2']},
         {type:'Slider',id:'flutter',title:'Tape flutter',label:'Flutter',
           axis:{key:'flutter',low:'Stable',high:'Wobbly',unit:'%',values:[0,10,20,30,40,50,60,70,80,90,100]}},

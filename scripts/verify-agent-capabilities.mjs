@@ -16,9 +16,9 @@ await using sandbox = await scratchDirectory(join(tmpdir(),'audiocode-capabiliti
 const root = sandbox.path;
 const report = { suite:'agent-capabilities', root, pass:false, cases:[], renders:[] };
 const env = {...process.env,npm_config_cache:join(root,"npm-cache")}; delete env.AUDIOCODE_ENGINE;
-async function run(command,args,cwd=root,expected=0) {
+async function run(command,args,cwd=root,expected=0,environment=env) {
  let output;
- try { output = await exec(command,args,{cwd,env,maxBuffer:16*1024*1024,timeout:120000}); assert.equal(expected,0,`expected refusal: ${args.join(' ')}`); }
+ try { output = await exec(command,args,{cwd,env:environment,maxBuffer:16*1024*1024,timeout:120000}); assert.equal(expected,0,`expected refusal: ${args.join(' ')}`); }
  catch(error) { if (expected===0 || error.code!==expected) throw error; output=error; }
  return output.stdout;
 }
@@ -37,6 +37,9 @@ try {
  const call = async(args,expected=0,cwd=root)=>JSON.parse(await run(process.execPath,[cli,...args],cwd,expected));
  await writeFile(join(root,'audiocode.project.ts'),'throw new Error("DOCS_MUST_NOT_EVALUATE_PROJECT");\n');
  const beforeHelp=(await readdir(root)).sort();
+ const dspHelp=await call(['dsp','--help']);
+ assert.equal(dspHelp.experimental,true);
+ assert.match(dspHelp.guidance,/rustc.*wasm32-unknown-unknown/);
  for(const args of [[],['--help'],['-h'],['help','init'],['init','unused-folder','--help'],['render','--help'],['dev','--help'],['progress','--help']]) {
   const h=await call(args); assert.equal(h.ok,true); assert.match(h.usage,/audiocode/);
  }
@@ -52,6 +55,20 @@ try {
   for(const match of topic.content.matchAll(/\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)/g)) if(!/^[a-z]+:/.test(match[1])) await readFile(resolve(topic.path,'..',match[1]));
  }
  mark('offline-list-topics-recipe-links-budget-no-project-evaluation');
+ const guide=await call(['docs','dsp']);
+ assert.equal(guide.experimental,true);
+ assert.match(guide.content,/\*\*Experimental\.\*\*/);
+ assert.equal(guide.content,await readFile(join(installed,'consumer/topics/dsp.md'),'utf8'));
+ assert.equal(guide.examples.length,8);
+ assert((await call(['docs','--search','panel'])).matches.some(m=>m.name==='dsp'));
+ const definition=await call(['docs','defineEffect']);
+ assert.equal(definition.experimental,true);
+ assert.equal(definition.guidance,guide.path);
+ assert.match(definition.signature,/defineEffect/);
+ const canvas=await call(['docs','AuditionCanvas']);
+ assert.equal(canvas.experimental,undefined);
+ assert.match(canvas.signature,/@experimental[^\n]*\n\s*readonly panel\?/);
+ mark('experimental-dsp-and-panel-discovery');
  const sdk = await import(pathToFileURL(join(installed,'dist/index.js')));
  const symbols=JSON.parse(await readFile(join(docs,'symbols.json'),'utf8'));
  for(const name of Object.keys(sdk)) assert(symbols.some(s=>s.name===name),`missing export ${name}`);
@@ -154,8 +171,46 @@ try {
  const patterns = (await call(['docs', 'patterns'])).content.match(/```ts\n([\s\S]*?)\n```/);
  assert(patterns, 'the pattern guide includes a runnable score');
  await writeFile(join(root, 'answer.ts'), patterns[1]);
+ await cp(join(docs,'recipes/glasshouse'),join(root,'glasshouse'),{recursive:true});
+ await writeFile(join(root,'glasshouse/usage.ts'),`
+   import {glass} from './song.ts';
+   import {hz,norm} from 'audiocode';
+   glass({pitch:hz(440),mix:norm(.5)});
+   // @ts-expect-error pitch takes a frequency
+   glass({pitch:norm(.5)});
+   // @ts-expect-error the effect has no feedback parameter
+   glass({feedback:norm(.4)});
+ `);
+ // Without rustc on the search path, a real authoring attempt must fail cleanly.
+ // Playback and export still use the packaged engine and original artifact.
+ const withoutRust=async(args,expected=0)=>JSON.parse(
+   await run(process.execPath,[cli,...args],root,expected,{...env,PATH:join(root,'absent-bin')})
+ );
+ const artifact=join(root,'glasshouse/glass.dsp.ts');
+ const beforeBuild=await readFile(artifact,'utf8');
+ const missing=await withoutRust(['dsp','glasshouse/glass.rs','--params','pitch,ring,light,mix','--pages','1','--json'],1);
+ assert.equal(missing.error.code,'DSP_BUILD_FAILED');
+ assert.match(missing.error.message,/rustc.*wasm32-unknown-unknown/);
+ assert.equal(await readFile(artifact,'utf8'),beforeBuild);
+ const glass = await withoutRust(['render','master','glasshouse/song.ts','--intent','export','--summary','--json']);
+ assert.equal(glass.measurements.clipping.samples,0);
+ assert.equal(glass.measurements.peak.sample.status,'ok');
+ mark('installed-project-dsp-precompiled-and-measured');
+ await cp(join(docs,'recipes/double-take'),join(root,'double-take'),{recursive:true});
+ const decks = await withoutRust(['render','master','double-take/song.ts','--intent','export','--summary','--json']);
+ assert.equal(decks.measurements.clipping.samples,0);
+ assert.equal(decks.measurements.peak.sample.status,'ok');
+ await writeFile(join(root,'double-take/usage.ts'),`
+   import {auditionCanvas} from './song.ts';
+   type Panel = Extract<typeof auditionCanvas.controls[number],{type:"Panel"}>;
+   const a:Panel['bind']={wear:'pianoWear',drift:'drumDrift'};
+   // @ts-expect-error a binding must target an existing score key
+   const b:Panel['bind']={wear:'missing'};
+ `);
+ mark('installed-reusable-panel-keys-and-export');
  await writeFile(join(root,'tsconfig.json'), JSON.stringify({
-  compilerOptions: { target:'ES2022', module:'NodeNext', moduleResolution:'NodeNext', strict:true,
+  files:['double-take/usage.ts','glasshouse/usage.ts'],
+  compilerOptions: { target:'ES2022', module:'NodeNext', moduleResolution:'NodeNext', strict:true, allowImportingTsExtensions:true,
     noEmit:true, allowJs:true, checkJs:true, types:['node'] },
   include:[...scores,'answer.ts','sketch.ts','groove.ts','groove-and-echo.ts','sound.ts','samples.ts','progression.ts','palette.ts','audition.mjs','passage.mjs'],
  }));

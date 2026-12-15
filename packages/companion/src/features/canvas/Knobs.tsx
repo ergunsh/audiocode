@@ -7,6 +7,7 @@ type Group = Extract<Control, {type:'Knobs'}>;
 type Axis = Group['knobs'][number];
 
 function readout(knob: Axis, index: number) {
+  if (knob.unit === 'norm') return Number((knob.values[index]! * 100).toFixed(2)) + '%';
   return knob.values[index] + (knob.unit === '%' ? '' : ' ') + knob.unit;
 }
 

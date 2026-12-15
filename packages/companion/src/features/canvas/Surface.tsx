@@ -3,16 +3,24 @@ import {BookmarkPlus, ChevronDown, LoaderCircle, Redo2, RotateCcw, Undo2} from '
 import type {CanvasLayout, CanvasSnapshot, CanvasSpec, Control, Passage} from '../../../../sdk/src/canvas';
 import {ControlView, describe} from './Controls';
 import {partValues, same, type Audition} from './audition';
+import {Panel} from './Panel';
 import {Solo} from './Solo';
 import {Visual} from './Visuals';
 import './surface.css';
+import './panel.css';
 
 const label=(n:number)=>n?'Variation '+n:'Original';
-type Editor=Pick<Audition,'target'|'versions'|'failure'|'applied'|'change'|'controls'>;
+type Editor=Pick<Audition,'target'|'versions'|'failure'|'applied'|'change'|'controls'|'begin'|'end'>;
 
-function Module({control:c,edit,step}:{
-  control:Control;edit:Editor;step:number;
+function Module({control:c,edit,step,held}:{
+  control:Control;edit:Editor;step:number;held:boolean;
 }) {
+  if(c.type==='Panel')return <section className="module" data-control="Panel" data-module={c.id} aria-label={c.label}>
+    {(c.solo||c.kind)&&<div className="module-heading">
+      <h2>{c.label}</h2><Solo label={c.label} targets={c.solo??[{kind:c.kind!,id:c.id}]}/>
+    </div>}
+    <Panel panel={c} bind={c.bind} label={c.label} edit={edit} held={held}/>
+  </section>;
   const {target,versions}=edit;
   const current=partValues(c,target);
   const copyable=versions.some(v=>!same(current,v.values));
@@ -40,13 +48,13 @@ function Module({control:c,edit,step}:{
   </section>;
 }
 
-export function CanvasContent({edit,spec,step}:{
-  edit:Editor;spec:CanvasSpec;step:number;
+export function CanvasContent({edit,spec,step,held=false,session}:{
+  edit:Editor;spec:CanvasSpec;step:number;held?:boolean;session?:string;
 }) {
   const {layout}=spec;
   const byId=new Map(edit.controls.map(c=>[c.id,c]));
   function render(node:CanvasLayout, i=0):ReactNode {
-    if(typeof node==='string')return <Module key={node} control={byId.get(node)!} edit={edit} step={step}/>;
+    if(typeof node==='string')return <Module key={node} held={held} control={byId.get(node)!} edit={edit} step={step}/>;
     if(node.type==='Text')return <p key={i} className="canvas-copy">{node.text}</p>;
     if(node.type==='Button')return <button key={i} className="patch" aria-pressed={same(node.patch,edit.target)}
       onClick={()=>edit.change(node.patch)}>{node.label}</button>;
@@ -56,7 +64,10 @@ export function CanvasContent({edit,spec,step}:{
       {node.children.map(render)}
     </div>;
   }
-  return layout?render(layout):<div className="auto-grid">{edit.controls.map(c=>render(c.id))}</div>;
+  return <>
+    {spec.panel&&<Panel key={session} panel={spec.panel} edit={edit} held={held}/>}
+    {layout?render(layout):<div className="auto-grid">{edit.controls.map(c=>render(c.id))}</div>}
+  </>;
 }
 
 export function Surface({edit,snapshot,step,held,passage,blocked}:{
@@ -94,7 +105,7 @@ export function Surface({edit,snapshot,step,held,passage,blocked}:{
           onPointerDownCapture={e=>edit.begin(e.pointerId)}
           onPointerUpCapture={e=>edit.end(e.pointerId)} onPointerCancelCapture={e=>edit.end(e.pointerId)}
           onLostPointerCapture={e=>edit.end(e.pointerId)}>
-          <CanvasContent edit={edit} spec={snapshot} step={step}/>
+          <CanvasContent edit={edit} spec={snapshot} step={step} held={held} session={snapshot.session}/>
         </div>
       </div>
     </div>

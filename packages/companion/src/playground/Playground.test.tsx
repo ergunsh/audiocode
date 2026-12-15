@@ -1,10 +1,15 @@
 import {fireEvent, render, screen, within} from '@testing-library/react';
-import {afterEach, expect, test, vi} from 'vitest';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {validSpec} from '../../../sdk/src/canvas';
 import {elements, elementsIn, examples, samples} from './catalog';
 import {Playground} from './Playground';
 
+beforeEach(() => {
+  vi.stubGlobal('matchMedia', () => ({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
+});
+
 afterEach(() => {
+  vi.unstubAllGlobals();
   history.replaceState(null,'','/');
   localStorage.clear();
   vi.restoreAllMocks();
@@ -32,6 +37,9 @@ test('gallery renders production editors and plots with isolated values and loca
   expect(loop).toHaveAttribute('aria-pressed','true');
   fireEvent.click(loop);
   expect(loop).toHaveAttribute('aria-pressed','false');
+  const panel = within(screen.getByRole('article',{name:'Panel · Controls'}));
+  expect(panel.getByTitle('Mix presets')).toHaveAttribute('sandbox','allow-scripts');
+  expect(panel.getByRole('slider')).toHaveAttribute('aria-valuetext','35 %');
   const buttons = within(screen.getByRole('article',{name:/Button ·/}));
   const mix = buttons.getByRole('slider');
   fireEvent.click(buttons.getByText('Washed out'));

@@ -38,11 +38,14 @@ test('empty workspace and candidate overflow are explicit results',async()=>{
 
 test('the public examples are all discoverable without evaluating their music',async()=>{
   const {readdir}=await import('node:fs/promises');
-  const expected=(await readdir('examples')).filter(path=>path.endsWith('.ts')).sort();
+  const standalone=(await readdir('examples')).filter(path=>path.endsWith('.ts'));
+  const expected=[...standalone,'double-take/song.ts','glasshouse/song.ts'].sort();
   const catalog=await discoverWorkspace('examples');
-  assert.equal(expected.length,29);
+  assert.equal(expected.length,31);
   assert.deepEqual(catalog.entries.map(row=>row.path),expected);
-  assert.equal(catalog.scannedFiles,expected.length);
+  // Two panel helpers and two compiled processors are scanned alongside the scores.
+  assert.equal(catalog.scannedFiles,expected.length+4);
+  await assert.rejects(discoverWorkspace('examples/glasshouse/glass.dsp.ts'),{code:'INVALID_PROJECT_EXPORT'});
 });
 
 async function workspaceFixture() {

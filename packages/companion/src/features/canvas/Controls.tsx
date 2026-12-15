@@ -1,7 +1,7 @@
 import { nestedToFlat, resolveElementProps, validateSpec } from '@json-render/core';
 import { createArea, definePrimitive } from '@ui-sdk/core';
 import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react';
-import { keysFor, type Control, type Values } from '../../../../sdk/src/canvas';
+import { keysFor, type NativeControl as Control, type Values } from '../../../../sdk/src/canvas';
 import { Knobs, SingleKnob } from './Knobs';
 import { Solo } from './Solo';
 
@@ -17,7 +17,8 @@ export function describe(c: Control, v: Values) {
     const n = String(v[c.key]).replace(/0/g,'').length;
     return n + (n === 1 ? ' hit' : ' hits');
   }
-  return (c.type === 'Pad' ? [c.x, c.y] : [c.axis]).map(a => v[a.key] + ' ' + a.unit).join(' · ');
+  return (c.type === 'Pad' ? [c.x, c.y] : [c.axis]).map(a =>
+    a.unit==='norm' ? Number((Number(v[a.key])*100).toFixed(2))+'%' : v[a.key]+' '+a.unit).join(' · ');
 }
 
 // A contour of the two parameters, independent of playback and render latency.

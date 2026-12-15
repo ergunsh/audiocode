@@ -1,5 +1,6 @@
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import {servePanel} from '../sdk/src/dev/panel.ts';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
@@ -14,9 +15,10 @@ export default defineConfig({
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
         const origin = request.headers.origin;
-        if ((origin && origin !== 'http://127.0.0.1:5173') || request.headers['sec-fetch-site'] === 'cross-site') {
+        if ((origin && origin !== 'http://127.0.0.1:' + request.socket.localPort) || request.headers['sec-fetch-site'] === 'cross-site') {
           response.statusCode = 403; response.end('Cross-origin contributor request refused'); return;
         }
+        if (request.url === '/canvas-panel.html') return servePanel(response);
         next();
       });
     },

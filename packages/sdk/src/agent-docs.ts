@@ -7,6 +7,7 @@ import { AudioCodeError } from "./units.js";
 
 interface Family {
   id: string;
+  experimental?: boolean;
   summary: string;
   topic: string;
   examples: string[];
@@ -55,6 +56,7 @@ export async function readAgentDocs(): Promise<{ index: DocsIndex; manifest: Doc
     const ids = new Set<string>();
     for (const family of index.families) {
       if (typeof family.id !== "string" || ids.has(family.id) || typeof family.summary !== "string"
+        || (family.experimental !== undefined && typeof family.experimental !== "boolean")
         || !Array.isArray(family.symbols) || !family.symbols.every(name => typeof name === "string")
         || !Array.isArray(family.examples) || ![family.topic, ...family.examples].every(path => typeof path === "string" && Object.hasOwn(manifest.files, path))) throw new Error("invalid family schema");
       ids.add(family.id);
@@ -98,6 +100,11 @@ export async function lookupAgentDocs(topic?: string, search?: string): Promise<
   const family = index.families.find(f => f.id === topic);
   if (family) return { ok: true, ...identity, ...family, path: resolve(root, family.topic), content: await readFile(resolve(root, family.topic), "utf8"), examples: family.examples.map(path => resolve(root, path)) };
   const symbol = symbols.find(s => s.name === topic);
-  if (symbol) return { ok: true, ...identity, ...symbol, declarationPath: resolve(here, symbol.declaration), guidance: resolve(root, `topics/${symbol.family}.md`), note: "Declaration presence does not override the installed topic's supported-option limits." };
+  if (symbol) {
+    const owner = index.families.find(f => f.id === symbol.family)!;
+    return { ok: true, ...identity, ...symbol, ...(owner.experimental && {experimental: true}),
+      declarationPath: resolve(here, symbol.declaration), guidance: resolve(root, owner.topic),
+      note: "Declaration presence does not override the installed topic's supported-option limits." };
+  }
   throw new AudioCodeError("DOCS_NOT_FOUND", `unknown installed topic or export: ${topic}; run audiocode docs --search <text>, or audiocode docs limitations`);
 }

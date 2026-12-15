@@ -15,6 +15,11 @@ and audio plots. See [Window Seat](recipes/variations.ts) for a custom layout, t
 [four-knob sketch](recipes/knobs.ts) for one phrase or the
 [one-bar example](recipes/canvas.ts) for drums and bass.
 
+For custom audio processing or a reusable interface, try the experimental
+[Custom Rust effects and Canvas panels](topics/dsp.md) guide. Run
+`audiocode docs dsp --json` for two playable examples. Writing a processor
+requires Rust. Listening and changing the controls work without it.
+
 Choose an unused folder name based on the song title. For a song called
 Night Ferry, run `npx --yes --package=audiocode audiocode init night-ferry --json`
 or use the installed CLI with `audiocode init night-ferry --json`.

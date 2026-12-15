@@ -1,12 +1,12 @@
 import {useVariations} from './audition';
 import {fireEvent, render, screen} from '@testing-library/react';
 import {expect, test, vi} from 'vitest';
-import {keysFor, validSpec, validValues, type Control, type Values} from '../../../../sdk/src/canvas';
+import {keysFor, validSpec, validValues, type NativeControl, type Values} from '../../../../sdk/src/canvas';
 import {ControlView} from './Controls';
 
 const tone={key:'tone',label:'Tone',unit:'%',values:[0,25,50,75,100],low:'Felt',high:'Glass'};
 const pitch={key:'pitch',label:'Pitch',unit:'st',values:[-12,0,12],low:'Low',high:'High'};
-const group:Control={id:'keys',kind:'bus',label:'Keys',title:'Play with the keys',type:'Knobs',knobs:[tone,pitch]};
+const group:NativeControl={id:'keys',kind:'bus',label:'Keys',title:'Play with the keys',type:'Knobs',knobs:[tone,pitch]};
 const initial={tone:50,pitch:0};
 
 test('a knob group is bounded, fully bound and kept as one part',()=>{

@@ -59,6 +59,19 @@ for (const manifest of [viteManifest, rolldownManifest]) {
 // Including their notices is conservative and avoids guessing linker reachability.
 const cargo = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'engine/Cargo.toml'], { encoding: 'utf8' }));
 for (const pkg of cargo.packages.filter(pkg => pkg.source).sort((a, b) => a.id.localeCompare(b.id))) {
+  // These crates omit their workspace notices from the published archive.
+  // Pinned upstream revisions from .cargo_vcs_info.json:
+  // wasmi 50ac76771d631f642e8c4c61bf44c99546024461
+  // wasm-tools e66235859a6ec0502bf6f9dcc358953eda4cafcc
+  if (/^wasmi(_core|_collections|_ir)?$/.test(pkg.name) || pkg.name === 'wasmparser') {
+    const parser = pkg.name === 'wasmparser';
+    assert.equal(pkg.version, parser ? '0.228.0' : '0.46.0', 'review the pinned workspace notice');
+    const file = parser ? 'wasmparser-LICENSE-MIT' : 'wasmi-LICENSE-MIT';
+    const license = await readFile('third-party/' + file, 'utf8');
+    assert(license.includes('Permission is hereby granted'));
+    sections.push("## " + pkg.name + "@" + pkg.version + " (Rust) — " + file + "\n\n" + license);
+    continue;
+  }
   await notices(dirname(pkg.manifest_path), `${pkg.name}@${pkg.version} (Rust)`);
 }
 for (const [label, file] of [

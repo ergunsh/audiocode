@@ -9,6 +9,7 @@ use crate::dsp::eq::{self, EqEffectProcessor};
 use crate::dsp::limiter::{self, LimiterEnvelopeState};
 use crate::dsp::processor::{EffectProcessor, HistoryStorage, MAX_CHECKPOINT_STATE_BYTES};
 use crate::dsp::reverb::ReverbEffectProcessor;
+use crate::dsp::wasm;
 use crate::error::{EngineError, Result};
 use crate::ir::types::EffectIr;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,7 @@ enum RetainedEffect {
     Limiter(LimiterEnvelopeState),
     Delay(DelayEffectProcessor),
     Reverb(Box<ReverbEffectProcessor>),
+    Wasm(Box<wasm::Processor>),
     Distortion(Box<distortion::DistortionState>),
 }
 
@@ -70,6 +72,16 @@ fn stereo_history_bytes_bound(frames: usize, storage: HistoryStorage) -> Result<
 }
 
 impl RetainedAuditionChain {
+    pub(crate) fn adopt_parameters(&mut self, candidate: &mut Self) {
+        for (old, new) in self.stages.iter_mut().zip(&mut candidate.stages) {
+            if let (RetainedEffect::Wasm(p), RetainedEffect::Wasm(next)) =
+                (&mut old.effect, &mut new.effect)
+            {
+                p.adopt_parameters(next);
+            }
+        }
+    }
+
     pub(crate) fn initialize(&mut self, frame: usize) -> Result<()> {
         if frame > i64::MAX as usize {
             return Err(EngineError::new(
@@ -84,6 +96,7 @@ impl RetainedAuditionChain {
                 RetainedEffect::Limiter(processor) => processor.initialize(frame)?,
                 RetainedEffect::Delay(processor) => processor.initialize(frame)?,
                 RetainedEffect::Reverb(processor) => processor.initialize(frame)?,
+                RetainedEffect::Wasm(p) => p.initialize()?,
                 RetainedEffect::Distortion(processor) => processor.initialize(frame)?,
             }
         }
@@ -185,6 +198,29 @@ impl RetainedAuditionChain {
                     let tail = processor.tail_frames();
                     (RetainedEffect::Reverb(Box::new(processor)), 0, tail, bytes)
                 }
+                EffectIr::Wasm(spec) => {
+                    let bytes = wasm::WORKSPACE;
+                    if let Some(reservation) = &mut reservation {
+                        reservation.reserve(bytes)?;
+                    }
+                    workspace_bytes_bound = workspace_bytes_bound
+                        .checked_add(bytes)
+                        .filter(|n| *n <= 64 * 1024 * 1024)
+                        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "DSP workspace limit"))?;
+                    let processor = wasm::Processor::new(spec)?;
+                    let bound = processor
+                        .state_bytes_bound(storage)
+                        .checked_add(controls)
+                        .ok_or_else(|| {
+                            EngineError::new("RESOURCE_LIMIT", "DSP controls are too large")
+                        })?;
+                    (
+                        RetainedEffect::Wasm(Box::new(processor)),
+                        0,
+                        wasm::tail_frames(spec, sample_rate)?,
+                        bound,
+                    )
+                }
                 EffectIr::Distortion(_) => {
                     let processor = distortion::DistortionState::new(
                         &effect,
@@ -212,6 +248,7 @@ impl RetainedAuditionChain {
                 RetainedEffect::Limiter(_) => {}
                 RetainedEffect::Delay(p) => p.bind_seed(seed)?,
                 RetainedEffect::Reverb(p) => p.bind_seed(seed)?,
+                RetainedEffect::Wasm(p) => p.bind_seed(seed)?,
                 RetainedEffect::Distortion(p) => p.bind_seed(seed)?,
             }
             let input_latency =
@@ -335,7 +372,8 @@ impl RetainedAuditionChain {
                     RetainedEffect::Limiter(processor) => ("limiter-envelope", Some(processor.checkpoint())),
                     RetainedEffect::Delay(processor) => (processor.kind(), Some(processor.checkpoint())),
                     RetainedEffect::Reverb(processor) => (processor.kind(), Some(processor.checkpoint())),
-                    RetainedEffect::Distortion(processor) => ("distortion", Some(processor.checkpoint())),
+                    RetainedEffect::Wasm(p) => ("wasm-v1",Some(p.checkpoint())),
+                RetainedEffect::Distortion(processor) => ("distortion", Some(processor.checkpoint())),
                 };
                 StageCheckpoint {
                     index,
@@ -393,6 +431,7 @@ impl RetainedAuditionChain {
                 (RetainedEffect::Limiter(processor), "limiter-envelope", Some(state)) => {
                     processor.restore_checkpoint(&state, frame)?
                 }
+                (RetainedEffect::Wasm(p), "wasm-v1", Some(state)) => p.restore(&state)?,
                 (RetainedEffect::Distortion(processor), "distortion", Some(state)) => {
                     processor.restore(&state, frame)?;
                 }
@@ -476,6 +515,7 @@ impl Stage {
             RetainedEffect::Limiter(_) => "effect.limiter",
             RetainedEffect::Delay(_) => "effect.delay",
             RetainedEffect::Reverb(_) => "effect.reverb",
+            RetainedEffect::Wasm(_) => "effect.wasm-v1",
             RetainedEffect::Distortion(_) => "effect.distortion",
         });
         let frames = audio.frames();
@@ -517,6 +557,10 @@ impl Stage {
                     stage.input_latency,
                 )?;
                 true
+            }
+            RetainedEffect::Wasm(p) => {
+                p.process(audio, absolute_start, stage.input_latency, stage.active_end)?;
+                false
             }
             RetainedEffect::Distortion(processor) => {
                 if let Some(workspace) = &mut stage.distortion_workspace {

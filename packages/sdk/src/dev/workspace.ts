@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, opendir, readFile, realpath } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import ts from 'typescript';
+import { isDspArtifact } from '../dsp-build.js';
 import { AudioCodeError } from '../units.js';
 
 export const WORKSPACE_LIMITS = Object.freeze({files:4096,candidates:512,depth:32,directories:1024,entries:16384,sourceBytes:2*1024*1024,evaluations:2,listeners:8});
@@ -69,7 +70,11 @@ export async function discoverWorkspace(input:string=process.cwd()):Promise<Work
       const rel=relative(root,path).split('\\').join('/');
       let error:WorkspaceEntry['error'];
       if(stat.size>WORKSPACE_LIMITS.sourceBytes)error={code:'RESOURCE_LIMIT',message:'source exceeds 2 MiB scan limit'};
-      else if(path!==explicit&&!isProjectCandidate(path,await readFile(path,'utf8')))continue;
+      else {
+        const source=await readFile(path,'utf8');
+        // Generated processors export bytecode by default, not a playable score.
+        if(isDspArtifact(source)||(path!==explicit&&!isProjectCandidate(path,source)))continue;
+      }
       if(entries.length===WORKSPACE_LIMITS.candidates)throw new AudioCodeError('RESOURCE_LIMIT',`workspace exceeds ${WORKSPACE_LIMITS.candidates} candidates`);
       entries.push(Object.freeze({id:entryId(rel),path:rel,filename:child.name,folder:dirname(rel)==='.'?'':dirname(rel),status:error?'error':'candidate',...(error?{error}:{})}));
     }

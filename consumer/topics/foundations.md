@@ -78,7 +78,9 @@ a `songTitle`. An optional `takeNote` can explain what to listen for.
 
 Export `auditionCanvas: AuditionCanvas<typeof initial>` with `initial`,
 `controls` and a synchronous deterministic `preview(values)` that builds an
-ordinary AudioCode project. Default-export `auditionCanvas.preview(initial)`.
+ordinary AudioCode project. The default export is the score heard on
+Original and used for rendering. Share a `score(values)` function between
+`preview: score` and `export default score(initial)` to keep both in sync.
 The score maps controls to musical behavior. One gesture can change several
 instruments, harmonies and rhythms. Preserve IDs, routing, timing and anything
 the listener wants fixed. Check combinations through native audio.
@@ -105,13 +107,18 @@ its own sound. Individual MultiSelect options can have their own `solo` lists.
   in the score. For an editable melody, include a level called `Rest` or
   `–` and emit no note for that index. Clicking a note again or pressing
   Delete on its column selects that rest. Curves keep every point.
+- An experimental [`Panel`](dsp.md#reuse-a-panel) adds a custom view of existing
+  controls. Its `bind` maps local names to score keys, such as
+  `{wear: "pianoWear"}`. Reuse the same HTML with different bindings. Each
+  instance takes one control slot and adds no keys to `initial`. Mount its
+  ID alongside the standard controls in any `Row` or `Stack`.
 
 The default layout places all controls together. Optionally set `layout` to
 a tree of `Row` and `Stack` nodes with `children` and an optional `title`.
 Mount each control once by its ID string. Add `{type:"Text", text:"…"}` or
 `{type:"Button", label:"Night train", patch:{motion:100, pulse:1}}` for prose
 and presets. Patches change only the supplied keys. Use at most 64 nodes
-and six levels below the root. The browser accepts data only.
+and six levels below the root. Layout nodes contain data only.
 
 Place a view next to the choice it helps the listener make. For a change
 to the song structure, use `{type:"Arrangement"}` so they can loop the
@@ -153,3 +160,22 @@ Acknowledge the chosen receipt with
 `audiocode canvas <file> --session <uuid> --ack --json`. Only update the
 score when requested. Reconcile `kept` against the current score, preserve
 unrelated edits and listen again. The temporary listening mix stays separate.
+
+### Design a custom panel
+
+Start with the standard controls. Add an [experimental custom panel](dsp.md#reuse-a-panel)
+when a gesture or a picture helps the listener understand the sound. Match
+the surrounding Canvas in both light and dark mode. The local companion
+provides these CSS variables inside the panel.
+
+- Use `--paper` or `--soft` for a neutral surface, `--line` or `--edge`
+  for fine dividers, `--ink` for labels and `--dim` for secondary text.
+- Reserve the companion blue (`--signal`) for a handle, focus ring or
+  selected point. Use `--active` for active text and `--wash` for a subtle
+  selection background. Show state with shape or position as well as color.
+- Keep labels short. Inherit the 13 px system font and use `<output>`
+  for 12 px monospaced values. Leave space around the gesture. Avoid colored
+  backdrops, decorative gradients and competing accent colors.
+- Use the variables directly in CSS or SVG so changing appearance updates
+  the panel. Check both themes, a narrow window and keyboard access through
+  the standard controls. Glasshouse pairs a blue handle with neutral strings.

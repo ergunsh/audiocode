@@ -77,6 +77,12 @@ try {
  assert.equal(await stat(join(target,'.audio/dev-instance')).catch(()=>null),null);
  mark('ready-first-preview-ordered-before-audition-preserves-source-no-server');
  const projectCli=join(target,'node_modules/audiocode/dist/cli.js');
+ const readme=await readFile(join(target,'README.md'),'utf8');
+ assert.match(readme,/experimental custom DSP requires Rust/);
+ assert.match(readme,/wasm32-unknown-unknown target/);
+ const dsp=JSON.parse(await run(process.execPath,[projectCli,'docs','dsp','--json'],target));
+ assert.equal(dsp.experimental,true);
+ mark('starter-docs-identify-experimental-rust-prerequisite');
  report.project=target; report.identities={build:ready.buildIdentity,docs:ready.docIdentity};
  for(const script of ['check','build','export','docs']) await run('npm',['run',script],target);
  const render=async(extra={})=>JSON.parse(await run(process.execPath,[projectCli,'render','master','audiocode.project.ts','--intent','export','--quality','final','--encoding','wav-pcm24','--json'],target,0,extra));
