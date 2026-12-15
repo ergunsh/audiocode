@@ -6,33 +6,6 @@ The native engine renders the score and exports a stereo 24-bit WAV on request.
 
 [Try Canvas](https://audiocode.dev/#listen) · [Read the docs](https://audiocode.dev/docs/)
 
-## Try the Rust experiment
-
-An agent can write a stereo processor in Rust and
-connect its parameters to knobs or a custom Canvas panel. AudioCode compiles
-the processor to WebAssembly and runs it inside the native engine. The
-extension point is a bus or master effect. The score still defines each
-instrument in TypeScript.
-
-Build AudioCode from source with the [commands below](#build-from-source).
-The npm release and the standard agent setup use AudioCode 0.1.3, which
-doesn't include this experiment.
-
-From the built checkout, run one example and press **Play**.
-
-```sh
-node dist/cli.js dev examples/glasshouse/song.ts
-```
-
-Drag across the strings to change the pitch and up to lengthen the ring.
-For two independent tape decks, try
-`node dist/cli.js dev examples/double-take/song.ts` instead.
-
-The examples include compiled processors. To write a new one, run
-`rustup target add wasm32-unknown-unknown` and follow the
-[Rust and Canvas guide](consumer/topics/dsp.md). Agents can read the same
-guide with `node dist/cli.js docs dsp --json`.
-
 ## Start with your agent
 
 **Only run projects you trust.** Building, previewing or rendering a local

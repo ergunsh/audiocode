@@ -37,7 +37,12 @@ or add a deliberate limiter. No hidden normalization.
 delayFx time Ms/Beats, feedback Norm, mix Norm; damping zero and mono default.
 Feedback one requires a finite maxTail unless exact dry bypass. Reverb requires
 size/decay/damping/mix; predelay zero; maxTail optional. Distortion kinds soft,
-tape,tube,transistor,fold; mix defaults one. No fx.room/plate/hall helpers.
+tape, tube, transistor and fold. The default mix is one. For tape saturation,
+try `distortion({ kind: "tape", drive: norm(.4), mix: norm(.6) })`.
+No fx.room/plate/hall helpers.
+
+If the built-in effects cannot produce the sound, see
+[experimental custom DSP](dsp.md) with `audiocode docs dsp --json`.
 
 ## Automation
 
@@ -64,56 +69,3 @@ and at most 1800000 ms throughout the proven trajectory. Automatic tails use the
 worst admitted delay/feedback; over-one-hour automatic tails require a finite
 maxTail. Moving rooms admit their ring/control/checkpoint storage before audio.
 Literal and control.constant size/decay preserve existing static PCM.
-
-## Write a Rust effect
-
-**Experimental.** For a processor outside the built-in set, see
-[Custom Rust effects and Canvas panels](dsp.md) or run `audiocode docs dsp --json`.
-The guide walks through a soft clipper, a listening interface and WAV export.
-Keep the source and generated artifact together and pin the AudioCode version.
-
-### Set up the authoring machine
-
-Writing or rebuilding custom DSP requires a Rust compiler with 2024 edition
-support and the `wasm32-unknown-unknown` target. Follow the
-[setup instructions](dsp.md#build-a-soft-clipper). Playback and WAV export
-use the compiled `.dsp.ts` file and require only AudioCode.
-
-### Try Glasshouse
-
-The paths from `audiocode docs mixing --json` include two complete examples.
-[Play a finished example](dsp.md#play-a-finished-example) to hear either
-one without compiling Rust. To change Glasshouse's algorithm, edit `glass.rs`
-in your copy and run this command from the same directory.
-
-```sh
-audiocode dsp glass.rs --params pitch,ring,light,mix --pages 1 --json
-```
-
-### Use the effect in a score
-
-`defineEffect` returns a factory. Give independent instances stable IDs and
-use them in ordinary bus, send or master chains. For example, Glasshouse's
-`glass` factory can process the same phrases twice with different tunings.
-
-```ts
-const chimes = bus({
-  id: "chimes", input: phrases,
-  chain: [
-    glass({pitch: hz(220)}).id("near"),
-    glass({pitch: hz(330), mix: norm(.2)}).id("far"),
-  ],
-});
-```
-
-Route `chimes` to the master as usual. Each placement owns its own memory.
-
-### Add listener controls
-
-Use a [Listening Canvas](foundations.md#listening-canvas) for the score.
-Standard controls own the values. A custom `Panel` can bind to those values
-alongside the knobs. In Double Take, `bind: {wear: "pianoWear", drift: "pianoDrift"}`
-connects the first tape deck to the piano. A second instance uses the same
-local names for the drums. Both use `preview: score` and the score starts
-from `export default score(initial)`. See [how to reuse a panel](dsp.md#reuse-a-panel)
-and follow the [panel design guidance](foundations.md#design-a-custom-panel).

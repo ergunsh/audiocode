@@ -50,7 +50,11 @@ async function heardRevision(mark){
 async function play(recipe,run){
   session=recipe+"-"+process.pid;
   const copy=resolve(out,recipe+"-project");
-  await cp("dist/agent-docs/recipes/"+recipe,copy,{recursive:true});
+  const source=resolve("dist/agent-docs/recipes",recipe);
+  if(recipe.endsWith(".ts")){
+    await mkdir(copy,{recursive:true});
+    await cp(source,resolve(copy,"song.ts"));
+  }else await cp(source,copy,{recursive:true});
   const server=await startWorkspaceServer({path:resolve(copy,"song.ts"),open:false});
   try{
     await browser("open",server.browserUrl).catch(()=>{throw Error("Could not open private player");});
@@ -72,6 +76,28 @@ async function play(recipe,run){
     await server.close();
   }
 }
+
+await play("echo-panel.ts",async copy=>{
+  const feedback=`parseFloat(document.querySelector('[role=slider][aria-label=Feedback]').getAttribute("aria-valuetext"))`;
+  const setting=value=>waitFor(`${feedback}===${value} && !document.querySelector('.capture').disabled`);
+  await setting(30);
+  const {x,y,width,height}=await evaluate('document.querySelector(".project-panel").getBoundingClientRect().toJSON()');
+  const mark=await evaluate('window.__productionBrowserObserver.mark("echo")');
+  // Select the longest of the five decay shapes in the sandboxed frame.
+  await browser("mouse","move",String(Math.round(x+width*.9)),String(Math.round(y+height/2)));
+  await browser("mouse","down","left");
+  await browser("mouse","up","left");
+  await setting(60);
+  const heard=await heardRevision(mark);
+  await browser("focus",'[role=slider][aria-label=Feedback]');
+  await browser("press","ArrowDown");
+  await setting(45);
+  await browser("click",".capture");
+  await waitFor('document.querySelector(".versions").innerText.includes("Variation 1")');
+  const result=await promisify(execFile)(process.execPath,["dist/cli.js","canvas",resolve(copy,"song.ts"),"--json"]);
+  assert.deepEqual(JSON.parse(result.stdout).receipt.kept,{snareFeedback:45});
+  console.log({builtInDelay:true,heard,saved:true});
+});
 
 await play("glasshouse",async()=>{
   const box=await evaluate(`(()=>{

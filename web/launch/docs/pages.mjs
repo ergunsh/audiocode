@@ -24,8 +24,11 @@ const sections = {
     controls: 'Controls and automation',
     samples: 'Samples and clips',
     mixing: 'Mixing and effects',
-    dsp: 'Rust effects (experimental)',
     execution: 'Export and analysis',
+  },
+  'Experimental': {
+    dsp: 'Custom audio processors',
+    panels: 'Custom Canvas panels',
   },
   'Reference': {
     api: 'TypeScript API',
@@ -49,10 +52,6 @@ const recipes = {
     'knobs.ts': 'After the Last Train · four knobs',
     'variations.ts': 'Window Seat · variations',
   },
-  'Experimental Rust effects': {
-    glasshouse: 'Glasshouse · resonant strings',
-    'double-take': 'Double Take · tape decks',
-  },
   'Sample-based tracks': {
     'stock.ts': 'Side Street · jazz house',
     'tide.ts': 'Neap Tide · ambient',
@@ -70,7 +69,14 @@ const recipes = {
     'reference.mjs': 'Reference audio helpers',
   },
 };
-const titles = Object.assign({}, ...Object.values(recipes));
+const guideRecipes = {
+  dsp: {
+    glasshouse: 'Glasshouse · resonant strings',
+    'double-take': 'Double Take · tape decks',
+  },
+  panels: { 'echo-panel.ts': 'Afterimage · echo shapes' },
+};
+const titles = Object.assign({}, ...Object.values(recipes), ...Object.values(guideRecipes));
 const fence = (lang, text) => `\n\n\`\`\`${lang}\n${text.trimEnd()}\n\`\`\`\n`;
 // A processor, its generated module, the panel and the score form one recipe.
 const recipeKey = path => path.startsWith('recipes/') ? path.split('/')[1] : path;
@@ -97,10 +103,10 @@ async function quickStart() {
   return (await read('web/launch/docs/start.md')).replace('{{prompt}}', prompt[1]).replace('{{setup}}', setup[1]);
 }
 
-async function recipe(file, examples) {
-  const files = examples.filter(path => recipeKey(path) === file);
+async function recipe(file, examples = []) {
+  const files = examples.filter(path => path.startsWith(`recipes/${file}/`));
   if (files.length) {
-    let body = `# ${titles[file]}\n\nFollow the [Rust setup](/docs/dsp/#play-a-finished-example) to copy the \`${file}\` folder, including its compiled processor.`;
+    let body = `# ${titles[file]}\n\nFollow the [DSP guide](/docs/dsp/#play-a-finished-example) to copy the \`${file}\` folder, including its compiled processor.`;
     body += fence('sh', `npx --no-install audiocode dev ${file}/song.ts --reuse`);
     for (const path of files) {
       if (path.endsWith('.dsp.ts')) continue;
@@ -137,8 +143,8 @@ export async function collectPages() {
   const pages = [];
   for (const [section, entries] of Object.entries(sections)) {
     for (const [slug, label] of Object.entries(entries)) {
-      const add = (markdown, child = '', name = label) => {
-        const path = child ? slug + '/' + child : slug;
+      const add = (markdown, child = '', name = label, directory = slug) => {
+        const path = child ? directory + '/' + child : slug;
         const url = path ? `/docs/${path}/` : '/docs/';
         pages.push({ section, label: name, parent: child && slug, url, markdown });
       };
@@ -148,7 +154,9 @@ export async function collectPages() {
         const groups = Object.entries(recipes).map(([group, list]) =>
           `## ${group}\n\n` + Object.keys(list).map(file => '- ' + recipeLink(file)).join('\n'));
         add('# Recipes\n\nTry a complete score in your project or borrow a single technique.\n\n' + groups.join('\n\n'));
-        for (const [file, name] of Object.entries(titles)) add(await recipe(file, topics.get('dsp').examples), parse(file).name, name);
+        for (const list of Object.values(recipes)) {
+          for (const [file, name] of Object.entries(list)) add(await recipe(file), parse(file).name, name);
+        }
       } else if (slug === 'api') {
         const groups = families.filter(f => f.symbols.length);
         const links = groups.map(f => `- [${labels[f.id]}](/docs/api/${f.id}/) — ${f.summary}`);
@@ -168,6 +176,10 @@ export async function collectPages() {
         if (topic?.symbols.length) links.push(`[TypeScript API](/docs/api/${slug}/)`);
         if (links.length) body += '\n## Related examples\n\n' + links.map(link => '- ' + link).join('\n');
         add(body);
+        // Keep stable recipe URLs while nesting these examples under their own guide.
+        for (const [example, name] of Object.entries(guideRecipes[slug] ?? {})) {
+          add(await recipe(example, topic.examples), parse(example).name, name, 'recipes');
+        }
       }
     }
   }

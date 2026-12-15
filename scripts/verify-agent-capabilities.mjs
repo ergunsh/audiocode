@@ -39,7 +39,8 @@ try {
  const beforeHelp=(await readdir(root)).sort();
  const dspHelp=await call(['dsp','--help']);
  assert.equal(dspHelp.experimental,true);
- assert.match(dspHelp.guidance,/rustc.*wasm32-unknown-unknown/);
+ assert.match(dspHelp.guidance,/audiocode docs dsp --json/);
+ assert.doesNotMatch(JSON.stringify(await call(['--help'])),/\bRust\b|wasm32|\.rs\b/i);
  for(const args of [[],['--help'],['-h'],['help','init'],['init','unused-folder','--help'],['render','--help'],['dev','--help'],['progress','--help']]) {
   const h=await call(args); assert.equal(h.ok,true); assert.match(h.usage,/audiocode/);
  }
@@ -55,12 +56,35 @@ try {
   for(const match of topic.content.matchAll(/\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\)/g)) if(!/^[a-z]+:/.test(match[1])) await readFile(resolve(topic.path,'..',match[1]));
  }
  mark('offline-list-topics-recipe-links-budget-no-project-evaluation');
+ const processorDetails=/\bRust\b|wasm32|WebAssembly|\.rs\b|\.dsp\.ts|Glasshouse|Double[ -]Take/i;
+ assert.doesNotMatch(JSON.stringify(index.index),processorDetails);
+ assert.doesNotMatch(await readFile(index.entry,'utf8'),processorDetails);
+ const mixing=await call(['docs','mixing']);
+ assert.doesNotMatch(JSON.stringify(mixing),processorDetails);
+ assert.match(mixing.content,/docs dsp --json/);
  const guide=await call(['docs','dsp']);
  assert.equal(guide.experimental,true);
  assert.match(guide.content,/\*\*Experimental\.\*\*/);
  assert.equal(guide.content,await readFile(join(installed,'consumer/topics/dsp.md'),'utf8'));
  assert.equal(guide.examples.length,8);
- assert((await call(['docs','--search','panel'])).matches.some(m=>m.name==='dsp'));
+ assert.match(guide.content,/wasm32-unknown-unknown/);
+ assert.match(guide.content,/dsp glass\.rs --params pitch,ring,light,mix/);
+ const panels=await call(['docs','panels']);
+ assert.equal(panels.experimental,true);
+ assert.equal(panels.content,await readFile(join(installed,'consumer/topics/panels.md'),'utf8'));
+ assert.doesNotMatch(JSON.stringify(panels),processorDetails);
+ assert.deepEqual(panels.examples,[join(docs,'recipes/echo-panel.ts')]);
+ assert.match((await call(['docs','foundations'])).content,/docs panels --json/);
+ for (const [query,expected] of [
+   ['distortion','mixing'], ['tape saturation','mixing'],
+   ['dsp','dsp'], ['custom effect','dsp'], ['custom DSP','dsp'], ['Rust','dsp'], ['WebAssembly','dsp'],
+   ['panel','panels'], ['custom panel','panels'], ['custom Canvas panel','panels'],
+ ]) {
+   const topics=(await call(['docs','--search',query])).matches.filter(m=>m.kind==='topic');
+   assert.equal(topics[0]?.name,expected,query);
+   if(expected!=='mixing') assert.equal(topics[0].experimental,true,query);
+   if(expected==='panels') assert(!topics.some(m=>m.name==='dsp'),query);
+ }
  const definition=await call(['docs','defineEffect']);
  assert.equal(definition.experimental,true);
  assert.equal(definition.guidance,guide.path);
@@ -186,6 +210,11 @@ try {
  const withoutRust=async(args,expected=0)=>JSON.parse(
    await run(process.execPath,[cli,...args],root,expected,{...env,PATH:join(root,'absent-bin')})
  );
+ await cp(panels.examples[0],join(root,'echo-panel.ts'));
+ const echo=await withoutRust(['render','master','echo-panel.ts','--intent','export','--summary','--json']);
+ assert.equal(echo.measurements.clipping.samples,0);
+ assert.equal(echo.measurements.peak.sample.status,'ok');
+ mark('standalone-panel-with-built-in-delay');
  const artifact=join(root,'glasshouse/glass.dsp.ts');
  const beforeBuild=await readFile(artifact,'utf8');
  const missing=await withoutRust(['dsp','glasshouse/glass.rs','--params','pitch,ring,light,mix','--pages','1','--json'],1);
@@ -209,7 +238,7 @@ try {
  `);
  mark('installed-reusable-panel-keys-and-export');
  await writeFile(join(root,'tsconfig.json'), JSON.stringify({
-  files:['double-take/usage.ts','glasshouse/usage.ts'],
+  files:['echo-panel.ts','double-take/usage.ts','glasshouse/usage.ts'],
   compilerOptions: { target:'ES2022', module:'NodeNext', moduleResolution:'NodeNext', strict:true, allowImportingTsExtensions:true,
     noEmit:true, allowJs:true, checkJs:true, types:['node'] },
   include:[...scores,'answer.ts','sketch.ts','groove.ts','groove-and-echo.ts','sound.ts','samples.ts','progression.ts','palette.ts','audition.mjs','passage.mjs'],

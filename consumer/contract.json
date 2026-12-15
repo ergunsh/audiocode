@@ -1,5 +1,5 @@
 {
   "schemaVersion": 1,
   "exportDeclarations": "sha256:dcdf205a0b385248d6e007c13175ead82c60e2123a87e25e9fde79775dcaf45e",
-  "review": "Experimental defineEffect belongs to the dsp topic. AuditionCanvas marks the optional HTML panel as experimental. Panel bindings target existing score keys. See topics/dsp.md, Double Take and Glasshouse."
+  "review": "Experimental defineEffect belongs to the dsp topic. AuditionCanvas remains in foundations. Its optional HTML panel and bound views of existing score keys are documented in the experimental panels topic."
 }

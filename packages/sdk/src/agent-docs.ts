@@ -24,6 +24,12 @@ interface DocsManifest {
 }
 const here = dirname(fileURLToPath(import.meta.url));
 const docsRoot = resolve(here, "agent-docs");
+// Keep alternate names searchable without putting toolchains in the topic summaries.
+const searchTerms: Record<string, readonly string[]> = {
+  dsp: ["custom effects", "custom audio effects", "custom processors", "custom DSP", "custom distortion",
+    "custom tape saturation", "Rust", "WebAssembly", "Wasm", "Glasshouse", "Double Take"],
+  panels: ["custom panels", "HTML panels", "custom UI", "CanvasPanel", "panel bindings"],
+};
 const safePath = (path: string): boolean => /^[A-Za-z0-9_.\/-]+$/.test(path)
   && !path.startsWith("/") && !path.split("/").some(part => part === ".." || part === "");
 
@@ -85,18 +91,27 @@ export async function lookupAgentDocs(topic?: string, search?: string): Promise<
   const { index, manifest, symbols, root } = await readAgentDocs();
   const identity = { schemaVersion: 1, packageVersion: manifest.packageVersion, buildIdentity: manifest.buildIdentity, docIdentity: manifest.docIdentity };
   if (search !== undefined) {
-    const query = search.toLowerCase();
+    const query = search.trim().toLowerCase();
     const recipes = stockRecipes.filter(r => `${r.title} ${r.tags}`.toLowerCase().includes(query));
+    // A named topic or API should precede an incidental match in a recipe's tags.
+    const topics = index.families.flatMap(f => {
+      if (f.id === query) return [{ family: f, rank: 0 }];
+      if (`${f.id} ${f.summary} ${f.symbols.join(" ")}`.toLowerCase().includes(query)) return [{ family: f, rank: 1 }];
+      if (searchTerms[f.id]?.some(term => term.toLowerCase().includes(query))) return [{ family: f, rank: 2 }];
+      if (recipes.some(r => f.examples.includes(`recipes/${r.file}`))) return [{ family: f, rank: 3 }];
+      return [];
+    }).sort((a, b) => a.rank - b.rank);
     const matches = [
-      ...index.families.filter(f =>
-        `${f.id} ${f.summary} ${f.symbols.join(" ")}`.toLowerCase().includes(query)
-        || recipes.some(r => f.examples.includes(`recipes/${r.file}`))
-      ).map(f => ({ kind: "topic", name: f.id, summary: f.summary })),
+      ...topics.map(({ family: f }) => ({ kind: "topic", name: f.id, summary: f.summary, ...(f.experimental && { experimental: true }) })),
       ...symbols.filter(s => s.name.toLowerCase().includes(query)).map(s => ({ kind: "symbol", name: s.name, family: s.family })),
     ];
     return { ok: true, ...identity, matches: matches.slice(0, 20), total: matches.length, truncated: matches.length > 20 };
   }
-  if (!topic) return { ok: true, ...identity, root, entry: resolve(root, "README.md"), index };
+  if (!topic) {
+    // Only list standalone recipes here. Multi-file projects need their guide's copy instructions.
+    const families = index.families.map(f => ({ ...f, examples: f.examples.filter(path => dirname(path) === "recipes") }));
+    return { ok: true, ...identity, root, entry: resolve(root, "README.md"), index: { ...index, families } };
+  }
   const family = index.families.find(f => f.id === topic);
   if (family) return { ok: true, ...identity, ...family, path: resolve(root, family.topic), content: await readFile(resolve(root, family.topic), "utf8"), examples: family.examples.map(path => resolve(root, path)) };
   const symbol = symbols.find(s => s.name === topic);

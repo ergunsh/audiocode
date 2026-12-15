@@ -102,7 +102,7 @@ export function renderCanvas(props){
   const key=props.track.title;
   const {control,presets}=props.track.panel;
   editor.render(<div key={key} data-editor={control.type}>
-    <ControlView control={control} values={props.sound} change={props.adjust} step={-1}/>
+    <ControlView control={control} initial={props.variant.values} values={props.sound} change={props.adjust} step={-1}/>
     {presets&&<div className="accents">
       {presets.map(({label,patch})=><button key={label} aria-pressed={sameSound(patch,props.sound)}
         onClick={()=>props.adjust(patch)}>{label}</button>)}

@@ -72,7 +72,7 @@ const commandUsage: Readonly<Record<string, string>> = {
   guidance: "audiocode guidance [plan|apply|rollback] [directory] [--expect planId] [--skill directory] [--json]",
   cache: "audiocode cache [clean [--dry-run]] [--json]",
   check: "audiocode check [tsconfig.json] [--json]",
-  dsp: "audiocode dsp <effect.rs> --params key[,key...] [--pages number] [--json]",
+  dsp: "audiocode dsp <source> --params key[,key...] [--pages number] [--json]",
   build: "audiocode build [project.ts] [--json]",
   render: "audiocode render <target> [project.ts] [--intent preview|analysis|inspection|export] [--quality preview|final] [--encoding wav-f32|wav-pcm24] [--sample-rate 44100|48000|96000] [--range all|seconds:start..end] [--tail auto|truncate|ms:duration] [--seed integer] [--summary] [--json]",
   dev: "audiocode dev [file-or-directory] [--reuse] [--no-open] [--port number] [--watch path ...] [--json]",
@@ -88,7 +88,7 @@ function help(command?: string): unknown {
     ...(command ? { usage: commandUsage[command] } : { usage: "audiocode <command> [options]", commands: commandUsage }),
     ...(command === "dsp" ? {
       experimental: true,
-      guidance: "Experimental. Compiling a processor requires rustc with the wasm32-unknown-unknown target. Run audiocode docs dsp --json for setup and playable examples.",
+      guidance: "Experimental custom audio processors. Run audiocode docs dsp --json for source requirements, setup and playable examples.",
     } : {
       guidance: "Use audiocode docs --json for installed topics and recipes. Help never evaluates a project, starts a server or creates files.",
     }),

@@ -34,7 +34,7 @@ const text = (x: string, n: number) => typeof x === "string" && x.trim() && x.le
 
 /**
  * Bind an audiocode dsp artifact to typed, automatable parameters.
- * @experimental Keep the Rust source and generated artifact together. See audiocode docs dsp.
+ * @experimental Keep the processor source and generated artifact together. See audiocode docs dsp.
  */
 export function defineEffect<const K extends string, P extends Record<NoInfer<K>, Parameter>>(
   artifact: { readonly keys: readonly K[]; readonly wasm: string },

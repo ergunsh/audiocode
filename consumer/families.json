@@ -111,27 +111,20 @@
   },
   {
     "id": "mixing",
-    "summary": "Buses, sends, built-in effects, automation and experimental Rust DSP",
+    "summary": "Buses, sends, built-in effects including distortion and tape saturation, and automation",
     "modules": [
       "mix"
     ],
     "examples": [
       "recipes/groove.ts",
-      "recipes/glasshouse/song.ts",
-      "recipes/glasshouse/glass.rs",
-      "recipes/glasshouse/glass.dsp.ts",
-      "recipes/glasshouse/panel.ts",
-      "recipes/double-take/song.ts",
-      "recipes/double-take/oxide.rs",
-      "recipes/double-take/oxide.dsp.ts",
-      "recipes/double-take/reels.ts"
+      "recipes/palette.ts"
     ],
     "topic": "topics/mixing.md"
   },
   {
     "id": "dsp",
     "experimental": true,
-    "summary": "Experimental custom Rust effects, WebAssembly processors and reusable Canvas panels",
+    "summary": "Custom audio processors for sounds beyond the built-in effects",
     "modules": [
       "project-effect"
     ],
@@ -146,6 +139,16 @@
       "recipes/double-take/reels.ts"
     ],
     "topic": "topics/dsp.md"
+  },
+  {
+    "id": "panels",
+    "experimental": true,
+    "summary": "Custom Canvas panels with HTML and JavaScript for existing score controls",
+    "modules": [],
+    "examples": [
+      "recipes/echo-panel.ts"
+    ],
+    "topic": "topics/panels.md"
   },
   {
     "id": "execution",

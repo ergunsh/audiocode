@@ -88,6 +88,8 @@ export async function checkSurge(outDir,{browser,evaluate,wait}){
   await wait("peak(0)<.00001");
   await browser('click','.songs button:first-child');
   assert.deepEqual(await evaluate(knobs),initial.map(([name])=>[name,6]));
+  await browser('dblclick','#editor [aria-label="Grit"]');
+  assert.deepEqual(await evaluate(knobs),initial.map(([name,value])=>[name,name==='Grit'?value:6]));
   await browser('click','#reset-sound');
   assert.deepEqual(await evaluate(knobs),initial);
 }

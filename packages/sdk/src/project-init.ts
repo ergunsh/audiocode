@@ -13,7 +13,7 @@ import { AudioCodeError } from "./units.js";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const metadataName = ".audiocode/init.json";
 const archiveName = ".audiocode/audiocode.tgz";
-const templateVersions = [11, 10, 9, 8, 7, 6, 5, 4, 3] as const;
+const templateVersions = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3] as const;
 interface InitState {
   schemaVersion: 1;
   templateVersion: typeof templateVersions[number];
@@ -93,9 +93,8 @@ when you want a file.
 AudioCode ${version} is pinned to ${dependency.startsWith("file:") ? "the included .audiocode/audiocode.tgz; keep this archive" : "its exact npm version"}.
 Keep package.json and package-lock.json. Use Node.js 24 or newer on macOS
 (Apple Silicon or Intel) or Linux (x64/arm64, glibc >=2.35 and libstdc++6).
-Windows and Alpine/musl are unsupported. Playing and exporting a score needs
-no Rust or frontend build. Writing experimental custom DSP requires Rust
-with the wasm32-unknown-unknown target. See npx --no-install audiocode docs dsp.
+Windows and Alpine/musl are unsupported. AudioCode includes the player
+and audio engine for preview and export.
 The package bundles TypeScript and Node declarations; npm run check uses them.
 No separate compiler/type dependency download is needed.
 

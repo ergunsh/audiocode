@@ -109,11 +109,8 @@ its own sound. Individual MultiSelect options can have their own `solo` lists.
   in the score. For an editable melody, include a level called `Rest` or
   `–` and emit no note for that index. Clicking a note again or pressing
   Delete on its column selects that rest. Curves keep every point.
-- An experimental [`Panel`](dsp.md#reuse-a-panel) adds a custom view of existing
-  controls. Its `bind` maps local names to score keys, such as
-  `{wear: "pianoWear"}`. Reuse the same HTML with different bindings. Each
-  instance takes one control slot and adds no keys to `initial`. Mount its
-  ID alongside the standard controls in any `Row` or `Stack`.
+- For a custom gesture or visualization of existing controls, see
+  [experimental Canvas panels](panels.md) with `audiocode docs panels --json`.
 
 The default layout places all controls together. Optionally set `layout` to
 a tree of `Row` and `Stack` nodes with `children` and an optional `title`.
@@ -169,22 +166,3 @@ Acknowledge the chosen receipt with
 `audiocode canvas <file> --session <uuid> --ack --json`. Only update the
 score when requested. Reconcile `kept` against the current score, preserve
 unrelated edits and listen again. The temporary listening mix stays separate.
-
-### Design a custom panel
-
-Start with the standard controls. Add an [experimental custom panel](dsp.md#reuse-a-panel)
-when a gesture or a picture helps the listener understand the sound. Match
-the surrounding Canvas in both light and dark mode. The local companion
-provides these CSS variables inside the panel.
-
-- Use `--paper` or `--soft` for a neutral surface, `--line` or `--edge`
-  for fine dividers, `--ink` for labels and `--dim` for secondary text.
-- Reserve the companion blue (`--signal`) for a handle, focus ring or
-  selected point. Use `--active` for active text and `--wash` for a subtle
-  selection background. Show state with shape or position as well as color.
-- Keep labels short. Inherit the 13 px system font and use `<output>`
-  for 12 px monospaced values. Leave space around the gesture. Avoid colored
-  backdrops, decorative gradients and competing accent colors.
-- Use the variables directly in CSS or SVG so changing appearance updates
-  the panel. Check both themes, a narrow window and keyboard access through
-  the standard controls. Glasshouse pairs a blue handle with neutral strings.

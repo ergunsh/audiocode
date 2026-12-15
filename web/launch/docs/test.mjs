@@ -32,6 +32,15 @@ export async function checkArticles(origin) {
     assert.equal(doc.querySelector('.tools a').pathname, alternate);
     const markdown = await (await fetch(origin + alternate)).text();
     assert(markdown.startsWith('# ' + doc.querySelector('h1').textContent + '\n'), alternate);
+    if (['/docs/', '/docs/mixing/', '/docs/recipes/', '/docs/panels/'].includes(path)) {
+      assert.doesNotMatch(markdown, /\bRust\b|wasm32|Glasshouse|Double[ -]Take/i);
+      assert(!doc.querySelector('#menu a[href="/docs/recipes/glasshouse/"], #menu a[href="/docs/recipes/double-take/"]'));
+    }
+    if (path === '/docs/dsp/') {
+      assert(markdown.includes('/docs/recipes/glasshouse/') && markdown.includes('/docs/recipes/double-take/'));
+      assert(markdown.includes('wasm32-unknown-unknown'));
+    }
+    if (path === '/docs/panels/') assert(markdown.includes('/docs/recipes/echo-panel/'));
     assert(!/[\w-]+-private\b|\/Users\/|\.audio\/verification/.test(markdown));
     for (const { id } of doc.querySelectorAll('[id]')) anchors.add(path + '#' + id);
     for (const link of doc.links) {

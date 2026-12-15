@@ -13,7 +13,7 @@ const start = "<!-- audiocode:guidance ";
 const end = "<!-- /audiocode:guidance -->";
 const journalName = ".audiocode/guidance-transaction.json";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const guidanceTemplateVersion = 14;
+export const guidanceTemplateVersion = 15;
 export interface GuidanceIdentity { packageVersion: string; buildIdentity: string; docIdentity: string; nativeIdentity: string; templateVersion: number }
 interface Metadata extends GuidanceIdentity { schemaVersion: 1; bodyHash: string }
 interface Transaction { schemaVersion: 1; planId: string; root: string; before: string | null; after: string; identity: GuidanceIdentity; skill: unknown; state: "pending" | "applied" | "rolled-back" }
@@ -101,6 +101,9 @@ and import them with \`samples add\`. Respect requested sounds and samples.
 Name the parts the listener can point to. Save playable revisions, check
 and build again, and verify the same preview updates.
 
+Start with built-in effects. If they cannot produce the requested sound,
+look up experimental custom DSP with \`npx --no-install audiocode docs dsp --json\`.
+
 Listen to a representative passage in stereo with \`npm run audition -- 1 2\`.
 When the listener provides a local reference, compare a similar section at
 matched loudness with \`--reference "track.wav" --at 30\` (seconds).
@@ -117,6 +120,8 @@ question. Offer two or three named starting points over the same bars.
 Let the listener combine them. Use knobs for amounts, a pad for two related
 parameters or steps for rhythm. Pair controls with a useful view, such as
 a waveform for hat accents, an envelope for echoes or Arrangement for form.
+For a custom gesture over existing controls, see the experimental Canvas
+panels in \`npx --no-install audiocode docs panels --json\`.
 Keep accepted decisions fixed and leave open questions adjustable.
 Retire unrelated controls and old presets.
 

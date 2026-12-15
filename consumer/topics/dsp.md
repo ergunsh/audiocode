@@ -1,17 +1,16 @@
-# Custom Rust effects and Canvas panels
+# Custom audio processors
 
-**Experimental.** The Rust processor interface, compiled artifact format,
-`defineEffect` and custom HTML panels may change between releases. Pin the
-AudioCode version in your project and keep the Rust source alongside the
-generated `.dsp.ts` file. Use the guide shipped with your
-project's installed version. If `audiocode docs dsp` returns `DOCS_NOT_FOUND`,
-that build does not include this guide. Check the installed version before
-copying an example from a newer release.
+**Experimental.** Start with [built-in effects](mixing.md#built-in-effects).
+Use custom DSP when a sound needs its own processing algorithm. You can put
+the effect directly in a mix or expose parameters on a [Listening Canvas](foundations.md#listening-canvas).
 
-Use a custom processor when the built-in effects cannot make the sound
-you want. Use a panel when a gesture helps someone play that sound. You
-can put a Rust effect in an ordinary mix with no interface, or build a
-panel around a built-in effect without writing any Rust.
+AudioCode compiles Rust source to a WebAssembly processor packaged in a
+`.dsp.ts` file. Playback and WAV export use the compiled file and need
+no Rust installation. Pin your AudioCode version and keep both files.
+The processor interface, compiled format and `defineEffect` may change.
+Use the guide shipped with your project. If `audiocode docs dsp` returns
+`DOCS_NOT_FOUND`, check the installed version before copying an example
+from a newer release.
 
 ## Play a finished example
 
@@ -27,13 +26,12 @@ From the project directory, open the copy you chose.
 
 | Recipe folder | Command | What to try |
 | --- | --- | --- |
-| `double-take` | `npx --no-install audiocode dev double-take/song.ts --reuse` | Drag the piano tape head right to soften the piano or up to add pitch drift. The drum deck stays put. Room affects both. |
-| `glasshouse` | `npx --no-install audiocode dev glasshouse/song.ts --reuse` | Drag across the strings to change the pitch. Move up to let them ring longer. |
+| Double Take (`double-take`) | `npx --no-install audiocode dev double-take/song.ts --reuse` | Drag the piano tape head right to soften the piano or up to add pitch drift. The drum deck stays put. Room affects both. |
+| Glasshouse (`glasshouse`) | `npx --no-install audiocode dev glasshouse/song.ts --reuse` | Drag across the strings to change the pitch. Move up to let them ring longer. |
 
 Press **Play**. Try the matching knobs, then **Undo** and **Original**.
-Playback, WAV export and editing a panel use the bundled processor and
-work without Rust. If you have the source checkout, the same folders live
-under `examples/`.
+Each example includes a compiled processor. The source checkout has
+the same folders under `examples/`.
 
 ## Build a soft clipper
 
@@ -77,9 +75,8 @@ the previous sound in place. A failed compile preserves the last build.
 
 ## Listen and adjust the sound
 
-Save the following as `song.ts` next to `warmth.dsp.ts`. The knob and the
-button both edit `heat`. One function builds the listening preview and the
-default score used for export.
+Save the following as `song.ts` next to `warmth.dsp.ts`. A standard knob
+changes the drive. The preview and default export share one score function.
 
 ```ts
 import {
@@ -114,68 +111,51 @@ export const auditionCanvas: AuditionCanvas<typeof initial> = {
     { type: "Knob", id: "drive", label: "Drive", title: "Drive",
       axis: { key: "heat", unit: "norm", low: "Clean", high: "Hot",
               values: [0, .25, .5, .75, 1] } },
-    { type: "Panel", id: "switch", label: "Kick", title: "Drive switch",
-      bind: { drive: "heat" }, height: 80,
-      html: `<style>
-        button { font: inherit; color: var(--ink); background: var(--soft);
-          padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px }
-        output { color: var(--signal) }
-      </style>
-      <button>Try hot</button> <output></output>
-      <script>
-        const button = document.querySelector("button");
-        audiocode.watch(({drive}) => {
-          document.querySelector("output").value = Math.round(drive * 100) + "%";
-          button.textContent = drive >= .75 ? "Try clean" : "Try hot";
-          button.onclick = () => audiocode.set({drive: drive >= .75 ? 0 : .75});
-        });
-      </script>` },
   ],
-  layout: { type: "Stack", children: ["switch", "drive"] },
   preview: score,
 };
 export default score(initial);
 ```
 
-Run `npx --no-install audiocode dev song.ts --reuse`. Press **Play**, then
-**Try hot** and **Try clean**. The knob follows the button. Turn the knob
-with the arrow keys to hear intermediate settings.
+Run `npx --no-install audiocode dev song.ts --reuse`. Press **Play**.
+Turn **Drive** from Clean to Hot with the arrow keys to hear how the
+kick changes. Use **Original** to compare it with the starting sound.
 
-**Save variation** records the listener's choice. It leaves the score
-unchanged. To keep it, run `npx --no-install audiocode canvas song.ts --json`
-and copy `receipt.kept.heat` into `initial.heat`. Listen again. When ready, run
-`npx --no-install audiocode render master song.ts --intent export --summary --json`
-to export the authored score.
+**Save variation** records the listener's choice. When asked to keep it,
+check the [Canvas receipt](foundations.md#listening-canvas) with
+`npx --no-install audiocode canvas song.ts --json`. Copy the chosen
+`receipt.kept.heat` into `initial.heat` and listen again. To export, run
+`npx --no-install audiocode render master song.ts --intent export --summary --json`.
 
-## Reuse a panel
+## Adapt a finished effect
 
-A `Panel` is an extra view of values defined by standard controls. Give it
-a unique ID and map 1–32 local names to distinct score keys in `bind`.
-Mount it by ID anywhere in a [Canvas layout](foundations.md#listening-canvas).
-Double Take uses the same HTML twice. Its two panels have these bindings.
+To change the Glasshouse algorithm, edit `glass.rs` in your copy of
+`glasshouse` and run the following command from that folder.
 
-| Local name inside the panel | Piano instance | Drums instance |
-| --- | --- | --- |
-| `wear` | `pianoWear` | `drumWear` |
-| `drift` | `pianoDrift` | `drumDrift` |
+```sh
+npx --no-install audiocode dsp glass.rs --params pitch,ring,light,mix --pages 1 --json
+```
 
-Each frame receives only its own values. `audiocode.controls` describes
-their steps under the local names. `audiocode.watch(fn)` calls `fn` on load
-and on updates and returns an unsubscribe function. `audiocode.set({wear: .7})`
-changes only the corresponding instance. Any unknown key or value outside
-the declared steps rejects the whole edit. Undo, comparisons and explicit
-saves share one draft across the score.
+`defineEffect` returns a factory. Give each placement a stable ID in a
+bus, send or master chain. For example, the `glass` factory in Glasshouse
+can process the same phrases twice with independent tunings and memory.
 
-Use a title of up to 64 characters, an integer height of 80–720 pixels and
-up to 64,000 characters of self-contained HTML with inline scripts and CSS.
-Panels run in separate sandboxed frames in the local companion. Keep them
-free of network dependencies. The bridge exposes no audio buffers, files,
-transport or save action. Follow the [palette and keyboard guidance](foundations.md#design-a-custom-panel).
+```ts
+const chimes = bus({
+  id: "chimes", input: phrases,
+  chain: [
+    glass({ pitch: hz(220) }).id("near"),
+    glass({ pitch: hz(330), mix: norm(.2) }).id("far"),
+  ],
+});
+```
 
-For a single effect, `factory.canvas(create, panel?, id?)` generates the
-knobs. The builder receives one effect to place unchanged in a fixed score.
-Glasshouse uses this shortcut. An optional top-level `panel` above the
-layout sees all standard controls with their original score keys.
+Route `chimes` to the master. For a single placement,
+`factory.canvas(create, panel?, id?)` generates knobs. The builder receives
+one effect to place unchanged in a fixed score. Glasshouse adds a custom
+view above the knobs. Double Take reuses one view for two tape decks,
+binding `wear` to `pianoWear` or `drumWear`. See [custom Canvas panels](panels.md)
+for this optional interface.
 
 ## Processor limits and recovery
 
@@ -193,12 +173,12 @@ layout sees all standard controls with their original score keys.
 - For `DSP_BUILD_FAILED`, check the compiler diagnostic, target and source.
   Compile trusted code without host imports. For `INVALID_EFFECT`, check
   the key order, units, bounds, traps and finite output. For `INVALID_CANVAS`,
-  check bindings, initial values and layout IDs.
+  check [bindings](panels.md#bind-a-panel), initial values and layout IDs.
 - For `RESOURCE_LIMIT`, check the 64 KiB module limit, fixed memory of
   1–16 pages of 64 KiB each (default four, including a 16 KiB stack) and
   4096 Wasmi fuel units per frame. Reduce per-frame work if a processor
   exhausts its budget.
-- Share the score, panel, Rust source, generated artifact and lockfile.
+- Share the score, Rust source, generated artifact and lockfile.
   Rebuilding with a different compiler can change the bytes and audio
   identity. Older AudioCode engines may reject the module. Check playback
   and export on the receiving installation before upgrading the project.

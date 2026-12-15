@@ -54,7 +54,7 @@ export type CanvasLayout = string | CanvasView
   | { readonly type: "Text"; readonly text: string }
   | { readonly type: "Button"; readonly label: string; readonly patch: Values };
 
-/** @experimental Self-contained HTML for the local companion. See audiocode docs dsp. */
+/** @experimental Self-contained HTML for the local companion. See audiocode docs panels. */
 export interface CanvasPanel {
   readonly title: string;
   readonly html: string;
