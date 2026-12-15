@@ -211,6 +211,48 @@ test('Arrangement uses cached song peaks, falls back to current notes and clears
   expect(seek).not.toHaveBeenCalled();
 });
 
+test('a Canvas edit keeps the step rulers and hints in place without exposing stale loop controls',()=>{
+  const {player,score,container,rerender,setLoop}=interactive();
+  function Editors({model}:{model?:Arrangement}){
+    const waveform=useWaveformLoop(player,player.getSnapshot().loop);
+    return <VisualProvider model={model} ready={!!model} domains={domains} waveform={waveform}
+      transport={player} base="/song" notes={{views:[],errors:{}}}>
+      <StepRuler title="Melody" count={8} step={2}/>
+      <StepRuler title="Dynamics" count={4} step={2}/>
+      <StepRuler title="Steps" count={16} step={2}/>
+    </VisualProvider>;
+  }
+  rerender(<Editors model={score}/>);
+  const rulers=()=>Array.from(container.querySelectorAll('.step-ruler'));
+  const initial=rulers();
+  const checkSlots=(hint:string)=>{
+    expect(rulers()).toHaveLength(3);
+    rulers().forEach((row,i)=>{
+      expect(row).toBe(initial[i]);
+      expect(Array.from(row.querySelectorAll('i'),cell=>cell.textContent))
+        .toEqual(Array.from({length:[8,4,16][i]!},(_,n)=>String(n+1)));
+      expect(row.querySelector('.wave-hint')).toHaveTextContent(hint);
+    });
+  };
+  rerender(<Editors/>);
+  checkSlots('Drag to loop');
+  expect(screen.queryByRole('slider')).toBeNull();
+  expect(container.querySelector('[data-now]')).toBeNull();
+  expect(setLoop).not.toHaveBeenCalled();
+  rerender(<Editors model={{...score,revision:'b'}}/>);
+  checkSlots('Drag to loop');
+  const melody=screen.getByRole('slider',{name:'Melody loop'});
+  fireEvent.keyDown(melody,{key:'ArrowRight',shiftKey:true});
+  fireEvent.keyDown(melody,{key:'Enter'});
+  expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:8,end:8.25},{playFromStart:true});
+  rerender(<Editors/>);
+  checkSlots('Drag to change loop');
+  rerender(<Editors model={{...score,revision:'c'}}/>);
+  checkSlots('Drag to change loop');
+  expect(screen.getAllByRole('slider')).toHaveLength(3);
+  expect(setLoop).toHaveBeenCalledOnce();
+});
+
 test('the step ruler selects whole columns of the current bar and keeps it through a bar change',()=>{
   const {player,score,rerender,setLoop}=interactive();
   function Editor(){

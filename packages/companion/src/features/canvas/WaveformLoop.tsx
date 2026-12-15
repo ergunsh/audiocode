@@ -27,6 +27,8 @@ export function useWaveformLoop(transport:Transport,loop:LoopRange|null){
 
 export type WaveformControl=ReturnType<typeof useWaveformLoop>;
 
+export const loopHint=(selection?:LoopRange)=>selection?'Drag to change loop':'Drag to loop';
+
 export function WaveformLoop({control,title,from,to,rate,boundaries}:{
   control:WaveformControl;title:string;from:number;to:number;rate:number;boundaries?:number[];
 }){
@@ -78,7 +80,7 @@ export function WaveformLoop({control,title,from,to,rate,boundaries}:{
       {range&&<span className="wave-range" style={{left:percent(range.start-from),width:percent(range.end-range.start)}}/>}
       <span className="wave-caret" style={{left:percent(cursor-from)}}/>
       <span className="wave-hint" aria-hidden="true">{draft?
-        seconds(draft.start)+'–'+seconds(draft.end)+' s':selection?'Drag to change loop':'Drag to loop'}</span>
+        seconds(draft.start)+'–'+seconds(draft.end)+' s':loopHint(selection)}</span>
     </div>
     <span className="sr-only" id={description}>Drag to loop the mix. Move with the arrow keys, hold Shift to
       select and press Enter to play. Escape cancels a selection or restores the previous passage.</span>

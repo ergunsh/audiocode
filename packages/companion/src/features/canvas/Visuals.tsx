@@ -9,7 +9,7 @@ import {songName} from '@/data/song';
 import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
 import {useSignals,type Signal} from './signals';
-import {WaveformLoop,type WaveformControl} from './WaveformLoop';
+import {WaveformLoop,loopHint,type WaveformControl} from './WaveformLoop';
 import {LoopSurface,visibleLoop} from '../transport/LoopSelection';
 import './visuals.css';
 
@@ -80,15 +80,22 @@ function Cursor({transport,from,to,rate}:{transport:Transport;from:number;to:num
   return now>=from&&now<to?<i className="visual-cursor" style={{transform:'translateX('+(now-from)*100/(to-from)+'%)'}}/>:null;
 }
 
-// These editors use drag to paint, so selection lives in a separate row.
-export function StepRuler(props:{title:string;count:number;step:number}) {
+// The editor owns the row. Only the interactive overlay needs the current
+// score, which is briefly unavailable when a Canvas edit changes revision.
+export function StepRuler({title,count,step}:{title:string;count:number;step:number}) {
   const input=useContext(Context);
-  if(!input?.model)return null;
-  return <BarLoop {...props} model={input.model} transport={input.transport} control={input.waveform}/>;
+  if(!input)return null;
+  const {model,transport,waveform}=input;
+  return <div className="step-ruler" aria-busy={!model}>
+    {Array.from({length:count},(_,i)=><i key={i} aria-hidden="true"
+      data-now={model&&i===Math.floor(step*count/16)||undefined}>{i+1}</i>)}
+    {model?<BarLoop key={model.revision} title={title} count={count} model={model} transport={transport} control={waveform}/>
+      :<span className="wave-hint" aria-hidden="true">{loopHint(waveform.selection)}</span>}
+  </div>;
 }
 
-function BarLoop({model,transport,control,title,count,step}:{
-  model:Arrangement;transport:Transport;control:WaveformControl;title:string;count:number;step:number;
+function BarLoop({model,transport,control,title,count}:{
+  model:Arrangement;transport:Transport;control:WaveformControl;title:string;count:number;
 }){
   const rate=model.sampleRate;
   const grid=model.grid?.status==='ready'?model.grid.value.bars:undefined;
@@ -101,10 +108,8 @@ function BarLoop({model,transport,control,title,count,step}:{
   const bar=held===undefined?current:held;
   const from=bar?.startFrame??0,to=Math.min(bar?.endFrame??Infinity,model.durationFrames);
   const boundaries=Array.from({length:count+1},(_,i)=>from+Math.round(i*(to-from)/count));
-  return <div className="step-ruler" onGotPointerCapture={()=>hold(current)} onLostPointerCapture={()=>hold(undefined)}
-    title={'Drag to loop '+(bar?'bar '+(bar.bar+1):'the song')+' by step'}>
-    {boundaries.slice(1).map((_,i)=><i key={i} data-now={i===Math.floor(step*count/16)||undefined}/>)}
-    <WaveformLoop key={JSON.stringify([model.revision,from,to])} control={control} title={title}
+  return <div onGotPointerCapture={()=>hold(current)} onLostPointerCapture={()=>hold(undefined)}>
+    <WaveformLoop key={JSON.stringify([from,to])} control={control} title={title}
       from={from} to={to} rate={rate} boundaries={boundaries}/>
   </div>;
 }
