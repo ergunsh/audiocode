@@ -167,6 +167,50 @@ test('switching song views closes Preview and preserves the player and current c
   view.unmount();
 });
 
+test('mix reset only appears beside Arrangement when adjusted, preserving History and playback',async({onTestFinished})=>{
+  const f=fixture(), user=userEvent.setup();
+  const context=vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(null);
+  onTestFinished(()=>context.mockRestore());
+  f.domains.acceptAuthored({...authored,songTitle:'Night Shift',canvas:{
+    session:'session-1',sourceHash:'hash',initial:{},values:{},kept:{},controls:[],
+    variations:[{number:1,receipt:'66666666-0000-0000-0000-aaaaaaaaaaaa',values:{}}]
+  }});
+  const node={kind:'bus' as const,id:'bass',key:'["bus","bass"]',origins:[],audiblePath:true,directToMaster:true};
+  f.domains.arrangement.set({status:'ready',value:{projectPath:authored.projectPath,projectHash:'hash',
+    generation:1,revision:'revision-1',durationFrames:576000,sampleRate:48000,graphExtentFromPreparedPlan:false,
+    parts:{nodes:[node],edges:[],lanes:[{key:node.key,role:'part',sources:[node.key],noteData:'available'}]},spans:[]}});
+  const mix={...f.domains.mixView.getSnapshot(),status:'ready' as const};
+  f.domains.mixView.set(mix);
+  const resetMix=vi.fn(()=>f.domains.mixView.set(mix));
+  const view=render(<App domains={f.domains} transport={{...f.transport,resetMix}}/>);
+  const history=await screen.findByRole('button',{name:'History'});
+  const header=history.closest('header');
+  const player=screen.getByLabelText('Playback controls');
+  const reset=()=>screen.queryByRole('button',{name:'Hear full mix'});
+  await user.click(screen.getByRole('button',{name:'Arrangement'}));
+  expect(reset()).toBeNull();
+  const lane={kind:'bus' as const,id:'bass',trimDb:-3.5,mute:false,solo:false};
+  act(()=>f.domains.mixView.set({...mix,status:'pending',desired:[lane]}));
+  const control=screen.getByRole('button',{name:'Hear full mix'});
+  expect(screen.getByRole('heading',{name:'Arrangement'}).parentElement).toContainElement(control);
+  expect(header).toContainElement(history);
+  expect(header).not.toContainElement(control);
+  expect(player).not.toContainElement(control);
+  act(()=>f.domains.mixView.set({...mix,desired:[{...lane,solo:true},{...lane,id:'piano',solo:true}]}));
+  expect(control.title).toContain('Bass, piano soloed');
+  expect(screen.getByText('2 soloed')).toBeVisible();
+  await user.click(screen.getByRole('button',{name:'Canvas'}));
+  expect(reset()).toBeNull();
+  await user.click(screen.getByRole('button',{name:'Arrangement'}));
+  await user.click(screen.getByRole('button',{name:'Hear full mix'}));
+  expect(resetMix).toHaveBeenCalledOnce();
+  expect(reset()).toBeNull();
+  expect(f.transport.pause).not.toHaveBeenCalled();
+  await user.click(history);
+  expect(screen.getByRole('region',{name:'Listening history'})).toBeVisible();
+  view.unmount();
+});
+
 test('clock ticks update the song timer and scrubber without refreshing the editor',async()=>{
   const f=fixture(), initial={tone:1,hits:'0'.repeat(16)};
   f.domains.acceptAuthored({...authored,songTitle:'Night Shift',canvas:{

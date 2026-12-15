@@ -92,9 +92,13 @@ attaching; use authored source for a persistent musical change.
 During Interactive playback, watch the meters beside each Arrangement lane or
 open Preview → Isolate sounds. Each bar shows the louder stereo peak at that
 part or return's output, after its gain and mute, on a −60 to 0 dBFS scale.
-The number beside the bar shows the live peak in dBFS. A dash means paused
-or below the meter's range. The slider still shows relative trim in dB.
+The numbers show decibels relative to full scale (dBFS). A peak of −12 dBFS
+is stronger than −30 dBFS. A dash means paused or below the meter's range.
+The slider shows relative trim in dB.
 A pre-fader send can keep an effect return active when the source is muted.
+
+After a change, **Hear full mix** beside the Arrangement heading clears
+listening changes. You can also reset the mix inside Preview.
 
 Interactive defaults to Responsive (150 ms); paused Playback options also offer
 Stable (350 ms), accepting up to 200 ms more edit/mix latency. This per-project

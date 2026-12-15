@@ -23,6 +23,7 @@ const time=(frame:number,rate:number)=>{const seconds=Math.round(frame/rate);ret
 export interface SongParts {
   labels: ReadonlyMap<string,string>;
   select: (key:string)=>void;
+  mixNotice?: React.ReactNode;
 }
 interface Props {domains:Domains;transport:Transport;retry:()=>void;song?:SongParts}
 export function ArrangementView({domains,transport,retry,song}:Props) {
@@ -148,7 +149,13 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
   const timeline={transport,revision:model.revision,from:range.start,to:range.end,rate:model.sampleRate};
   const visibleSections=sections.filter(section=>section.endFrame>range.start&&section.startFrame<range.end);
   return <section ref={panel} className="arrangement-panel" aria-label="Arrangement">
-    <div className="arrangement-title"><h2>Arrangement</h2><small className="sr-only">Authored regions · {model.revision}</small><span className="sr-only">{rows.length-returns} parts · {returns} returns</span><TimelineNavigation model={model} lane={selected} domains={domains}/></div>
+    <div className="arrangement-title">
+      <h2>Arrangement</h2>
+      {song?.mixNotice}
+      <small className="sr-only">Authored regions · {model.revision}</small>
+      <span className="sr-only">{rows.length-returns} parts · {returns} returns</span>
+      <TimelineNavigation model={model} lane={selected} domains={domains}/>
+    </div>
     {removedSelection&&<div className="detail-message" role="status">Previously selected part {removedSelection} is no longer present in this revision. Showing {selectedRow?.id??'the available parts'}.</div>}
     <div className="timeline-head">
       <div className="lane-caption"><span>Parts</span><span>{rows.length}</span></div>

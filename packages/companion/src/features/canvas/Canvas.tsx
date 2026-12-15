@@ -6,7 +6,7 @@ import {useWaveformLoop} from './WaveformLoop';
 import { ArrangementView } from '@/features/arrangement/ArrangementView';
 import { PlaybackOptions } from '@/features/transport/TransportControls';
 import { songName } from '@/data/song';
-import { Check, ChevronDown, History as HistoryIcon, Grid2X2, Repeat2, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
+import { Check, ChevronDown, History as HistoryIcon, Grid2X2, Repeat2, RotateCcw, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
 import { type ComponentProps, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Surface } from './Surface';
 import { Preview, type Layer } from './Preview';
@@ -156,8 +156,18 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
     return layers;
   },[edit.controls,clock]);
   const labels=useMemo(()=>new Map(parts.map(part=>[mixKey(part),part.label])),[parts]);
-  const solo=useSolo(transport,mix,labels,player.mode==='interactive'&&player.requestedMode==='interactive',
-    !active||edit.submitting);
+  const interactive=player.mode==='interactive'&&player.requestedMode==='interactive';
+  const solo=useSolo(transport,mix,labels,interactive,!active||edit.submitting);
+  const mixLabel=solo.selected.length
+    ? solo.selected.map(row=>labels.get(mixKey(row))??row.id).join(', ')+' soloed'
+    : 'Mix adjusted';
+  const mixNotice=solo.adjusted&&<div className="mix-notice">
+    <button type="button" onClick={solo.reset} aria-label="Hear full mix"
+      title={mixLabel+' · Hear full mix and reset listening changes'}>
+      <RotateCcw/><span>Hear full mix</span>
+    </button>
+    <span title={mixLabel}>{solo.selected.length>1 ? `${solo.selected.length} soloed` : mixLabel}</span>
+  </div>;
   const grid=clock?.grid?.status==='ready'?clock.grid.value.bars:undefined;
   const problem=source.buildError?.message || edit.failure || mix.error || (player.status.kind==='error'?player.status.detail:null);
   const activity=problem?null:notice;
@@ -267,6 +277,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
       </div>
     </header>
     <div id="ac-channel-stage">
+      <span className="sr-only" aria-live="polite">{solo.adjusted&&mixLabel}</span>
       {held||source.comparing?<div className="take-line" role="status">
         {held?<><strong>New take ready</strong>{source.incoming}
           <span>Save any variation you want before switching.</span><button onClick={()=>void edit.take('open')}>Open new take</button></>:
@@ -286,7 +297,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
       <section className="ac" aria-label="AudioCode canvas">
         <div className="work">
           {map?<div className="song-map"><ArrangementView domains={domains} transport={transport} retry={retry}
-            song={{labels,select:()=>setOpen(false)}}/></div>:
+            song={{labels,select:()=>setOpen(false),mixNotice}}/></div>:
           inHistory?<History source={source} edit={edit} close={closeHistory}/>:
           snapshot?<SoloContext.Provider value={solo.context}>
             <VisualProvider domains={domains} waveform={waveform} model={active&&clock?.model.revision===player.revision?clock.model:undefined}
@@ -313,10 +324,6 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
       }}>{!source.buildError&&!edit.failure&&!mix.error&&player.status.label==='Connection interrupted'?'Retry playback':'Retry'}</button><details><summary>Technical details</summary>{problem}</details></>:(edit.ready&&edit.message)}</div>
     </div>
     <footer className="song-player" aria-label="Playback controls">
-      {solo.adjusted&&<div className="mix-notice">
-        <span aria-live="polite">{solo.selected.length?solo.selected.map(row=>labels.get(mixKey(row))??row.id).join(', ')+' soloed':'Mix adjusted'}</span>
-        <button onClick={solo.reset}>Hear full mix</button>
-      </div>}
       <div className="deck">
         <button className="skip-back" aria-label="Return to start" title="Return to start" disabled={!player.ready} onClick={()=>void transport.seek(loop?.start??0)}><SkipBack/></button>
         <button id="play" className="primary play" aria-label={player.playing?'Pause':'Play'} aria-pressed={player.playing} aria-keyshortcuts="Space" title="Play / pause (Space)" disabled={!player.ready} onClick={()=>player.playing?transport.pause():void transport.play()}>
