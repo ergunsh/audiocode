@@ -261,7 +261,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
           aria-pressed={!map&&inHistory} ref={historyButton}
           disabled={(!inHistory&&held)||(!edit.ready&&(!inHistory||!!source.comparing))}
           onClick={()=>void toggleHistory()}><HistoryIcon/><span>History</span></button>}
-        <Preview open={open} setOpen={setOpen} transport={transport} mix={mix} layers={parts}
+        <Preview open={open} setOpen={setOpen} transport={transport} mix={mix} layers={parts} revision={clock?.model.revision}
           sections={clock?.sections??[]} grid={grid} rate={clock?.sampleRate??source.sampleRate}
           end={end} loopLabel={loopLabel} ready={player.ready&&active}/>
       </div>

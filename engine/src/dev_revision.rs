@@ -417,6 +417,7 @@ impl SourceSession {
             std::mem::swap(&mut self.audition_gain, &mut candidate.audition_gain);
             std::mem::swap(&mut self.source_gains, &mut candidate.source_gains);
             std::mem::swap(&mut self.direct_solo, &mut candidate.direct_solo);
+            std::mem::swap(&mut self.meters, &mut candidate.meters);
             candidate.fader.set_transition(root_transition);
             candidate.cursor = self.cursor;
             candidate.source_cursor = self.source_cursor;

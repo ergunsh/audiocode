@@ -3,6 +3,11 @@ import type { DevState } from '../data/contract';
 export type ListeningPolicy = 'responsive' | 'stable';
 export type PlaybackMode = 'exact' | 'fast' | 'interactive';
 export interface LoopRange { readonly start: number; readonly end: number }
+export interface ChannelLevels {
+  readonly revision: string;
+  readonly takeId: string;
+  db(key: string): number;
+}
 export interface TransportSnapshot {
   readonly status: Readonly<{ kind: string; label: string; detail: string }>;
   readonly playing: boolean;
@@ -27,6 +32,7 @@ export interface Transport {
   getSnapshot(): TransportSnapshot;
   subscribe(listener: () => void): () => void;
   currentTime(): number;
+  channelLevels?(): ChannelLevels | null;
   peaks?(end: number): Float32Array;
   play(): Promise<void>;
   pause(): void;

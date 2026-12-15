@@ -132,21 +132,57 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     }
     return result;
   };
+  const audibleAt = contextNow => scheduled.find((entry) => contextNow >= entry.contextStart - 1e-9
+      && contextNow < entry.contextEnd - 1e-9);
+  const projectTime = (active, contextNow) => {
+    const contextDuration = active.contextEnd - active.contextStart;
+    const projectDuration = active.projectEnd - active.projectStart;
+    const progress = active.loopPeriod ? ((contextNow - active.contextStart) % active.loopPeriod) / active.loopPeriod : contextDuration > 0 ? (contextNow - active.contextStart) / contextDuration : 1;
+    return active.projectStart + progress * projectDuration;
+  };
   const currentTime = () => {
     if (!playing || !audioContext || scheduled.length === 0) return playhead;
     const contextNow = audioContext.currentTime;
-    const active = scheduled.find((entry) => contextNow >= entry.contextStart - 1e-9
-      && contextNow < entry.contextEnd - 1e-9);
-    if (active) {
-      const contextDuration = active.contextEnd - active.contextStart;
-      const projectDuration = active.projectEnd - active.projectStart;
-      const progress = active.loopPeriod ? ((contextNow - active.contextStart) % active.loopPeriod) / active.loopPeriod : contextDuration > 0 ? (contextNow - active.contextStart) / contextDuration : 1;
-      return Math.min(activeDuration, active.projectStart + progress * projectDuration);
-    }
+    const active = audibleAt(contextNow);
+    if (active) return Math.min(activeDuration, projectTime(active, contextNow));
     const first = scheduled[0];
     if (first && contextNow < first.contextStart) return first.projectStart;
     return scheduled[scheduled.length - 1]?.projectEnd ?? playhead;
   };
+  // Meter packets follow the same immutable ownership as decoded audio. A
+  // missing or malformed optional projection must never interrupt playback.
+  function meterPackets({channelPeaks, startFrame, endFrame, sampleRate, playbackMode}) {
+    if (playbackMode !== "interactive" || !Array.isArray(channelPeaks) || channelPeaks.length > 256) return [];
+    const step = sampleRate / 50;
+    const first = Math.floor(startFrame / step);
+    const count = Math.ceil(endFrame / step) - first;
+    if (count > 6) return [];
+    const rows = new Map();
+    for (const row of channelPeaks) {
+      if (!Array.isArray(row) || row.length !== 3) return [];
+      const [kind, id, db] = row;
+      if (!["pattern", "bus", "clip", "graph"].includes(kind)
+        || typeof id !== "string" || !id.length || id.length > 128
+        || !Array.isArray(db) || db.length !== count
+        || db.some(value => !Number.isInteger(value) || value < -60 || value > 771)) return [];
+      const key = JSON.stringify([kind, id]);
+      if (rows.has(key)) return [];
+      rows.set(key, db);
+    }
+    return [{start:startFrame / sampleRate, end:endFrame / sampleRate, first, rows}];
+  }
+  function channelLevels() {
+    if (!playing || !audioContext || audioContext.state !== "running") return null;
+    const now = audioContext.currentTime;
+    const active = audibleAt(now);
+    if (!active) return null;
+    const {revision, takeId, meters} = active.entry;
+    const position = projectTime(active, now);
+    const packet = meters.find(item => position >= item.start - 1e-9 && position < item.end - 1e-9);
+    if (!packet) return null;
+    const index = Math.floor(position * 50 + 1e-9) - packet.first;
+    return {revision, takeId, db: key => packet.rows.get(key)?.[index] ?? -60};
+  }
   const loopRange = () => loop;
   const updateModeReadout = () => publish();
   const updateClock = () => {
@@ -251,7 +287,8 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
       offset += entry.buffer.length;
     }
     const index = excerpts.indexOf(first);
-    excerpts.splice(index, group.length, {...first, end: group.at(-1).end, decodedBytes: bytes, buffer, packed: true});
+    const meters = group.flatMap(entry => entry.meters);
+    excerpts.splice(index, group.length, {...first, end: group.at(-1).end, decodedBytes: bytes, buffer, meters, packed: true});
   }
 
   const cancelPending = () => {
@@ -367,6 +404,7 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
         end: result.excerpt.endFrame / result.excerpt.sampleRate,
         duration: result.excerpt.playbackDurationFrames / result.excerpt.sampleRate,
         decodedBytes: decodedFrames * decodedChannels * 4,
+        meters: meterPackets(payload),
         buffer,
       };
       playbackDurations.delete(durationKey);
@@ -1321,6 +1359,7 @@ export function createTransport({ initialMode, listeningPolicyForProject = () =>
     getSnapshot: () => snapshot,
     subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
     currentTime,
+    channelLevels,
     // Read only already decoded PCM. Never fetch, retain a buffer or schedule
     // extra playback to paint a Canvas overview. Blank bins are still unloaded.
     peaks(end) {

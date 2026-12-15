@@ -1381,7 +1381,9 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
               requestId,
               revision: revision.id,
               transportEpoch,
-              excerpt: publicExcerpt(record, handle),
+              // Interactive packets aren't reused by the server. Send their
+              // meter data once, without retaining it alongside WAV handles.
+              excerpt: { ...publicExcerpt(record, handle), channelPeaks: sessionAudio.channelPeaks },
             });
             return;
           }

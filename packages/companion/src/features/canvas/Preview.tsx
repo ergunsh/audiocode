@@ -6,14 +6,17 @@ import type {MixView} from '@/state/mix-controller';
 import {mixKey,type MixKind} from '@/data/mix';
 import {songName} from '@/data/song';
 import type {Transport} from '@/transport/scheduler.js';
+import {ChannelMeter, useChannelMeters} from '@/features/mix/ChannelMeter';
 
 export type Layer={kind:MixKind;id:string;label:string};
 
-export function Preview({open,setOpen,transport,mix,layers,sections,grid,rate,end,loopLabel,ready}:{
+export function Preview({open,setOpen,transport,mix,layers,sections,grid,rate,end,loopLabel,ready,revision}:{
+  revision?:string;
   open:boolean;setOpen:(open:boolean)=>void;transport:Transport;mix:MixView;layers:Layer[];
   sections:Span[];grid?:readonly GridBar[];rate:number;end:number;loopLabel:string;ready:boolean;
 }) {
   const panel=useRef<HTMLDivElement>(null);
+  useChannelMeters(transport,panel,revision,open ? layers : null);
   const trigger=useRef<HTMLButtonElement>(null);
   const bars=grid?.filter(b=>b.startFrame/rate<end)??[];
   const loop=transport.getSnapshot().loop;
@@ -85,7 +88,7 @@ export function Preview({open,setOpen,transport,mix,layers,sections,grid,rate,en
           const key=mixKey(layer), row=mix.desired.find(a=>mixKey(a)===key);
           return <button key={key} aria-pressed={!!row?.solo} disabled={!enabled}
             onClick={()=>transport.setMix?.({id:layer.id,kind:layer.kind},{mute:false,solo:!row?.solo})}>
-            {row?.solo&&<Check/>}{layer.label}</button>;
+            <span>{row?.solo&&<Check/>}{layer.label}</span><ChannelMeter target={key}/></button>;
         })}
       </div>
       {!layers.length&&<p>No separate sounds available</p>}

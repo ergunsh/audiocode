@@ -7,6 +7,7 @@ import {noteViewport} from '@/data/notes';
 import {InteractiveRuler} from './InteractiveRuler';
 import {NoteDetail} from '../detail/NoteDetail';
 import {PartMix} from '@/features/mix/MixControls';
+import {useChannelMeters} from '@/features/mix/ChannelMeter';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {ChevronDown, ChevronRight, Piano, Waves, CornerDownRight, Drum} from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -74,6 +75,7 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
   const selectedRow=rows.find(row=>row.lane.key===selected);
   const visible=visibleRows(scroll,viewHeight,rows.length,rowHeight,layout);
   const previewKey=JSON.stringify(rows.slice(visible.first,visible.last).map(row=>row.lane.key));
+  useChannelMeters(transport,viewport,model.revision,previewKey);
   useEffect(()=>{domains.previewLanes.set(JSON.parse(previewKey) as string[]);},[domains,previewKey]);
   useEffect(()=>()=>domains.previewLanes.set([]),[domains]);
   const waveforms=useMemo(()=>waveformState.views.filter(view=>view.projectPath===model.projectPath&&view.revision===model.revision&&view.generation===model.generation&&view.start===range.start&&view.end===range.end),[waveformState,model,range.start,range.end]);

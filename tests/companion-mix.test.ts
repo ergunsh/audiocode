@@ -46,6 +46,8 @@ test('typed native mix bridge validates acknowledged takes, real PCM, revisions 
         assert.equal(accepted.transitionFrames,0);
         const frames=Math.floor(rate/20);
         const actual=await owner.advanceFrames(0,frames);const neutral=await reference.advanceFrames(0,frames);
+        assert.deepEqual(actual.channelPeaks?.find(([kind])=>kind==='graph'),['graph','main',[-15,-15,-15]]);
+        assert.deepEqual(neutral.channelPeaks?.find(([kind])=>kind==='graph'),['graph','main',[-9,-9,-9]]);
         for(let i=44;i<actual.bytes.length;i+=4)assert.ok(Math.abs(actual.bytes.readFloatLE(i)-neutral.bytes.readFloatLE(i)*10**(-6/20))<1e-6);
         await assert.rejects(owner.applyMix(base.projectHash,0,[]),{code:'STALE_MIX'});
         await assert.rejects(owner.applyMix(base.projectHash,1,[{...point,id:'missing'}]),{code:'UNKNOWN_MIX_TARGET'});
@@ -82,7 +84,11 @@ test('typed native mix bridge validates acknowledged takes, real PCM, revisions 
       } finally {await Promise.all([owner.close(),reference.close()]);}
     }
     const exact=await NativeDevSession.open(base,48000,'exact');
-    try {assert.equal(exact.opened.mixState,null);await assert.rejects(exact.applyMix(base.projectHash,0,[point]),{code:'UNSUPPORTED_MIX_MODE'});}finally{await exact.close();}
+    try {
+      assert.equal(exact.opened.mixState,null);
+      assert.equal((await exact.advanceFrames(0,2400)).channelPeaks,undefined);
+      await assert.rejects(exact.applyMix(base.projectHash,0,[point]),{code:'UNSUPPORTED_MIX_MODE'});
+    } finally {await exact.close();}
   } finally {await rm(root,{recursive:true,force:true});}
 });
 

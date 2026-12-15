@@ -165,7 +165,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
     },
   });
   await settle();
-  const complete = (index: number, take = "a", applicationFrame?: number) => {
+  const complete = (index: number, take = "a", applicationFrame?: number, channelPeaks?: unknown) => {
     const request = requests[index]!;
     const body = request.body;
     const start = applicationFrame === undefined ? body.startSeconds : applicationFrame / nativeSampleRate;
@@ -178,7 +178,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
         generation:body.applyGeneration, applicationFrame, classification:"fader",
         session:{takeId:`sha256:${take.repeat(64)}`},
       }}),
-      excerpt: { revision: body.revision, playbackMode: body.playbackMode, playbackProfile: body.playbackProfile,
+      excerpt: { revision: body.revision, playbackMode: body.playbackMode, playbackProfile: body.playbackProfile, channelPeaks,
         accuracy: body.playbackMode === "exact" ? "exact" : "approximate", url: `/audio/${index}`, startFrame: Math.round(start * nativeSampleRate),
         takeId: body.playbackMode === "interactive" ? `sha256:${take.repeat(64)}` : null,
         transportPolicy: body.playbackMode === "interactive" ? "interactive-reset-v3" : null,
@@ -214,6 +214,42 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
     modes: { exact: exactMode, fast: fastMode, interactive: interactiveMode },
   };
 }
+
+test("channel meters follow the scheduled audio, including split bins, read-ahead, gaps and pause", async () => {
+  const ui = await player({nativeSampleRate:48000,deviceSampleRate:44100});
+  const kick = '["bus","kick"]';
+  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change"); await settle();
+  ui.element("play").fire("click"); await settle();
+  assert.equal(ui.transport.channelLevels(),null);
+  ui.complete(0,"a",undefined,[["bus","kick",[-10,-30,-60,-5]],["pattern","kick",[-7,-8,-9,-10]]]);
+  await settle();
+  ui.complete(1,"b",undefined,[["bus","kick",[-18,-20,-22,-24,-26]]]); await settle();
+  ui.context.currentTime = .025;
+  assert.equal(ui.transport.channelLevels().db(kick),-30);
+  assert.equal(ui.transport.channelLevels().db('["pattern","kick"]'),-8);
+  assert.equal(ui.transport.channelLevels().db('["bus","silent"]'),-60);
+  assert.equal(ui.transport.channelLevels().takeId,"sha256:"+"a".repeat(64));
+  ui.context.currentTime = .076;
+  assert.equal(ui.transport.channelLevels().db(kick),-18);
+  assert.equal(ui.transport.channelLevels().takeId,"sha256:"+"b".repeat(64));
+  ui.context.currentTime = .081;
+  assert.equal(ui.transport.channelLevels().db(kick),-20);
+  ui.context.currentTime = .25;
+  assert.equal(ui.transport.channelLevels(),null);
+  ui.transport.pause();
+  assert.equal(ui.transport.channelLevels(),null);
+  await ui.transport.destroy();
+});
+
+test("a missing or invalid level projection does not prevent playback", async () => {
+  const ui = await player();
+  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change"); await settle();
+  ui.element("play").fire("click"); await settle();
+  ui.complete(0,"a",undefined,[["bus","kick",[-2,NaN,-9,-10]]]); await settle();
+  assert.equal(ui.starts.length,1);
+  assert.equal(ui.transport.channelLevels(),null);
+  await ui.transport.destroy();
+});
 
 test("the overview reads each decoded channel once per extent and never leaks mutable bins or a stale take", async () => {
   const ui = await player({loopBuffers: true});
@@ -1620,7 +1656,15 @@ test('a long Interactive loop replays its native take within the decoded buffer 
   await settle();
   let completed = 0, firstPass = 0;
   for (let tick = 0; tick < 380; tick++) {
-    while (completed < ui.requests.length) { ui.complete(completed++); await settle(); }
+    while (completed < ui.requests.length) {
+      const {startSeconds,endSeconds} = ui.requests[completed]!.body;
+      const firstBin = Math.floor(startSeconds * 50 + 1e-8);
+      const count = Math.ceil(endSeconds * 50 - 1e-8) - firstBin;
+      const db = Array.from({length:count},(_,i)=>-1-(i+firstBin)%50);
+      ui.complete(completed++,"a",undefined,[["clip","loop",db]]); await settle();
+    }
+    const bin = Math.floor(ui.transport.currentTime()*50+1e-8);
+    assert.equal(ui.transport.channelLevels()?.db('["clip","loop"]'),-1-bin%50);
     if (tick === 165) firstPass = completed;
     ui.context.currentTime += .025;
     ui.tick();

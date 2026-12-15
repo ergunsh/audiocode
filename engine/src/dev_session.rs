@@ -41,6 +41,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
+#[path = "dev_levels.rs"]
+mod levels;
 #[path = "dev_mix.rs"]
 mod mix;
 #[path = "dev_revision.rs"]
@@ -187,6 +189,7 @@ struct SourceSession {
     source_targets: BTreeSet<MixTarget>,
     source_gains: SourceGains,
     direct_solo: Vec<SourceContribution>,
+    meters: Option<levels::Meters>,
     project_hash: String,
     parameter_compatibility_hash: Option<String>,
     fader_compatibility_hash: Option<String>,
@@ -245,6 +248,7 @@ enum SourceBackend {
 struct AdvanceResult {
     start: usize,
     end: usize,
+    channel_peaks: Option<levels::Peaks>,
     wav: Vec<u8>,
     source_frames: usize,
     timeline_frames: usize,
@@ -1068,8 +1072,9 @@ impl SourceSession {
             SourceBackend::Arrangement(session) => session.checkpoint_state_bytes_bound()?,
         };
         let mix_state_bytes = if playback_mode == PlaybackMode::Interactive {
-            // At most 128 transitioning source gains plus exact target IDs.
+            // Transitioning gains, target IDs and the peak windows for each tap.
             65536
+                + (source_targets.len() + project.buses.len()) * 320
                 + direct_solo
                     .iter()
                     .map(|source| source.target.id.len() + 64)
@@ -1172,6 +1177,8 @@ impl SourceSession {
             source_targets,
             source_gains: SourceGains::default(),
             direct_solo,
+            meters: (playback_mode == PlaybackMode::Interactive)
+                .then(|| levels::Meters::new(render_options.sample_rate)),
             project_hash,
             parameter_compatibility_hash,
             fader_compatibility_hash,
@@ -2152,6 +2159,9 @@ impl SourceSession {
                 self.cursor = anchor;
                 self.source_cursor = source_anchor;
                 self.processing_cursor = anchor;
+                if let Some(meters) = &mut self.meters {
+                    meters.reset(anchor);
+                }
                 let mut source_frames = 0;
                 let mut effect_frames = 0;
                 let mut timeline_frames = 0;
@@ -2332,7 +2342,7 @@ impl SourceSession {
                 let sources = session.advance_sources(
                     frames,
                     Some(&self.source_gains.patterns),
-                    selecting,
+                    self.meters.is_some() || selecting,
                 )?;
                 (
                     RouteSourceBlock {
@@ -2358,7 +2368,7 @@ impl SourceSession {
                 } = session.advance_with_source_gains(
                     frames,
                     &self.source_gains,
-                    self.route.is_some() || selecting,
+                    self.meters.is_some() || self.route.is_some() || selecting,
                 )?;
                 (
                     RouteSourceBlock {
@@ -2371,6 +2381,24 @@ impl SourceSession {
                 )
             }
         };
+        if let Some(meters) = &mut self.meters {
+            let routed = self
+                .route
+                .iter()
+                .flat_map(RetainedAuditionRoute::audible_sources);
+            for source in self.direct_solo.iter().chain(routed) {
+                if let Some(tap) = source.tap(&block) {
+                    meters.record(
+                        source.target.kind,
+                        &source.target.id,
+                        tap,
+                        self.source_cursor,
+                        self.source_latency_frames,
+                        source.gain,
+                    );
+                }
+            }
+        }
         if selecting {
             let mut selected = empty_block(self.sample_rate, frames);
             mix_sources(&mut selected, &block, &self.direct_solo, self.source_cursor)?;
@@ -2495,6 +2523,7 @@ impl SourceSession {
             return Ok(AdvanceResult {
                 start,
                 end,
+                channel_peaks: None,
                 wav: {
                     let _timing = crate::render::audit::ScopeTimer::new("encoding");
                     encode_wav(&audio, "wav-f32")?
@@ -2685,6 +2714,18 @@ impl SourceSession {
                         &reused_blocks,
                         &capture_indices,
                     )?;
+                    if let Some(meters) = &mut self.meters {
+                        for (id, latency, output) in route.bus_outputs() {
+                            meters.record(
+                                MixKind::Bus,
+                                id,
+                                output,
+                                block_start,
+                                latency,
+                                AuditionGain::default(),
+                            );
+                        }
+                    }
                     (
                         result.root_pre_fader,
                         result.captured_pre_fader,
@@ -2740,6 +2781,16 @@ impl SourceSession {
                 self.fader_latency_frames,
             )?;
             self.audition_gain.process(&mut block, block_start);
+            if let Some(meters) = &mut self.meters {
+                meters.record(
+                    MixKind::Bus,
+                    &self.root_bus_id,
+                    &block,
+                    block_start,
+                    self.fader_latency_frames,
+                    AuditionGain::default(),
+                );
+            }
             self.master_chain.process(&mut block, block_start)?;
             limiter_frames += route_limiter_frames
                 + frames * (self.root_chain.limiter_count() + self.master_chain.limiter_count());
@@ -2786,6 +2837,7 @@ impl SourceSession {
         Ok(AdvanceResult {
             start,
             end,
+            channel_peaks: self.meters.as_mut().map(|meters| meters.finish(end)),
             wav: {
                 let _timing = crate::render::audit::ScopeTimer::new("encoding");
                 encode_wav(&audio, "wav-f32")?
@@ -3121,7 +3173,7 @@ pub fn run_stdio() -> Result<()> {
                     });
                     match result {
                         Ok(result) => {
-                            let header = json!({
+                            let mut header = json!({
                                 "ok": true,
                                 "protocol": PROTOCOL,
                                 "type": "audio-ready",
@@ -3164,6 +3216,9 @@ pub fn run_stdio() -> Result<()> {
                                 "routedBranchDependencies": result.branch_dependencies,
                                 "executionAudit": execution_audit,
                             });
+                            if let Some(peaks) = result.channel_peaks {
+                                header["channelPeaks"] = serde_json::to_value(peaks)?;
+                            }
                             write_frame(&mut writer, &header, &result.wav)?;
                         }
                         Err(error) => {

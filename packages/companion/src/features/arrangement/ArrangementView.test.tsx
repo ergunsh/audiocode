@@ -17,6 +17,51 @@ beforeAll(()=>{
   globalThis.ResizeObserver=class {observe(){} unobserve(){} disconnect(){}};
   vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(null);
 });
+test('lane meters track the audible take independently of trim, release and clear on pause',()=>{
+  vi.useFakeTimers();
+  try {
+    const domains=createDomains();
+    domains.arrangement.set({status:'ready',value:fixture()});
+    let playing=true, mode='interactive', takeId='a', revision='r', peak=-12;
+    const listeners=new Set<()=>void>();
+    const transport={
+      subscribe:(listener:()=>void)=>{listeners.add(listener);return ()=>listeners.delete(listener);},
+      getSnapshot:()=>({revision:'r',playing,mode}),currentTime:()=>0,
+      channelLevels:()=>({revision,takeId,db:(id:string)=>id===key('p0')?peak:-60}),
+    } as unknown as Transport;
+    const {unmount}=render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+    const meter=screen.getByRole('meter',{name:'Output level for p0'});
+    expect(meter).toHaveAttribute('aria-valuetext','-12 dBFS');
+    expect(meter).toHaveTextContent('-12 dBFS');
+    expect(meter.style.getPropertyValue('--level')).toBe('80%');
+    expect(screen.getByRole('meter',{name:'Output level for p1'})).toHaveAttribute('aria-valuenow','-60');
+    expect(screen.getByRole('slider',{name:'Relative gain for p0'})).toHaveAttribute('aria-valuenow','0');
+    peak=-60;
+    vi.advanceTimersByTime(80);
+    expect(Number(meter.getAttribute('aria-valuenow'))).toBeLessThan(-12);
+    expect(Number(meter.getAttribute('aria-valuenow'))).toBeGreaterThan(-60);
+    expect(meter).toHaveTextContent('-12 dBFS');
+    takeId='b';
+    vi.advanceTimersByTime(20);
+    expect(meter).toHaveAttribute('aria-valuenow','-60');
+    peak=-3;revision='older';
+    vi.advanceTimersByTime(20);
+    expect(meter).toHaveAttribute('aria-valuenow','-60');
+    revision='r';
+    vi.advanceTimersByTime(20);
+    expect(meter).toHaveAttribute('aria-valuenow','-3');
+    expect(meter).toHaveTextContent('-3 dBFS');
+    playing=false;
+    listeners.forEach(listener=>listener());
+    expect(meter).toHaveAttribute('aria-valuenow','-60');
+    expect(meter).toHaveTextContent('— dBFS');
+    mode='exact';
+    listeners.forEach(listener=>listener());
+    expect(meter).not.toBeVisible();
+    unmount();
+    expect(listeners.size).toBe(0);
+  } finally {vi.useRealTimers();}
+});
 test('native regions merge coverage without inventing extents for inactive parts',()=>{
   const rows=arrangementGeometry(fixture());
   expect(rows[0]!.regions).toEqual([{start:48000,end:144000}]);

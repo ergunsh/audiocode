@@ -3895,7 +3895,7 @@ test("Interactive server delivers adjacent small payloads and retains playback a
         assert.equal(error.error.code, "INVALID_TIME_RANGE");
       }
       const response = await request(cursor / 48_000);
-      const body = await response.json() as {excerpt: {startFrame: number; endFrame: number; frames: number; takeId: string; transportPolicy: string; url: string}};
+      const body = await response.json() as {excerpt: {startFrame: number; endFrame: number; frames: number; takeId: string; transportPolicy: string; url: string; channelPeaks: [string, string, number[]][]}};
       assert.equal(response.status, 200, JSON.stringify(body));
       const audio = body.excerpt;
       takeId ??= audio.takeId;
@@ -3903,6 +3903,8 @@ test("Interactive server delivers adjacent small payloads and retains playback a
       assert.equal(audio.transportPolicy, "interactive-reset-v3");
       assert.equal(audio.startFrame, cursor);
       assert.equal(audio.frames, chunk === 0 ? 3600 : 4800);
+      const graph = audio.channelPeaks.find(([kind]) => kind === "graph");
+      assert.deepEqual(graph?.[2], Array(Math.ceil(audio.endFrame/960)-Math.floor(cursor/960)).fill(-18));
       const bytes = Buffer.from(await (await fetch(`${origin}${audio.url}`, {headers})).arrayBuffer());
       assert.equal(bytes.length, 44 + audio.frames * 8);
       assert.ok(bytes.subarray(44).some(byte => byte !== 0));

@@ -499,6 +499,61 @@ mod tests {
     }
 
     #[test]
+    fn companion_levels_follow_trim_mute_pre_fader_sends_and_source_solo() {
+        let levels = |name, changes: Vec<MixAdjustment>| {
+            let mut owner = fixture(name, 48_000);
+            let session = &mut owner.session;
+            let hash = session.project_hash.clone();
+            session.apply_mix(&hash, 0, 1, changes).unwrap();
+            session
+                .advance(0, 2880, "levels", &Mutex::new(BTreeSet::new()))
+                .unwrap()
+                .channel_peaks
+                .unwrap()
+                .into_iter()
+                .map(|(kind, id, db)| (MixTarget { kind, id }, db))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let bus = |id: &str| MixTarget {
+            kind: MixKind::Bus,
+            id: id.into(),
+        };
+        let dry = bus("mix-dry");
+        let base = levels("companion-bus-mix", vec![]);
+        let quieter = levels("companion-bus-mix", vec![adjustment(&dry.id, -6.0, false)]);
+        assert_eq!(base[&dry].len(), 3);
+        for (before, after) in base[&dry].iter().zip(&quieter[&dry]) {
+            assert_eq!(before - after, 6);
+        }
+        let muted = levels("companion-bus-mix", vec![adjustment(&dry.id, 0.0, true)]);
+        assert!(!muted.contains_key(&dry));
+        assert!(!muted.contains_key(&bus("mix-post")));
+        assert_eq!(muted[&bus("mix-pre")], base[&bus("mix-pre")]);
+
+        let solo = |id: &str| MixAdjustment {
+            kind: MixKind::Pattern,
+            id: id.into(),
+            solo: true,
+            mute: false,
+            trim_db: 0.0,
+        };
+        let routed = levels("companion-solo-all", vec![solo("solo-b")]);
+        assert!(routed.contains_key(&bus("solo-ducked")));
+        assert!(routed.contains_key(&bus("solo-return")));
+        assert!(
+            !routed.contains_key(&bus("solo-dry")),
+            "detector-only processing"
+        );
+        for name in ["companion-source-playable", "companion-source-arrangement"] {
+            let selected = levels(name, vec![solo("source-a")]);
+            assert!(selected.keys().any(|target| target.id == "source-a"));
+            assert!(!selected.keys().any(|target| target.id == "source-b"));
+        }
+        let clips = levels("companion-source-clip", vec![]);
+        assert!(clips.keys().any(|target| target.kind == MixKind::Clip));
+    }
+
+    #[test]
     fn companion_bus_mix_matches_authored_automation_send_nonlinear_and_detector_references() {
         for rate in [44_100, 48_000, 96_000] {
             let frames = rate as usize * 2 / 5;

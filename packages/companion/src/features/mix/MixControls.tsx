@@ -4,6 +4,7 @@ import {Button} from '@/components/ui/button';
 import {Slider} from '@/components/ui/slider';
 import {Toggle} from '@/components/ui/toggle';
 import {mixKey} from '@/data/mix';
+import {ChannelMeter} from './ChannelMeter';
 import type {PartNode} from '@/data/arrangement';
 import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
@@ -23,5 +24,6 @@ export function PartMix({node,label,domains,transport,compact=false,selected=fal
     <div className="mix-buttons">
     <Toggle size="sm" pressed={value.mute} disabled={!enabled} aria-label={`Mute ${label}`} onPressedChange={mute=>transport.setMix?.(target,{mute})}>M</Toggle>
     <Toggle size="sm" pressed={value.solo} disabled={!enabled} aria-label={`Solo ${label}`} onPressedChange={solo=>transport.setMix?.(target,{solo})}>S</Toggle></div>
+    {compact&&<ChannelMeter target={node.key} label={label}/>}
   </div>;
 }

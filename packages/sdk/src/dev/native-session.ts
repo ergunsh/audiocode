@@ -8,7 +8,7 @@ import {
 import { AudioCodeError } from "../units.js";
 
 import {validateAdjustments,validateMixState,validateRemovedMixTargets,sameAdjustments,mixKey,mixHashValid,
-  type MixAdjustment,type NativeMixApplied,type NativeMixState,type RemovedMixTarget} from './mix.js';
+  type MixAdjustment,type MixKind,type NativeMixApplied,type NativeMixState,type RemovedMixTarget} from './mix.js';
 
 const PROTOCOL = "native-dev-session-v19";
 export const EXACT_PLAYBACK_PROFILE = "exact-playback-v1";
@@ -66,6 +66,9 @@ export interface NativeSessionOpened {
 }
 
 export interface NativeSessionAudio {
+  /** Stereo sample peaks in dBFS, one per 20 ms bin intersecting this packet.
+   * Interactive only. Omitted targets are below the display floor. */
+  readonly channelPeaks?: readonly (readonly [MixKind, string, readonly number[]])[];
   /** Opt-in process diagnostics; never part of audio or checkpoint identity. */
   readonly executionAudit?: {
     readonly version: "execution-audit-v1";

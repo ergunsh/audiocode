@@ -609,6 +609,7 @@ enum RetainedWidth {
 
 struct RetainedBus {
     bus_id: String,
+    audible: bool,
     inputs: Vec<RouteInput>,
     chain: RetainedAuditionChain,
     duck: Option<RetainedDuck>,
@@ -676,7 +677,10 @@ struct RenderedBus {
     post_fader: DecodedAudio,
 }
 
-pub(crate) struct PreparedSolo(Vec<Vec<(AuditionGain, Vec<SourceContribution>)>>);
+pub(crate) struct PreparedSolo {
+    gains: Vec<Vec<(AuditionGain, Vec<SourceContribution>)>>,
+    audible: Vec<bool>,
+}
 
 pub(crate) struct RetainedAuditionRoute {
     solo_targets: BTreeSet<MixTarget>,
@@ -1047,6 +1051,7 @@ impl RetainedAuditionRoute {
             };
             nodes.push(RetainedBus {
                 bus_id: planned.bus_id.clone(),
+                audible: true,
                 inputs,
                 chain,
                 duck,
@@ -1352,6 +1357,31 @@ impl RetainedAuditionRoute {
         self.nodes.iter().any(|node| node.bus_id == id)
     }
 
+    // A sidechain can still be processing when its own output is excluded by solo.
+    pub(crate) fn audible_sources(&self) -> impl Iterator<Item = &SourceContribution> {
+        self.nodes
+            .iter()
+            .filter(|node| node.audible)
+            .flat_map(|node| &node.inputs)
+            .flat_map(|input| &input.solo_sources)
+    }
+
+    pub(crate) fn bus_outputs(&self) -> impl Iterator<Item = (&str, usize, &DecodedAudio)> {
+        // The root fader is applied by the session after the route returns.
+        self.nodes
+            .iter()
+            .zip(&self.rendered)
+            .enumerate()
+            .filter(|(index, (node, _))| *index != self.root && node.audible)
+            .map(|(_, (node, output))| {
+                (
+                    node.bus_id.as_str(),
+                    node.latency_frames,
+                    &output.post_fader,
+                )
+            })
+    }
+
     pub(crate) fn prepare_audition_gains(
         &self,
         values: &BTreeMap<String, (f64, bool, bool)>,
@@ -1516,7 +1546,7 @@ impl RetainedAuditionRoute {
                 solos.insert(base + index);
             }
         }
-        let edges = crate::dsp::audition_solo::select_edges(&inputs, &detectors, &solos);
+        let (edges, audible) = crate::dsp::audition_solo::select_edges(&inputs, &detectors, &solos);
         let mut gains = Vec::new();
         for (node, row) in self.nodes.iter().zip(&edges[base..]) {
             let mut row_index = 0;
@@ -1552,11 +1582,15 @@ impl RetainedAuditionRoute {
             }
             gains.push(prepared);
         }
-        Ok(PreparedSolo(gains))
+        Ok(PreparedSolo {
+            gains,
+            audible: audible[base..].to_vec(),
+        })
     }
 
     pub(crate) fn adopt_solo_gains(&mut self, gains: PreparedSolo) {
-        for (node, row) in self.nodes.iter_mut().zip(gains.0) {
+        for ((node, row), audible) in self.nodes.iter_mut().zip(gains.gains).zip(gains.audible) {
+            node.audible = audible;
             for (input, (gain, sources)) in node.inputs.iter_mut().zip(row) {
                 input.solo_gain = gain;
                 input.solo_sources = sources;

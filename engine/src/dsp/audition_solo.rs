@@ -6,9 +6,12 @@ pub(crate) fn select_edges(
     inputs: &[Vec<Option<usize>>],
     detectors: &[Vec<usize>],
     solos: &BTreeSet<usize>,
-) -> Vec<Vec<bool>> {
+) -> (Vec<Vec<bool>>, Vec<bool>) {
     if solos.is_empty() {
-        return inputs.iter().map(|row| vec![true; row.len()]).collect();
+        return (
+            inputs.iter().map(|row| vec![true; row.len()]).collect(),
+            vec![true; inputs.len()],
+        );
     }
     // Complete ancestors of a selected return/parent are part of that solo.
     let mut full = vec![false; inputs.len()];
@@ -57,13 +60,28 @@ pub(crate) fn select_edges(
             needed[detector] = true;
         }
     }
-    selected
+    (selected, audible)
 }
 
 #[derive(Clone)]
 pub(crate) struct SourceContribution {
     pub(crate) target: super::audition_source::MixTarget,
     pub(crate) gain: super::audition_gain::AuditionGain,
+}
+
+impl SourceContribution {
+    pub(crate) fn tap<'a>(
+        &self,
+        source: &'a super::audition_route::RouteSourceBlock,
+    ) -> Option<&'a crate::audio::buffer::DecodedAudio> {
+        use super::audition_source::MixKind;
+        match self.target.kind {
+            MixKind::Pattern => source.playable_taps.get(&self.target.id),
+            MixKind::Clip => source.clip_taps.get(&self.target.id),
+            MixKind::Graph => Some(&source.sum),
+            MixKind::Bus => None,
+        }
+    }
 }
 
 pub(crate) fn has_selection(sources: &[SourceContribution], frame: usize) -> bool {
@@ -78,18 +96,11 @@ pub(crate) fn mix_sources(
     contributions: &[SourceContribution],
     frame: usize,
 ) -> crate::error::Result<()> {
-    use super::audition_source::MixKind;
     for channel in &mut output.data {
         channel.fill(0.0);
     }
     for contribution in contributions {
-        let tap = match contribution.target.kind {
-            MixKind::Pattern => source.playable_taps.get(&contribution.target.id),
-            MixKind::Clip => source.clip_taps.get(&contribution.target.id),
-            MixKind::Graph => Some(&source.sum),
-            MixKind::Bus => None,
-        };
-        let Some(tap) = tap else {
+        let Some(tap) = contribution.tap(source) else {
             if source.sum.frames() > 0 {
                 return Err(crate::error::EngineError::new(
                     "SESSION_DISCONTINUITY",
@@ -124,7 +135,7 @@ mod tests {
         ];
         let detectors = vec![vec![], vec![0], vec![], vec![], vec![]];
         let plan =
-            |ids: &[usize]| select_edges(&inputs, &detectors, &ids.iter().copied().collect());
+            |ids: &[usize]| select_edges(&inputs, &detectors, &ids.iter().copied().collect()).0;
         assert_eq!(
             plan(&[0]),
             vec![
