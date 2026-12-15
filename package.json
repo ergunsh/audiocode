@@ -51,6 +51,8 @@
     "check": "npm run check:docs && npm run check:sdk && npm run check:companion && npm run check:fixtures && npm run check:engine",
     "test": "npm run build && npm run check:docs && npm run test:compile && npm run test:sdk && node --test dist-tests/tests/audio-smoke.test.js && npm run test:companion",
     "test:package": "npm run check:package && node scripts/verify-agent-capabilities.mjs && node scripts/verify-agent-init.mjs && node scripts/verify-agent-skills.mjs",
+    "eval:agents": "node verification/agent-evals/eval.mjs",
+    "test:agent-evals": "node --test verification/agent-evals/eval.test.mjs",
     "test:launch": "npm run build:launch && npm run test:web -- --launch"
   },
   "workspaces": [

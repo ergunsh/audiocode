@@ -155,6 +155,8 @@ The default copyable prompt always uses the public GitHub skill.
 - `npm run check` checks guide links, types, generated fixtures and Rust.
 - `npm run test:package` exercises package contents, installed CLI capabilities,
   project initialization and skill management after the build.
+- `npm run eval:agents -- list` shows the [agent guidance scenarios](verification/agent-evals/README.md).
+  Compare fresh runs against a frozen package and review the listening results.
 - `npm run test:launch` requires the Rust Wasm target, agent-browser and Chromium.
 - `npm run test:engine` and `npm run test:e2e` cover additional engine and
   interaction cases. Run `npm run test:compile` before the latter.
