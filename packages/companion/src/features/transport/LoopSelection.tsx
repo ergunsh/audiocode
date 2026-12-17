@@ -101,8 +101,8 @@ export function useLoopState(transport:Transport,revision:string) {
 }
 
 // Wrap time plots without replacing lane selection, note inspection or section buttons.
-export function LoopSurface({transport,revision,from,to,rate,gutter=0,disabled=false,children,className,...props}:
-  ComponentProps<'div'> & {transport:Transport;revision:string;from:number;to:number;rate:number;gutter?:number;disabled?:boolean}) {
+export function LoopSurface({transport,revision,from,to,rate,gutter=0,disabled=false,showFullLoop=false,children,className,...props}:
+  ComponentProps<'div'> & {transport:Transport;revision:string;from:number;to:number;rate:number;gutter?:number;disabled?:boolean;showFullLoop?:boolean}) {
   const {ready,loop}=useLoopState(transport,revision);
   const enabled=ready&&!disabled;
   const {preview,handlers}=useLoopDrag({from,to,gutter,enabled,revision,
@@ -111,7 +111,7 @@ export function LoopSurface({transport,revision,from,to,rate,gutter=0,disabled=f
   return <div {...props} className={className+' loop-surface'} {...handlers} data-loopable={enabled}
     title={enabled?'Drag to loop this part of the song':undefined}>
     {children}
-    {enabled&&range&&(preview||range.start>from||range.end<to)&&
+    {enabled&&range&&(preview||showFullLoop||range.start>from||range.end<to)&&
       <RangeTint range={range} from={from} to={to} gutter={gutter}/>}
   </div>;
 }

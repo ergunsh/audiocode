@@ -108,15 +108,6 @@ export function sampleNotes(values:Values):LanePreviewState {
   return {views:[{...view,notes:phrase}],errors:{}};
 }
 
-// Illustrative audio peaks for the silent preview, scaled to the sample song.
-const songPeaks = Float32Array.from(series(12*48,i => {
-  const bar = i/48;
-  const intensity = [.25,.5,.75,1,.75,.75,1,1,1,1,.5,.25][Math.floor(bar)]!;
-  const pulse = .38+.62*Math.exp(-(i%12)/4);
-  const variation = .78+.18*Math.cos(3.2*i)+.1*Math.sin(i*.65);
-  return Math.max(.02,intensity*pulse*variation*Math.min(1,12-bar));
-}));
-
 // Local clock only. The production loop selectors read the same transport interface.
 export function previewClock(score:Arrangement) {
   const duration = score.durationFrames/score.sampleRate;
@@ -129,7 +120,6 @@ export function previewClock(score:Arrangement) {
   const transport:Transport = {
     ...state,ready:Promise.resolve(),currentTime:() => state.getSnapshot().position,
     seek:async position => update({position}),
-    peaks:() => songPeaks.slice(),
     setLoop:loop => update(loop ? {loop,position:loop.start} : {loop:null}),
     play:async () => update({playing:true}), pause:() => update({playing:false}),
     replay:async () => update({position:0,playing:true}),

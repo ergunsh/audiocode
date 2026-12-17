@@ -74,45 +74,76 @@
 .visual .visual-cursor {position:absolute;inset:0;border-left:1px solid var(--ink);pointer-events:none}
 .visual p {color:var(--dim);margin:0;text-align:center;padding:12px;font-size:13px}
 .visual-sections {display:flex;min-height:50px;align-items:center}
-.section-overview .visual-sections {height:86px}
-.canvas-page .visual-sections button {
+.section-overview .visual-sections {
+  --clip-height:68px;
+  height:var(--clip-height);
+  border:0;
+  border-radius:0;
+  background:none;
+}
+.section-overview .visual-sections[data-grid=true] {height:calc(var(--clip-height) + 32px)}
+.canvas-page .slot .visual-sections button {
   position:absolute;
-  inset-block:0;
-  height:100%;
+  top:0;
+  height:var(--clip-height);
+  border:0;
   border-radius:0;
   min-width:0;
   padding:0;
-  letter-spacing:-.01em;
-  font-size:13px;
-  font-weight:560;
-  color:var(--ink);
-  justify-content:flex-start;
-  align-items:flex-start;
+  letter-spacing:-.02em;
+  font-size:15px;
+  font-weight:600;
+  color:color-mix(in srgb,var(--tone) 58%,var(--ink));
+  text-align:left;
   overflow:hidden;
   container:section / inline-size;
 }
-.visual-sections button+button {border-left:1px solid var(--edge)}
+.visual-sections button[data-color="0"] {--tone:light-dark(#007e70,#52dbbf)}
+.visual-sections button[data-color="1"] {--tone:light-dark(#2267d9,#72afff)}
+.visual-sections button[data-color="2"] {--tone:light-dark(#8045d9,#ba94ff)}
+.visual-sections button[data-color="3"] {--tone:light-dark(#b6570b,#ffb367)}
+.visual-sections button[data-color="4"] {--tone:light-dark(#c43972,#ff87b1)}
+.visual-sections button[data-color="5"] {--tone:light-dark(#497c18,#b3dc66)}
+.visual-sections button::before {
+  content:""; position:absolute; inset:0 1px;
+  background:color-mix(in srgb,var(--tone) 13%,var(--paper));
+  border-bottom:3px solid var(--tone);
+  transition:background-color .15s;
+}
+.visual-sections button:first-child::before {left:0}
+.visual-sections button:last-of-type::before {right:0}
 .visual-sections button span,.visual-sections button small {
-  position:absolute;top:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  position:absolute;inset-inline:14px;top:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-.visual-sections button span {left:12px;right:12px;text-align:left}
-.visual-sections button span:where(:has(+small)) {right:calc(40% + 10px)}
-.visual-sections button small {right:12px;max-width:calc(40% - 6px);color:var(--dim);font:11px/16px var(--mono)}
-.visual-sections button:hover {background:var(--hover)}
+.visual-sections button small {top:35px;font:12px/16px var(--mono);letter-spacing:-.03em}
+.visual-sections:not(:has(.loop-overlay)) button:enabled:hover::before {background:color-mix(in srgb,var(--tone) 22%,var(--paper))}
 .visual-sections button:focus-visible {outline-offset:-3px}
-.canvas-page .visual-sections button[aria-pressed=true] {
-  background:var(--wash);color:var(--active);box-shadow:inset 0 -2px var(--signal)
+.section-ruler {position:absolute;inset:calc(var(--clip-height) + 6px) 0 0;pointer-events:none}
+.section-ruler>div {position:absolute;inset-block:0;container:bar / inline-size}
+.section-ruler>div::before,.section-ruler i {position:absolute;top:0;width:1px;height:4px;background:var(--edge)}
+.section-ruler>div::before {content:"";height:8px;background:var(--dim)}
+.section-ruler span {position:absolute;top:10px;font:11px/14px var(--mono);color:var(--dim)}
+.visual-sections .visual-cursor {
+  z-index:2;top:var(--clip-height);height:14px;border-left-width:2px;
 }
-.section-waveform {
-  position:absolute;bottom:6px;left:0;width:100%;height:49px;pointer-events:none;stroke-width:.73;
+.visual-sections[data-grid=false] .visual-cursor {top:calc(var(--clip-height) - 12px)}
+.visual-sections .visual-cursor::before {
+  content:"";position:absolute;left:-6px;top:0;
+  border:5px solid transparent;border-top:7px solid var(--ink);
 }
-.visual-sections .visual-cursor {z-index:2}
+.visual-sections[data-grid=true] .loop-overlay {bottom:18px}
+.visual-sections .loop-tint {
+  box-shadow:inset 1px 0 var(--signal),inset -1px 0 var(--signal),
+    0 0 0 100vw color-mix(in srgb,var(--paper) 16%,transparent);
+  background:color-mix(in srgb,var(--signal) 12%,transparent);
+}
 .section-info,.section-info [role=status] {display:flex;align-items:center;gap:6px}
 .section-info {
   flex-wrap:wrap;justify-content:space-between;margin-top:6px;min-height:30px;
   font-size:12px;font-variant-numeric:tabular-nums;color:var(--dim);
 }
 .section-info svg.lucide {width:14px;height:14px}
+.section-info [role=status] {min-width:0;overflow-wrap:anywhere}
 .section-info [role=status] svg {color:var(--active)}
 .canvas-page .slot .section-info button {
   height:30px;padding:0 9px;gap:5px;font-size:12px;
@@ -120,15 +151,30 @@
 }
 .canvas-page .slot .section-info button:hover {background:var(--hover)}
 .section-info kbd {font:11px var(--mono);color:var(--dim);margin-left:3px}
-@container section (max-width:105px) {
-  .visual-sections button span {left:6px;right:5px;font-size:12px}
+@container section (max-width:109px) {
+  .visual-sections button span,.visual-sections button small {inset-inline:8px}
+  .visual-sections button span {font-size:13px}
+  .visual-sections button small {font-size:11px}
+}
+@container section (max-width:65px) {
+  .visual-sections button span,.visual-sections button small {inset-inline:5px;text-align:center}
+  .visual-sections button span {font-size:12px}
+  .visual-sections button small {font-size:10px}
+}
+@container section (max-width:47px) {
   .visual-sections button small {display:none}
+  .visual-sections button span {inset-inline:3px;top:27px}
+}
+@container bar (max-width:32px) {
+  .section-ruler i,.section-ruler>div:nth-child(even) span {display:none}
+}
+@container bar (max-width:16px) {
+  .section-ruler>div:not(:nth-child(4n+1)) span {display:none}
+}
+@container bar (max-width:8px) {
+  .section-ruler>div:not(:nth-child(8n+1)) span {display:none}
 }
 @container plot (max-width:640px) {
-  .section-overview .visual-sections {height:94px}
-  .visual-sections button span {left:6px;right:5px;font-size:12px}
-  .visual-sections button small {display:block;top:26px;left:6px;right:5px;max-width:none;text-align:left;font-size:10px}
-  .section-waveform {height:38px}
   .section-info kbd {display:none}
 }
 .step-ruler {

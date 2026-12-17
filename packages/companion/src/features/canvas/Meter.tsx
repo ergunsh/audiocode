@@ -5,6 +5,10 @@ import {PositionSlider} from '../transport/LoopSelection';
 import type {Transport} from '@/transport/scheduler.js';
 
 const Wave = memo(function Wave({peaks,score}:{peaks:Float32Array;score:boolean}) {
+  // A seek track is usable before the first notes or decoded audio arrive.
+  if(!peaks.some(Boolean))return <svg aria-hidden="true">
+    <line y1="50%" y2="50%" x2="100%" stroke="currentColor" strokeWidth="3"/>
+  </svg>;
   const top = score ? Math.max(.001,...peaks) : 1;
   return <svg viewBox="0 0 600 40" preserveAspectRatio="none">
     {Array.from(peaks,(v,i)=>{

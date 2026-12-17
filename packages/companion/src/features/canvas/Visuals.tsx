@@ -1,6 +1,5 @@
 import {createContext,memo,useContext,useMemo,useEffect,useLayoutEffect,useState,useSyncExternalStore,type ReactNode} from 'react';
 import {Repeat2,X} from 'lucide-react';
-import {noteActivity,useAudioPeaks} from './songPeaks';
 import type {GridBar} from '@/data/grid';
 import type {CanvasLayout,CanvasView} from '../../../../sdk/src/canvas';
 import type {Arrangement} from '@/data/arrangement';
@@ -114,46 +113,29 @@ function BarLoop({model,transport,control,title,count}:{
   </div>;
 }
 
-function sectionBars(bars:readonly GridBar[],start:number,end:number) {
-  const first=bars.find(b=>b.endFrame>start);
-  const last=bars.find(b=>b.endFrame>=end);
-  if(!first||!last)return null;
-  return first===last?String(first.bar+1):(first.bar+1)+'–'+(last.bar+1);
+function barCount(count:number) {
+  return count+(count===1?' bar':' bars');
 }
 
-function SectionWaveform({model,transport,notes,end,bars}:{
-  model:Arrangement;transport:Transport;notes:LanePreviewState;end:number;bars:readonly GridBar[];
-}) {
-  const seconds=end/model.sampleRate;
-  const audio=useAudioPeaks(transport,seconds,true);
-  const score=useMemo(()=>noteActivity(notes.views.filter(v=>
-    v.projectPath===model.projectPath && v.revision===model.revision && v.generation===model.generation &&
-    v.sampleRate===model.sampleRate && v.start===0 && v.end>=end
-  ),seconds),[model,notes,seconds,end]);
-  const peaks=audio.some(Boolean)?audio:score;
-  const loop=useSyncExternalStore(transport.subscribe,()=>transport.getSnapshot().loop);
-  const paths=useMemo(()=>{
-    const lines=['',''];
-    const top=Math.max(.001,...peaks);
-    peaks.forEach((v,i)=>{
-      const time=(i+.5)*seconds/peaks.length;
-      const selected=!loop||(time>=loop.start&&time<loop.end);
-      const h=Math.max(.7,48*v/top);
-      lines[selected?1:0]+='M'+(i+.5)+' '+(50-h)+'v'+2*h;
-    });
-    return lines;
-  },[peaks,loop,seconds]);
-  return <svg className="section-waveform" viewBox={'0 0 '+peaks.length+' 100'} preserveAspectRatio="none"
-    role="img" aria-label={peaks===audio?'Song waveform':'Song note activity'}>
-    {bars.length<=128 && <path stroke="var(--line)" vectorEffect="non-scaling-stroke"
-      d={bars.slice(1).map(bar=>'M'+bar.startFrame/end*peaks.length+' 0v100').join('')}/>}
-    <path d={paths[0]} stroke="var(--dim)" opacity=".55"/>
-    <path d={paths[1]} stroke="var(--signal)"/>
-  </svg>;
+// Keep the ruler in song time even across tempo changes and partial bars.
+// Thin long grids before rendering and let the available space hide fine ticks.
+function SectionRuler({bars,end}:{bars:readonly GridBar[];end:number}) {
+  const stride=2**Math.max(0,Math.ceil(Math.log2(bars.length/64)));
+  return <div className="section-ruler" aria-hidden="true">
+    {bars.map((bar,i)=>{
+      if(i%stride)return null;
+      const stop=Math.min(end,bars[i+stride]?.startFrame??end);
+      return <div key={bar.bar} style={{left:bar.startFrame/end*100+'%',width:(stop-bar.startFrame)/end*100+'%'}}>
+        <span>{bar.bar+1}</span>
+        {stride===1&&bar.beats?.slice(1).map(beat=>beat.frame<stop&&
+          <i key={beat.beat} style={{left:(beat.frame-bar.startFrame)/(stop-bar.startFrame)*100+'%'}}/>)}
+      </div>;
+    })}
+  </div>;
 }
 
-function Sections({model,transport,ready,title,notes}:Inputs & {title:string}){
-  if(!model)return <Frame title={title} busy><div className="visual-sections"/></Frame>;
+function Sections({model,transport,ready,title}:Inputs & {title:string}){
+  if(!model)return <Frame title={title} busy><div className="visual-sections"><p>Loading sections…</p></div></Frame>;
   const {loop,duration}=transport.getSnapshot();
   const sections=model.spans.filter(s=>s.kind==='section'&&s.endFrame>s.startFrame);
   const rate=model.sampleRate;
@@ -161,36 +143,44 @@ function Sections({model,transport,ready,title,notes}:Inputs & {title:string}){
   const bars=model.grid?.status==='ready'?model.grid.value.bars.filter(b=>b.startFrame<end):[];
   const selected=loop&&sections.find(s=>Math.round(loop.start*rate)===s.startFrame&&Math.round(loop.end*rate)===s.endFrame);
   const exitLoop=()=>transport.setLoop(null);
-  const whole=!loop||(loop.start===0&&Math.round(loop.end*rate)===end);
-  return <Frame title={title} detail={bars.length?bars.length+(bars.length===1?' bar':' bars'):length(end/rate)}>
+  const colors=new Map<string,number>();
+  return <Frame title={title} detail={bars.length?barCount(bars.length):length(end/rate)}>
     {sections.length>0&&sections.length<=128?<div className="section-overview" onKeyDown={event=>{
       if(event.key==='Escape'&&loop&&ready&&!event.defaultPrevented){
         event.preventDefault();
         exitLoop();
       }
     }}>
-      <LoopSurface className="visual-sections" transport={transport}
+      <LoopSurface className="visual-sections" transport={transport} data-grid={!!bars.length} showFullLoop
         revision={model.revision} from={0} to={end} rate={rate} disabled={!ready}>
         {sections.map(s=>{
           const start=s.startFrame/rate,stop=Math.min(duration,s.endFrame/rate);
           const label=songName(s.id);
-          const range=sectionBars(bars,s.startFrame,s.endFrame);
+          const first=bars.find(b=>b.startFrame===s.startFrame);
+          const last=bars.find(b=>b.endFrame===s.endFrame);
+          const count=first&&last?barCount(last.bar-first.bar+1):null;
           const chosen=selected===s;
-          return <button type="button" key={s.ordinal} title={label+' · '+length(start)+' – '+length(stop)}
+          if(!colors.has(s.id))colors.set(s.id,colors.size%6);
+          return <button type="button" key={s.ordinal} data-color={colors.get(s.id)}
+            title={label+' · '+length(start)+' – '+length(s.endFrame/rate)}
             aria-label={'Loop '+label+' at '+length(start)} disabled={!ready||stop<=start}
             style={{left:s.startFrame/end*100+'%',width:(s.endFrame-s.startFrame)/end*100+'%'}} aria-pressed={chosen}
             onClick={()=>{
               if(chosen)return exitLoop();
               transport.setLoop({start,end:stop});
               void transport.seek(start);
-            }}><span>{label}</span>{range&&<small>{range}</small>}</button>;
+            }}>
+            <span>{label}</span>
+            <small>{count??length(s.endFrame/rate-start)}</small>
+          </button>;
         })}
-        <SectionWaveform model={model} transport={transport} notes={notes} bars={bars} end={end}/>
+        {!!bars.length&&<SectionRuler bars={bars} end={end}/>}
         <Cursor transport={transport} from={0} to={end} rate={rate}/>
       </LoopSurface>
       <div className="section-info">
-        <div role="status">{loop&&<Repeat2/>}{whole?'Whole song · '+length(end/rate):
-          (selected?songName(selected.id):'Selection')+' · '+Number(loop.start.toFixed(2))+'–'+length(loop.end)}</div>
+        <div role="status">{loop
+          ? <><Repeat2/>Loop · {Number(loop.start.toFixed(2))}–{length(loop.end)}</>
+          : 'Whole song · '+length(end/rate)}</div>
         {loop&&<button type="button" aria-keyshortcuts="Escape" disabled={!ready} onClick={exitLoop}>
           <X/>Exit loop<kbd aria-hidden="true">Esc</kbd>
         </button>}
@@ -289,7 +279,7 @@ function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
     }}><Repeat2/>Loop</button>;
   return <Frame title={title} detail={detail??last?.detail} busy={pending} action={action}>
     <div className="visual-plot" aria-hidden={pending}>
-      {typeof shape==='string'?<p>{shape}</p>:shape&&<SignalPlot type={type} data={shape}/>}
+      {!shape?<p>Loading {type.toLowerCase()}…</p>:typeof shape==='string'?<p>{shape}</p>:<SignalPlot type={type} data={shape}/>}
       {interactive&&<WaveformLoop key={model.revision} control={waveform} title={title}
         from={start} to={stop} rate={model.sampleRate}/>}
       {!spectrum&&model&&data&&typeof data!=='string'&&<Cursor transport={transport} from={start} to={stop} rate={model.sampleRate}/>}

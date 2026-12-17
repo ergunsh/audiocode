@@ -55,22 +55,54 @@ test('sample layouts validate as complete SDK specs and cover the entire element
   expect(new Set(samples.flatMap(sample => elementsIn(sample.spec)))).toEqual(new Set(elements));
 });
 
-test('Arrangement renders the compact waveform directly from the SDK fragment', () => {
+test('Arrangement renders the bar ruler and section lengths without any audio', () => {
   history.replaceState(null,'','#ArrangementView');
   render(<Playground/>);
   const button = (name:string) => screen.getByRole('button',{name});
   const editor = screen.getByLabelText('Example JSON') as HTMLTextAreaElement;
   const original = editor.value;
-  expect(screen.getByRole('img',{name:'Song waveform'})).toBeVisible();
+  const plot = button('Loop Intro at 0 s').parentElement!;
+  expect(plot.querySelectorAll('.section-ruler>div')).toHaveLength(12);
+  expect(plot.querySelectorAll('.section-ruler i')).toHaveLength(36);
+  expect(button('Loop Intro at 0 s')).toHaveTextContent('2 bars');
+  expect(button('Loop Chorus at 12 s')).toHaveTextContent('4 bars');
   expect(screen.queryByRole('group',{name:'Compare Arrangement designs'})).toBeNull();
   expect(screen.queryByRole('button',{name:/^(Current|Tracks|Waveform)$/})).toBeNull();
   fireEvent.click(button('Loop Chorus at 12 s'));
-  expect(screen.getByRole('status')).toHaveTextContent('Chorus · 12–20 s');
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · 12–20 s');
   expect(button('Loop Chorus at 12 s')).toHaveAttribute('aria-pressed','true');
   fireEvent.click(button('Exit loop'));
   expect(screen.getByRole('status')).toHaveTextContent('Whole song · 24 s');
   expect(button('Loop Chorus at 12 s')).toHaveAttribute('aria-pressed','false');
   expect(editor.value).toBe(original);
+});
+
+test('Arrangement uses one range highlight for clicks, drag previews and completed loops', () => {
+  history.replaceState(null,'','#ArrangementView');
+  render(<Playground/>);
+  const chorus = screen.getByRole('button',{name:'Loop Chorus at 12 s'});
+  const plot = chorus.parentElement!;
+  vi.spyOn(plot,'getBoundingClientRect').mockReturnValue({left:0,width:240} as DOMRect);
+  const range = () => {
+    const highlights = plot.querySelectorAll('.loop-tint');
+    expect(highlights).toHaveLength(1);
+    return highlights[0]!;
+  };
+  fireEvent.click(chorus);
+  const clicked = range();
+  expect(clicked).toHaveStyle({left:'50%'});
+  const position = clicked.getAttribute('style');
+  const point = (clientX:number) => ({button:0,pointerId:1,clientX});
+  fireEvent.pointerDown(chorus,point(120));
+  fireEvent.pointerMove(chorus,point(180));
+  expect(range()).toHaveStyle({left:'50%',width:'25%'});
+  fireEvent.pointerUp(chorus,point(200));
+  expect(range().getAttribute('style')).toBe(position);
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · 12–20 s');
+  fireEvent.pointerDown(plot,point(0));
+  fireEvent.pointerUp(plot,point(240));
+  expect(range()).toHaveStyle({left:'0%',width:'100%'});
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · 0–24 s');
 });
 
 test('Arrangement exits section and dragged loops without rewinding the playhead', () => {
@@ -92,7 +124,7 @@ test('Arrangement exits section and dragged loops without rewinding the playhead
   vi.spyOn(plot,'getBoundingClientRect').mockReturnValue({left:0,width:240} as DOMRect);
   fireEvent.pointerDown(chorus,{button:0,pointerId:1,clientX:150});
   fireEvent.pointerUp(chorus,{button:0,pointerId:1,clientX:50});
-  expect(screen.getByRole('status')).toHaveTextContent('Selection · 5–15 s');
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · 5–15 s');
   const selection = cursor();
   expect(selection).not.toBe(start);
   fireEvent.click(screen.getByRole('button',{name:'Exit loop'}));
@@ -124,7 +156,7 @@ test('the layouts gallery supports presets, linked displays and lookup by elemen
   history.replaceState(null,'','#layouts');
   render(<Playground/>);
   expect(screen.getAllByRole('article')).toHaveLength(samples.length);
-  expect(screen.getAllByRole('img',{name:'Song waveform'})).toHaveLength(2);
+  expect(screen.getAllByRole('button',{name:'Loop Intro at 0 s'})).toHaveLength(2);
   const room = within(screen.getByRole('article',{name:/Room presets ·/}));
   fireEvent.click(room.getByText('Distant choir'));
   expect(room.getByLabelText('Reverb mix')).toHaveAttribute('aria-valuetext','80 %');

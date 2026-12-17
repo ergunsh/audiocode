@@ -184,31 +184,46 @@ test('the read-only piano roll loops over the whole passage, beyond the first pl
   expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:9,end:11},{playFromStart:true});
 });
 
-test('Arrangement uses cached song peaks, falls back to current notes and clears a loop without seeking',()=>{
-  const {player,score,rerender,setLoop}=interactive();
-  const song={...score,projectPath:'/song',generation:1,spans:[
-    {kind:'section',ordinal:0,id:'intro',startFrame:0,endFrame:384000},
-    {kind:'section',ordinal:1,id:'verse',startFrame:384000,endFrame:576000},
-    {kind:'section',ordinal:2,id:'outro',startFrame:576000,endFrame:960000},
+test('Arrangement shows authored sections before audio and keeps repeated sections distinct',()=>{
+  const {player,score,rerender,setLoop,container}=interactive();
+  const song={...score,spans:[
+    {kind:'section',ordinal:0,id:'verse',startFrame:0,endFrame:384000},
+    {kind:'section',ordinal:1,id:'chorus',startFrame:384000,endFrame:576000},
+    {kind:'section',ordinal:2,id:'verse',startFrame:576000,endFrame:960000},
   ]} as unknown as Arrangement;
-  const notes={views:[{projectPath:'/song',revision:'a',generation:1,sampleRate:48000,start:0,end:960000,
-    notes:[{onsetFrame:480000,gateEndFrame:490000,velocity:.8}]}],errors:{}} as unknown as LanePreviewState;
-  const peaks=vi.fn(()=>new Float32Array(200));
+  const peaks=vi.fn();
   const seek=vi.fn();
   const live={...player,peaks,seek};
-  rerender(<TestViews score={song} player={live} notes={notes}/>);
-  expect(screen.getByRole('img',{name:'Song note activity'})).toBeVisible();
-  expect(peaks).toHaveBeenCalledWith(20);
-  peaks.mockImplementation(()=>new Float32Array(200).fill(.5));
-  const state=live.getSnapshot();
-  vi.spyOn(live,'getSnapshot').mockReturnValue({...state,position:9});
-  act(()=>{for(const listener of listeners)listener();});
-  const wave=screen.getByRole('img',{name:'Song waveform'});
-  expect(wave.querySelector('path[stroke="var(--signal)"]')?.getAttribute('d')).toContain('M80.5 ');
-  expect(screen.getByRole('button',{name:'Loop Verse at 8 s'})).toHaveStyle({left:'40%',width:'20%'});
+  rerender(<TestViews score={song} player={live}/>);
+  const chorus=screen.getByRole('button',{name:'Loop Chorus at 8 s'});
+  const verse=screen.getByRole('button',{name:'Loop Verse at 0 s'});
+  const reprise=screen.getByRole('button',{name:'Loop Verse at 12 s'});
+  expect(chorus).toHaveTextContent('2 bars');
+  expect(chorus).toHaveStyle({left:'40%',width:'20%'});
+  expect(chorus).toHaveAttribute('aria-pressed','true');
+  expect(verse.dataset.color).toEqual(reprise.dataset.color);
+  expect(chorus.dataset.color).not.toEqual(verse.dataset.color);
+  expect(peaks).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button',{name:'Exit loop'}));
   expect(setLoop).toHaveBeenCalledExactlyOnceWith(null);
   expect(seek).not.toHaveBeenCalled();
+  rerender(<TestViews score={{...song,grid:undefined}} player={live}/>);
+  expect(container.querySelector('.section-ruler')).toBeNull();
+  expect(chorus).toHaveTextContent('4 s');
+  fireEvent.click(reprise);
+  expect(setLoop).toHaveBeenLastCalledWith({start:12,end:20});
+  expect(seek).toHaveBeenCalledWith(12);
+});
+
+test('a waveform with no previous shape explains that the sound is loading',()=>{
+  vi.mocked(useSignals).mockReturnValue(undefined);
+  const {rerender}=render(views(model));
+  expect(screen.getByText('Loading waveform…')).toBeVisible();
+  expect(screen.getByRole('button',{name:'Loop Waveform'})).toBeDisabled();
+  vi.mocked(useSignals).mockReturnValue(new Map([['hats',data]]));
+  rerender(views(model));
+  expect(screen.queryByText('Loading waveform…')).toBeNull();
+  expect(screen.getByRole('img',{name:'Stereo sample peaks'})).toBeVisible();
 });
 
 test('a Canvas edit keeps the step rulers and hints in place without exposing stale loop controls',()=>{

@@ -72,13 +72,17 @@ test('the score survives empty and partial reloads and switches only with the au
 });
 
 test('audio-only peaks stay visible after PCM eviction and never carry into the next take',()=>{
-  const {visible,playback,peaks}=player();
+  const {visible,playback,peaks,view}=player();
+  const track=()=>view.container.querySelector('.meter>svg line');
+  expect(track()).toBeInTheDocument();
   const at=(i:number)=>{const bins=new Float32Array(200);bins[i]=.4;return bins;};
   peaks.mockImplementationOnce(()=>at(4)).mockImplementationOnce(()=>at(90));
   act(()=>vi.advanceTimersByTime(2000));
   expect(visible()).toEqual([4,90]);
+  expect(track()).toBeNull();
   act(()=>playback.set({...playback.getSnapshot(),takeId:'two'}));
   expect(visible()).toEqual([]);
+  expect(track()).toBeInTheDocument();
 });
 
 function scrubber(){
