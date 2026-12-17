@@ -53,11 +53,6 @@
 .module-heading .readout { font-size:12px; margin-inline:4px; white-space:nowrap }
 .slot .module-heading .quiet:not(.record) { padding:0 7px; height:30px; font-size:12px; font-weight:500 }
 .slot .module-heading .quiet svg { width:14px }
-.module-heading .borrow { display:flex; align-items:center; position:relative; font-size:12px; color:var(--dim); gap:3px; padding:5px 4px }
-.module-heading .borrow:hover { color:var(--ink) }
-.module-heading .borrow:focus-within { outline:2px solid var(--signal) }
-.module-heading .borrow select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer }
-.module-heading .borrow svg { width:12px }
 .canvas-page .composition :is(.space,.kick-field) { --field-height:clamp(202px,min(40dvh,60cqw),410px) }
 .canvas-page .composition .steps { --field-height:220px; padding:18px; height:auto; gap:22px }
 .canvas-page .composition .cell { height:54px }
@@ -183,12 +178,10 @@
   .module-heading .readout { display:none }
   .canvas-page .slot .choice button { padding:10px; gap:6px }
 }
-.slot .module-heading .borrow:has(select:disabled) {opacity:.42}
 .slot .module-heading { min-height:30px }
 .canvas-page .canvas-message:not(:has(strong)) { pointer-events:none }
 @container editor (max-width:335px) {
   .module-heading { gap:3px; margin-bottom:8px }
-  .module-heading .borrow { font-size:11px; padding-inline:1px }
   .canvas-page .slot .choice button small { display:none }
   .canvas-page .slot .choice button,.canvas-page .slot .multiple button { padding:9px 10px; font-size:12px; justify-content:center }
   .canvas-page .slot .multiple button { gap:5px }

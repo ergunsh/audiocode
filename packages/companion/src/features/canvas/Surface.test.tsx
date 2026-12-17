@@ -117,7 +117,7 @@ test('before the first save, reset and comparison belong to the whole draft',()=
   expect(active('Room')).toBe(true);
 });
 
-test('one custom action edits several groups together and previewing, copying and undo stay independent',()=>{
+test('saved variations can be compared without per-control copy menus or changes to the draft',()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:false})));
   try {
     render(<Editor/>);
@@ -140,11 +140,11 @@ test('one custom action edits several groups together and previewing, copying an
     expect(active(/Fire/)).toBe(true);
     expect(active('Room')).toBe(true);
     click('Variation 1');
+    expect(screen.queryByRole('combobox',{name:/^Copy .* from$/})).toBeNull();
     expect(slider('Melody 2')).toHaveValue('2');
     click('Current');
     expect(slider('Melody 2')).toHaveValue('1');
-    fireEvent.change(screen.getByRole('combobox',{name:'Copy Melody from'}),{target:{value:'1'}});
-    expect(slider('Melody 2')).toHaveValue('2');
+    expect(screen.queryByText('Copy from')).toBeNull();
     expect(slider('Heat')).toHaveValue('2');
     click('Room');
     expect(active('Room')).toBe(false);

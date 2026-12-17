@@ -157,8 +157,7 @@ the strip above the cells to loop whole steps in the current bar. Use
 **Save variation** records the entire applied control combination locally
 and leaves the draft open. Original and numbered saves can be heard without
 losing Current. Editing a comparison starts from the sound on screen.
-After a save, use Copy from to borrow one group's settings from Original
-or a saved variation. Undo can reverse a whole drag or preset.
+Undo can reverse a whole drag or preset.
 
 Read the latest save with `audiocode canvas <file> --json`. To wait actively
 for the next save use `audiocode canvas <file> --wait 120 --json`. A wait

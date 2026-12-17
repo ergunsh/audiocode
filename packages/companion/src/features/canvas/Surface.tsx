@@ -1,5 +1,5 @@
 import {type ReactNode} from 'react';
-import {BookmarkPlus, ChevronDown, LoaderCircle, Redo2, RotateCcw, Undo2} from 'lucide-react';
+import {BookmarkPlus, LoaderCircle, Redo2, RotateCcw, Undo2} from 'lucide-react';
 import type {CanvasLayout, CanvasSnapshot, CanvasSpec, Control, Passage} from '../../../../sdk/src/canvas';
 import {ControlView, describe} from './Controls';
 import {partValues, same, type Audition} from './audition';
@@ -10,7 +10,7 @@ import './surface.css';
 import './panel.css';
 
 const label=(n:number)=>n?'Variation '+n:'Original';
-type Editor=Pick<Audition,'target'|'versions'|'failure'|'applied'|'change'|'controls'|'begin'|'end'>;
+type Editor=Pick<Audition,'target'|'failure'|'applied'|'change'|'controls'|'begin'|'end'>;
 
 function Module({control:c,edit,initial,step,held}:{
   control:Control;edit:Editor;initial:CanvasSnapshot['initial'];step:number;held:boolean;
@@ -21,27 +21,15 @@ function Module({control:c,edit,initial,step,held}:{
     </div>}
     <Panel panel={c} bind={c.bind} label={c.label} edit={edit} held={held}/>
   </section>;
-  const {target,versions}=edit;
-  const current=partValues(c,target);
-  const copyable=versions.some(v=>!same(current,v.values));
+  const {target}=edit;
   const readout=c.type==='Pad'||c.type==='Decay'||c.type==='Slider'||c.type==='Steps';
-  const pending=!edit.failure&&!same(current,edit.applied);
+  const pending=!edit.failure&&!same(partValues(c,target),edit.applied);
   return <section className="module" data-control={c.type} data-module={c.id} aria-busy={pending}>
     <div className="module-heading">
       <h2>{c.title}</h2>
       {pending&&<span className="audio-pending" role="status">Updating audio…</span>}
       {readout&&<span className="readout">{describe(c,target)}</span>}
       <Solo label={c.label} targets={c.solo??(c.kind?[{kind:c.kind,id:c.id}]:undefined)}/>
-      {versions.length>1&&<label className="borrow" title={'Copy just '+c.label+' from another variation'}>
-        Copy from<ChevronDown/>
-        <select aria-label={'Copy '+c.label+' from'} disabled={!copyable} value="" onChange={e=>{
-          const version=versions.find(v=>v.number===Number(e.target.value));
-          if(version)edit.change(partValues(c,version.values));
-        }}>
-          <option value="" disabled>Copy {c.label} from…</option>
-          {versions.map(v=><option key={v.number} value={v.number} disabled={same(current,v.values)}>{label(v.number)}</option>)}
-        </select>
-      </label>}
     </div>
     <ControlView control={c} change={edit.change} values={target} initial={initial} applied={edit.applied}
       step={['Steps','PianoRoll','Curve'].includes(c.type)?step:-1}/>
