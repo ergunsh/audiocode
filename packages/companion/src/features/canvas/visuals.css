@@ -132,7 +132,7 @@
 }
 .visual-sections .loop-overlay {top:calc(var(--clip-height) + 4px);height:10px}
 .visual-sections .loop-tint {
-  box-shadow:inset 1px 0 var(--signal),inset -1px 0 var(--signal),inset 0 1px var(--signal);
+  box-shadow:inset 1px 0 var(--signal),inset -1px 0 var(--signal);
   background:color-mix(in srgb,var(--signal) 10%,transparent);
 }
 .section-info,.section-info [role=status] {display:flex;align-items:center;gap:6px}
