@@ -119,10 +119,17 @@ A pre-fader send can keep an effect return active when the source is muted.
 After a change, **Hear full mix** beside the Arrangement heading clears
 listening changes. You can also reset the mix inside Preview.
 
-Interactive defaults to Responsive (150 ms); paused Playback options also offer
-Stable (350 ms), accepting up to 200 ms more edit/mix latency. This per-project
-listening preference is separate from authored source. Timeline selection, seek,
-zoom and loops likewise do not change the final exported arrangement.
+Interactive prepares the full processing lead before playing. Responsive
+starts at 150 ms and can raise its buffer target to 350 ms for longer processing
+paths or repeated late packets. Stable targets 350 ms throughout. Larger buffers
+can delay edits and mix changes. **Playback options** shows the current target
+and processing lead while playing. Pause to change the per-project preference.
+
+The server shares available memory across listeners and reserves space for
+live edits. When playback repeatedly falls behind, Companion offers rendered
+listening while keeping live controls available until you switch.
+Timeline selection, seeking, zoom and loops leave the exported arrangement
+unchanged.
 
 If in-app tools are unavailable, use ordinary dev without --no-open to open
 the system browser. If visible opening itself is blocked, return a fresh URL and

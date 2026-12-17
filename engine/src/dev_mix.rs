@@ -353,6 +353,9 @@ mod tests {
         }
     }
     fn fixture(name: &str, rate: u32) -> Fixture {
+        fixture_with_lookahead(name, rate, None)
+    }
+    fn fixture_with_lookahead(name: &str, rate: u32, lead_ms: Option<u32>) -> Fixture {
         let root = env::temp_dir().join(format!(
             "companion-native-mix-{}-{}",
             std::process::id(),
@@ -364,6 +367,29 @@ mod tests {
         let ir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(format!("{name}.ir.json"));
+        let ir = if let Some(lead_ms) = lead_ms {
+            // The same compressor occurs on the bus and master. Make both
+            // transparent so a shifted sample would fail the PCM comparison.
+            let mut value: Value = serde_json::from_slice(&fs::read(ir).unwrap()).unwrap();
+            // Keep the fixture EQ on the input bus only. Any IIR tail after
+            // the mute point would make the silence assertion ambiguous.
+            value["masters"]["master"]["chain"] = json!(["drum-compressor"]);
+            let effect = &mut value["effects"]["drum-compressor"];
+            effect["lookahead"]["value"] = json!(lead_ms);
+            effect["ratio"]["value"] = json!(1);
+            effect["makeup"]["value"] = json!(0);
+            let mut semantic = effect.clone();
+            semantic.as_object_mut().unwrap().remove("structuralHash");
+            semantic.as_object_mut().unwrap().remove("id");
+            effect["structuralHash"] = json!(sha256_prefixed(
+                canonical_json(&semantic).unwrap().as_bytes()
+            ));
+            let modified = root.join("lookahead.ir.json");
+            fs::write(&modified, serde_json::to_vec(&value).unwrap()).unwrap();
+            modified
+        } else {
+            ir
+        };
         let args = BTreeMap::from([
             ("--ir".into(), ir.to_str().unwrap().into()),
             ("--target".into(), "master".into()),
@@ -379,6 +405,7 @@ mod tests {
         let session = SourceSession::open_prepared(
             args,
             crate::audio::playback_cache::SharedPlaybackCache::default(),
+            0,
         )
         .unwrap();
         Fixture { session, root }
@@ -400,6 +427,43 @@ mod tests {
         assert!(result.iter().all(|sample| sample.is_finite()));
         result
     }
+    #[test]
+    fn adaptive_lead_preserves_alignment_metering_seek_and_live_mute() {
+        for rate in [44_100, 48_000, 96_000] {
+            let open = |ms| fixture_with_lookahead("arrangement-compressor", rate, Some(ms));
+            let mut neutral = open(0);
+            let mut delayed = open(60);
+            let session = &mut delayed.session;
+            let lead = rate as usize * 60 / 1000;
+            assert_eq!(
+                session.route_latency_frames(),
+                neutral.session.route_latency_frames() + 2 * lead
+            );
+            let end = rate as usize / 5 + 13;
+            let expected = pcm(&mut neutral.session, end);
+            assert!(expected.iter().any(|sample| sample.abs() > 0.001));
+            assert_eq!(pcm(session, end), expected);
+            let cancelled = Mutex::new(BTreeSet::new());
+            let seek = rate as usize / 17;
+            session.seek(seek, "seek", &cancelled).unwrap();
+            assert_eq!(pcm(session, end), expected[2 * seek..]);
+            let hash = session.project_hash.clone();
+            let applied = session
+                .apply_mix(&hash, 0, 1, vec![adjustment("compressor-main", 0.0, true)])
+                .unwrap();
+            assert_eq!(
+                applied["processingFrame"],
+                end + session.route_latency_frames()
+            );
+            let muted = pcm(session, end + rate as usize / 2);
+            assert!(
+                muted[2 * (lead + rate as usize / 100)..]
+                    .iter()
+                    .all(|sample| sample.abs() < 1e-6)
+            );
+        }
+    }
+
     #[test]
     fn companion_bus_mix_restore_is_transactional_and_filters_vanished_targets() {
         let mut restored = fixture("companion-bus-mix", 48_000);

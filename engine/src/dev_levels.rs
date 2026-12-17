@@ -2,8 +2,6 @@
 //! and the downstream lookahead. No PCM or new rendering survives an advance.
 use super::{AuditionGain, BTreeMap, DecodedAudio, MixKind};
 
-// 100 ms of output + up to 50 ms of lookahead can straddle nine 20 ms bins.
-const BINS: usize = 9;
 const FLOOR: i16 = -60;
 const MAX_ROWS: usize = 256;
 pub(super) type Peaks = Vec<(MixKind, String, Vec<i16>)>;
@@ -11,16 +9,26 @@ pub(super) type Peaks = Vec<(MixKind, String, Vec<i16>)>;
 pub(super) struct Meters {
     step: usize,
     start: usize,
-    rows: BTreeMap<MixKind, BTreeMap<String, [f32; BINS]>>,
+    bin_count: usize,
+    rows: BTreeMap<MixKind, BTreeMap<String, Box<[f32]>>>,
 }
 
 impl Meters {
-    pub(super) fn new(rate: u32) -> Self {
+    pub(super) fn new(rate: u32, lead: usize) -> Self {
+        // One 100 ms packet plus the downstream lead. A seek or a short
+        // advance can leave the first and last 20 ms bins partially filled.
+        let step = rate as usize / 50;
+        let bin_count = (rate as usize / 10 + lead).div_ceil(step) + 1;
         Self {
-            step: rate as usize / 50,
+            step,
+            bin_count,
             start: 0,
             rows: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn bytes_per_row(&self) -> usize {
+        self.bin_count * size_of::<f32>()
     }
 
     pub(super) fn reset(&mut self, frame: usize) {
@@ -42,7 +50,9 @@ impl Meters {
         let rows = self.rows.entry(kind).or_default();
         let bins = match rows.get_mut(id) {
             Some(bins) => bins,
-            None => rows.entry(id.to_owned()).or_default(),
+            None => rows
+                .entry(id.to_owned())
+                .or_insert_with(|| vec![0.0; self.bin_count].into_boxed_slice()),
         };
         let neutral = solo.is_neutral(start);
         // A seek starts the processors at a nonzero anchor. Discard their
@@ -82,7 +92,7 @@ impl Meters {
                 // A source or bus can be ahead of the emitted master. Retain
                 // that signal for the packet where it will actually play.
                 bins.copy_within(completed.., 0);
-                bins[BINS - completed..].fill(0.0);
+                bins[self.bin_count - completed..].fill(0.0);
             }
         }
         self.start = end;
@@ -103,7 +113,7 @@ mod tests {
     #[test]
     fn companion_levels_align_right_channel_hits_across_lookahead_and_reset_on_seek() {
         for rate in [44_100, 48_000, 96_000] {
-            let mut meters = Meters::new(rate);
+            let mut meters = Meters::new(rate, rate as usize / 10);
             let step = meters.step;
             let mut audio = super::super::empty_block(rate, 5 * step);
             audio.data[1][4 * step] = -0.5;

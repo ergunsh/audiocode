@@ -62,7 +62,8 @@ fn companion_bus_mix_stdio_acknowledges_identity_and_changes_real_pcm() {
     .project_hash;
     let options = root.join("options.json");
     fs::write(&options,serde_json::to_vec(&json!({"range":"all","quality":"preview","intent":"preview","seed":0,"sampleRate":48000,"encoding":"wav-f32","tail":"auto"})).unwrap()).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_audio-engine"))
+    let mut engine = Command::new(env!("CARGO_BIN_EXE_audio-engine"));
+    engine
         .arg("dev-session")
         .arg("--ir")
         .arg(ir)
@@ -77,7 +78,31 @@ fn companion_bus_mix_stdio_acknowledges_identity_and_changes_real_pcm() {
         .arg("--playback-mode")
         .arg("interactive")
         .arg("--playback-profile")
-        .arg("interactive-audition-v3")
+        .arg("interactive-audition-v3");
+    engine.arg("--resource-budget-bytes");
+    for (budget, expected) in [
+        (0, "INVALID_COMMAND"),
+        (1 << 20, "RESOURCE_LIMIT"),
+        (1 << 31, "INVALID_COMMAND"),
+    ] {
+        let output = Command::new(engine.get_program())
+            .args(engine.get_args())
+            .arg(budget.to_string())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = &serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"];
+        assert_eq!(error["code"], expected);
+        if expected == "RESOURCE_LIMIT" {
+            let details = &error["details"];
+            assert_eq!(details["reason"], "session-state-limit");
+            assert_eq!(details["limitBytes"], budget);
+            assert!(details["requestedBytes"].as_u64().unwrap() > budget);
+        }
+    }
+    let allowed = 32 * 1024 * 1024;
+    let mut child = engine
+        .arg(allowed.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -100,7 +125,7 @@ fn companion_bus_mix_stdio_acknowledges_identity_and_changes_real_pcm() {
     ];
     let mut stdin = child.stdin.take().unwrap();
     for mut command in commands {
-        command["protocol"] = json!("native-dev-session-v20");
+        command["protocol"] = json!("native-dev-session-v21");
         let header = serde_json::to_vec(&command).unwrap();
         stdin
             .write_all(&(header.len() as u32).to_be_bytes())
@@ -132,7 +157,21 @@ fn companion_bus_mix_stdio_acknowledges_identity_and_changes_real_pcm() {
         frames.push((serde_json::from_slice::<Value>(&header).unwrap(), payload));
     }
     assert_eq!(frames.len(), 14);
-    assert_eq!(frames[0].0["protocol"], "native-dev-session-v20");
+    assert_eq!(frames[0].0["protocol"], "native-dev-session-v21");
+    let opened = &frames[0].0;
+    assert_eq!(opened["resourceBudgetBytes"], allowed);
+    let reserved: u64 = [
+        "preparationBytesBound",
+        "completeStateBytesBound",
+        "pendingPcmBytesBound",
+        "preparedPcmBytes",
+        "preparedKernelBytes",
+    ]
+    .iter()
+    .map(|key| opened[*key].as_u64().unwrap())
+    .sum();
+    assert_eq!(opened["reservedResourceBytes"], reserved);
+    assert!(reserved <= allowed);
     assert_eq!(frames[0].0["playbackMode"], "interactive");
     assert_eq!(frames[0].0["playbackProfile"], "interactive-audition-v3");
     assert!(frames[0].0.get("preFaderDependencyHash").is_none());

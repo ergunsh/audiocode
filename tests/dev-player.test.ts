@@ -27,7 +27,7 @@ class Element {
 }
 const settle = async () => { for (let i = 0; i < 8; i += 1) await new Promise<void>((resolve) => setImmediate(resolve)); };
 
-async function player(options: { duration?: number; nativeSampleRate?: number; deviceSampleRate?: number; decodedFrameAdjustment?: number; loopBuffers?: boolean } = {}) {
+async function player(options: { routeLatencyFrames?: number; duration?: number; nativeSampleRate?: number; deviceSampleRate?: number; decodedFrameAdjustment?: number; loopBuffers?: boolean } = {}) {
   const scheduler = await readFile("packages/companion/src/transport/scheduler.js", "utf8");
   const adapter = await readFile("tests/support/player-dom-adapter.js", "utf8");
   const code = scheduler.replace("export function createTransport", "function createTransport") + adapter;
@@ -172,6 +172,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
         session:{takeId:`sha256:${take.repeat(64)}`},
       }}),
       excerpt: { revision: body.revision, playbackMode: body.playbackMode, playbackProfile: body.playbackProfile, channelPeaks,
+        routeLatencyFrames: options.routeLatencyFrames ?? 0,
         backend: body.playbackMode === "offline" ? "offline-render" : "native-session",
         url: `/audio/${index}`, startFrame: Math.round(start * nativeSampleRate),
         takeId: body.playbackMode === "interactive" ? `sha256:${take.repeat(64)}` : null,
@@ -697,6 +698,52 @@ async function responsiveReserve() {
   assert(Math.abs(ui.starts.at(-1)!.when+ui.starts.at(-1)!.duration-.225)<1e-9);
   return ui;
 }
+
+test("long routes prime adjacent PCM and expose the processing lead without shifting the clock", async () => {
+  for (const frames of [3680, 48000]) {
+    const ui = await player({routeLatencyFrames: frames});
+    ui.element("play").fire("click"); await settle();
+    ui.complete(0); await settle();
+    assert.equal(ui.starts.length, 0);
+    assert.equal(ui.requests[1]!.body.startSeconds, .075);
+    ui.complete(1); await settle();
+    const snapshot = ui.transport.getSnapshot();
+    assert.equal(snapshot.processingLeadSeconds, frames / 48000);
+    assert.equal(snapshot.liveBufferSeconds, Math.min(.35, .1 + frames / 48000));
+    assert.equal(ui.starts[0]!.when, 0);
+    assert.equal(ui.starts[0]!.offset, 0);
+    assert.equal(snapshot.mode, "interactive");
+    assert.equal(snapshot.liveLimit, undefined);
+    await ui.transport.destroy();
+  }
+});
+
+test("persistent late delivery grows the buffer, offers rendered listening and recovers live", async () => {
+  const ui = await responsiveReserve();
+  let completed = 3;
+  for (let i = 0; i < 4; i++) {
+    ui.context.currentTime += .125;
+    ui.complete(completed++); await settle();
+    ui.tick(); await settle();
+    const snapshot = ui.transport.getSnapshot();
+    assert.equal(snapshot.liveBufferSeconds, [.15, .25, .35, .35][i]);
+    assert.equal(snapshot.liveOverload, i === 3);
+    assert.equal(snapshot.liveLimit, undefined);
+    assert.equal(snapshot.mode, "interactive");
+  }
+  for (let i = 0; i < 80; i++) {
+    ui.context.currentTime += .025;
+    ui.tick(); await settle();
+    while (completed < ui.requests.length) {
+      ui.complete(completed++); await settle();
+    }
+  }
+  assert.equal(ui.transport.getSnapshot().liveBufferSeconds, .15);
+  assert.equal(ui.transport.getSnapshot().liveOverload, false);
+  assert(ui.requests.every(request => request.body.playbackMode === "interactive"));
+  assert(ui.debug().highWater.scheduledSources <= 4);
+  await ui.transport.destroy();
+});
 
 test("ordinary Interactive keeps full adjacent packets discardable under the 150 ms scheduled limit", async () => {
   const ui=await responsiveReserve();
@@ -1649,14 +1696,14 @@ test('a long Interactive loop replays its native take within the decoded buffer 
   await ui.transport.destroy();
 });
 
-const latencyFailure = {code:"RESOURCE_LIMIT", message:"Interactive algorithmic lead exceeds 50 ms", details:{reason:"session-latency-limit"}};
+const memoryFailure = {code:"RESOURCE_LIMIT", message:"Live session exceeds the available memory", details:{reason:"session-state-limit"}};
 test("an initial live mix refusal offers offline playback and a saved edit returns to live audio", async () => {
   const ui = await player({duration:2});
   const read = ui.transport.readMix();
   await settle();
-  ui.mixes[0]!.resolve({ok:false, json:async()=>({error:latencyFailure})});
-  await assert.rejects(read, /50 ms/);
-  assert.equal(ui.transport.getSnapshot().liveLimit,latencyFailure.message);
+  ui.mixes[0]!.resolve({ok:false, json:async()=>({error:memoryFailure})});
+  await assert.rejects(read, /available memory/);
+  assert.equal(ui.transport.getSnapshot().liveLimit,memoryFailure.message);
   void ui.transport.listenRendered();
   await settle();
   assert.equal(ui.requests[0]!.body.playbackMode,"offline");
@@ -1688,9 +1735,9 @@ test("a failed live revision preserves the prior take and renders only the reque
   ui.complete(0); await settle();
   ui.sendState({revision:"revision-2",generation:2});
   await settle();
-  ui.candidates[0]!.resolve({ok:true,json:async()=>({ok:true,status:{state:"failed",error:latencyFailure}})});
+  ui.candidates[0]!.resolve({ok:true,json:async()=>({ok:true,status:{state:"failed",error:memoryFailure}})});
   await settle();
-  assert.equal(ui.transport.getSnapshot().liveLimit,latencyFailure.message);
+  assert.equal(ui.transport.getSnapshot().liveLimit,memoryFailure.message);
   assert.equal(ui.transport.getSnapshot().playing,true);
   assert.equal(ui.transport.getSnapshot().revision,"revision-1");
   assert.equal(ui.requests.some(request=>request.body.playbackMode==="offline"),false);

@@ -25,6 +25,22 @@ pub(crate) fn create(
     seed: i64,
     sample_audio: Option<DecodedAudio>,
 ) -> Result<Box<dyn Processor>> {
+    create_with_storage(
+        node,
+        sample_rate,
+        seed,
+        sample_audio,
+        super::processor::HistoryStorage::Checkpoint,
+    )
+}
+
+pub(crate) fn create_with_storage(
+    node: &NodeIr,
+    sample_rate: u32,
+    seed: i64,
+    sample_audio: Option<DecodedAudio>,
+    storage: super::processor::HistoryStorage,
+) -> Result<Box<dyn Processor>> {
     let processor: Box<dyn Processor> = match node.kind.as_str() {
         "oscillator" => Box::new(Oscillator::new(&node.parameters, sample_rate)?),
         "noise" => Box::new(Noise::new(
@@ -41,7 +57,7 @@ pub(crate) fn create(
         "gain" => Box::new(Gain::new(&node.parameters)?),
         "pan" => Box::new(Pan::new(&node.parameters)?),
         "svf12" => Box::new(Svf12::new(&node.parameters, sample_rate)?),
-        "delay" => Box::new(Delay::new(&node.parameters, sample_rate)?),
+        "delay" => Box::new(Delay::with_storage(&node.parameters, sample_rate, storage)?),
         "convolve" => Box::new(Convolve::new(
             &node.parameters,
             sample_audio.expect("convolve nodes are prepared with decoded impulse audio"),

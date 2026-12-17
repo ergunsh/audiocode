@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 import { startDev, stopDev } from "./support/dev-process.js";
+import { PlaybackMemory, playbackMemory } from "../packages/sdk/src/dev/playback-memory.js";
 import { NativeDevSession } from "../packages/sdk/src/dev/native-session.js";
 import { startDevServer } from "../packages/sdk/src/dev/server.js";
 import {
@@ -179,7 +180,7 @@ test("project coordinator serves an authenticated offline excerpt player and shu
       revisions: 8,
       excerptHandles: 128,
       excerptBytes: 128 * 1024 * 1024,
-      nativeStateBytesPerClient: 16 * 1024 * 1024,
+      nativeStateBytesPerClient: playbackMemory.perClient,
       nativeResponseBytes: 1024 * 1024,
       durationEntries: 8,
     });
@@ -659,12 +660,39 @@ test("Interactive live-state admission counts dense sample definitions once and 
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 
+const MiB = 1024 * 1024;
+
+test("Playback memory respects host pressure, other listeners and released reservations", () => {
+  const memory = new PlaybackMemory(16384 * MiB, 2048 * MiB);
+  assert.equal(memory.capacity, 256 * MiB);
+  const first = memory.reserve(undefined, 64 * MiB);
+  assert.equal(first.bytes, 32 * MiB);
+  const second = memory.reserve(16 * MiB, 512 * MiB);
+  assert.equal(second.bytes, 16 * MiB);
+  first.release();
+  first.release();
+  const remaining = [];
+  let total = second.bytes;
+  while (total < memory.capacity) {
+    const lease = memory.reserve(undefined, 512 * MiB);
+    assert.ok(lease.bytes > 0 && lease.bytes < memory.perClient);
+    remaining.push(lease);
+    total += lease.bytes;
+  }
+  assert.equal(total, memory.capacity);
+  assert.throws(() => memory.reserve(undefined, 512 * MiB), {code: "RESOURCE_LIMIT"});
+  for (const lease of remaining) lease.release();
+  second.release();
+  assert.throws(() => memory.reserve(undefined, 0), {code: "RESOURCE_LIMIT"});
+  assert.equal(memory.reserve(undefined, 512 * MiB).bytes, memory.perClient);
+});
+
 function exceedsSessionStateLimit(error: unknown): boolean {
-  const failure = error as {code?: string; details?: {reason?: string; completeStateBytesBound?: number; limitBytes?: number}};
+  const failure = error as {code: string; details: {reason: string; limitBytes: number; requestedBytes: number}};
   assert.equal(failure.code, "RESOURCE_LIMIT");
-  assert.equal(failure.details?.reason, "session-state-limit");
-  assert.equal(failure.details?.limitBytes, 16 * 1024 * 1024);
-  assert.ok((failure.details?.completeStateBytesBound ?? 0) > 16 * 1024 * 1024);
+  assert.equal(failure.details.reason, "session-state-limit");
+  assert.equal(failure.details.limitBytes, 16 * MiB);
+  assert.ok(failure.details.requestedBytes > failure.details.limitBytes);
   return true;
 }
 
@@ -672,12 +700,11 @@ test("Interactive counts live delay and reverb buffers without JSON expansion", 
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-effect-state-"));
   const part = s(kick808()).pattern("x ~ ~ ~").id("part");
   const arrangement = arrange(section("loop", {length: beats(16), layers: [part]}));
-  const prepare = async (delayMs: number, predelayMs: number) => (await prepareProject(project({
+  const prepare = async (delayMs: number, predelayMs: number, copies = 1) => (await prepareProject(project({
     tempo: bpm(120), arrangement,
     master: master({
-      input: bus({id: "main", input: arrangement, chain: [
-        delayFx({time: ms(delayMs), feedback: norm(.25), mix: norm(.3), maxTail: ms(30_000)}),
-      ]}),
+      input: bus({id: "main", input: arrangement, chain: Array.from({length: copies}, (_, i) =>
+        delayFx({time: ms(delayMs), feedback: norm(.25), mix: norm(.3), maxTail: ms(30_000)}).id(`delay-${i}`))}),
       chain: [reverb({size: norm(.7), predelay: ms(predelayMs), decay: ms(1200),
         damping: norm(.5), mix: norm(.2), maxTail: ms(30_000)})],
     }),
@@ -699,20 +726,29 @@ test("Interactive counts live delay and reverb buffers without JSON expansion", 
       assert.deepEqual(repeated.bytes.subarray(44), first.bytes.subarray(44));
     } finally { await session.close(); }
 
-    // A single delay can fail before the complete session is constructed.
-    const oversizedDelay = await prepare(45_000, 2);
-    await assert.rejects(() => NativeDevSession.open(oversizedDelay, 48000), (error: unknown) => {
-      const failure = error as {code: string; details: {reason: string; limitBytes: number; requestedBytes: number}};
-      assert.equal(failure.code, "RESOURCE_LIMIT");
-      assert.equal(failure.details.reason, "session-state-limit");
-      assert.equal(failure.details.limitBytes, 16 * 1024 * 1024);
-      assert.ok(failure.details.requestedBytes > failure.details.limitBytes);
-      return true;
-    });
-
-    // Two 23-second stereo buffers exceed the same limit even as raw f32 samples.
-    const large = await prepare(23_000, 23_000);
-    await assert.rejects(() => NativeDevSession.open(large, 48000, "interactive"), exceedsSessionStateLimit);
+    const delay = await prepare(45_000, 2);
+    const combined = await prepare(23_000, 23_000);
+    const many = await prepare(4_000, 2, 12);
+    for (const score of [delay, combined, many]) {
+      await assert.rejects(() => NativeDevSession.open(score, 48000, undefined, undefined, 16 * MiB), exceedsSessionStateLimit);
+      const live = await NativeDevSession.open(score, 48000, undefined, undefined, 32 * MiB);
+      try {
+        assert.ok(live.opened.completeStateBytesBound > 16 * MiB);
+        assert.ok(live.reservedResourceBytes <= live.opened.resourceBudgetBytes);
+        const first = await live.advanceFrames(0, 3600);
+        await live.seekFrames(0);
+        assert.deepEqual((await live.advanceFrames(0, 3600)).bytes, first.bytes);
+        // Both revisions fit alone, but cannot occupy this worker together.
+        await live.prepareRevision(score === delay ? combined : delay, 1);
+        let status = await live.candidateStatus(1);
+        for (let attempt = 0; status.state === "preparing" && attempt < 200; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          status = await live.candidateStatus(1);
+        }
+        assert.partialDeepStrictEqual(status, {state: "failed", error: {code: "RESOURCE_LIMIT", details: {reason: "session-state-limit"}}});
+        assert.equal((await live.advanceFrames(3600, 4112)).frames, 512);
+      } finally { await live.close(); }
+    }
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 
@@ -744,21 +780,27 @@ test("Interactive budgets standalone layers and voice pools by their live state"
       } finally { await session.close(); }
     }
     const oversized = await prepare(2800, 1);
-    await assert.rejects(() => NativeDevSession.open(oversized, 48000, "interactive"), exceedsSessionStateLimit);
+    await assert.rejects(() => NativeDevSession.open(oversized, 48000, undefined, undefined, 16 * MiB), exceedsSessionStateLimit);
+    const live = await NativeDevSession.open(oversized);
+    try {
+      assert.ok(live.opened.completeStateBytesBound > 16 * MiB);
+      assert.equal((await live.advanceFrames(0, 512)).frames, 512);
+    } finally { await live.close(); }
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 
-test("Interactive keeps the last take through excessive compressor lookahead and resumes after rendered listening", async t => {
+test("Interactive applies long compressor lookahead and keeps the last take on memory refusal", async t => {
   const {resolveProject} = await import("../packages/sdk/src/project-loader.js");
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-compressor-limit-"));
   const projectPath = resolve(root, "song.ts");
   const sdk = new URL("../packages/sdk/src/index.js", import.meta.url).href;
-  const save = (lookahead: number) => writeFile(projectPath, `
-    import {arrange, beats, bpm, bus, compressor, dbfs, kick808, master, ms, project, ratio, s, section} from ${JSON.stringify(sdk)};
+  const save = (lookahead: number, oversized = false) => writeFile(projectPath, `
+    import {arrange, beats, bpm, bus, compressor, dbfs, delayFx, norm, kick808, master, ms, project, ratio, s, section} from ${JSON.stringify(sdk)};
     const arrangement = arrange(section("loop", {length: beats(4), layers: [s(kick808()).pattern("x ~ ~ ~").id("part")]}));
     export default project({tempo: bpm(120), arrangement,
       master: master({input: bus({id: "main", input: arrangement}), chain: [
         compressor({threshold: dbfs(-18), ratio: ratio(2), attack: ms(3), release: ms(40), lookahead: ms(${lookahead})}),
+        ${oversized ? "delayFx({time:ms(45000),feedback:norm(.25),mix:norm(.3),maxTail:ms(30000)})," : ""}
       ]}),
     });
   `);
@@ -768,7 +810,7 @@ test("Interactive keeps the last take through excessive compressor lookahead and
     return (await readFile(offline.path)).subarray(44);
   };
   await save(2);
-  const server = await startDevServer({projectPath, open: false});
+  const server = await startDevServer({projectPath, open: false, playbackBudgetBytes: 16 * MiB});
   t.after(async () => { await server.close(); await rm(root, {recursive: true, force: true}); });
   const {origin, headers} = await authenticate(server.browserUrl);
   const post = async (path: string, body: object, expected = 200) => {
@@ -778,17 +820,18 @@ test("Interactive keeps the last take through excessive compressor lookahead and
     assert.equal(response.status, expected, JSON.stringify(result));
     return result;
   };
-  const play = async (revision: unknown, startSeconds = 0, offline = false) => {
+  const play = async (revision: unknown, startSeconds = 0, offline = false, applyGeneration?: number) => {
     const mode = offline ? OFFLINE_REQUEST : {playbackMode: "interactive", playbackProfile: "interactive-audition-v3"};
-    const {excerpt} = await post("/api/excerpts", {...mode, revision, startSeconds, ...(offline && {endSeconds: .075})});
+    const {excerpt} = await post("/api/excerpts", {...mode, revision, startSeconds,
+      ...(applyGeneration !== undefined && {applyGeneration, applicationFrame: 0}), ...(offline && {endSeconds: .075})});
     assert.equal(excerpt.revision, revision);
     assert.equal(excerpt.backend, offline ? "offline-render" : "native-session");
     const audio = await fetch(origin + excerpt.url, {headers});
     assert.equal(audio.status, 200);
-    return {take: excerpt.takeId, pcm: Buffer.from(await audio.arrayBuffer()).subarray(44)};
+    return {take: excerpt.takeId, lead: excerpt.routeLatencyFrames, pcm: Buffer.from(await audio.arrayBuffer()).subarray(44)};
   };
-  const edit = async (lookahead: number, previous: unknown) => {
-    await save(lookahead);
+  const edit = async (lookahead: number, previous: unknown, oversized = false) => {
+    await save(lookahead, oversized);
     return waitForStableState(origin, headers, state => state.buildStatus === "ready" && state.revision !== previous,
       `${lookahead} ms compressor lookahead`);
   };
@@ -797,22 +840,36 @@ test("Interactive keeps the last take through excessive compressor lookahead and
   const short = await reference();
   const first = await play(original.revision);
   assert.deepEqual(first.pcm, short.subarray(0, 3600 * 8));
-  const changed = await edit(60, original.revision);
-  const failure = {code: "RESOURCE_LIMIT", details: {reason: "session-latency-limit"}};
+  const prepare = async (revision: unknown) => {
+    const candidate = (action: string) => post("/api/candidate", {revision, action});
+    let reply = await candidate("prepare");
+    for (let attempt = 0; reply.status.state === "preparing" && attempt < 200; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      reply = await candidate("status");
+    }
+    return reply;
+  };
+  let active = original;
+  let last = first;
+  for (const lookahead of [60, 2]) {
+    active = await edit(lookahead, active.revision);
+    const {status, generation} = await prepare(active.revision);
+    assert.equal(status.state, "ready", JSON.stringify(status));
+    last = await play(active.revision, 0, false, generation);
+    assert.equal(last.lead, 800 + lookahead * 48);
+    assert.deepEqual(last.pcm, (await reference()).subarray(0, 3600 * 8));
+  }
+
+  const changed = await edit(60, active.revision, true);
+  const failure = {code: "RESOURCE_LIMIT", details: {reason: "session-state-limit"}};
   const refusal = await post("/api/mix", {action: "state", revision: changed.revision,
     projectHash: changed.projectHash, clientId: "new-listener"}, 413);
   assert.partialDeepStrictEqual(refusal.error, failure);
-
-  const candidate = (action: string) => post("/api/candidate", {revision: changed.revision, action});
-  let {status} = await candidate("prepare");
-  for (let attempt = 0; status.state === "preparing" && attempt < 200; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-    status = (await candidate("status")).status;
-  }
+  const {status} = await prepare(changed.revision);
   assert.equal(status.state, "failed");
   assert.partialDeepStrictEqual(status.error, failure);
-  const next = await play(original.revision, .075);
-  assert.equal(next.take, first.take);
+  const next = await play(active.revision, .075);
+  assert.equal(next.take, last.take);
   assert.deepEqual(next.pcm, short.subarray(3600 * 8, 8400 * 8));
 
   const rendered = await play(changed.revision, 0, true);
@@ -880,7 +937,10 @@ test("Interactive live-state admission does not charge unused serialized synth c
       const candidateBytes = status.candidate.pendingPcmBytesBound;
       assert.ok(activeBytes + candidateBytes > 16 * 1024 * 1024, "regresses duplicate future-workspace charging");
       assert.ok(Math.max(activeBytes, candidateBytes) <= 16 * 1024 * 1024);
+      assert.ok(session.reservedResourceBytes > session.opened.reservedResourceBytes);
+      assert.equal(session.reservedResourceBytes, status.candidate.reservedResourceBytes);
       assert.equal((await session.applyRevision(1)).classification, "fader");
+      assert.ok(session.reservedResourceBytes < status.candidate.reservedResourceBytes);
       const frame = session.opened.cursorFrame;
       assert.equal((await session.advanceFrames(frame, frame + 3600)).frames, 3600);
     } finally { await session.close(); }
@@ -890,7 +950,7 @@ test("Interactive live-state admission does not charge unused serialized synth c
 test("Offline listening still works when live voices exceed the state budget", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-voice-bound-"));
   const projectPath = resolve(root, "song.ts");
-  const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
+  const packageUrl = new URL("../packages/sdk/src/index.js", import.meta.url).href;
   await writeFile(projectPath, `
 import { standalone, s, instrument, sine, saturate, env, ms, norm, dB } from ${JSON.stringify(packageUrl)};
 const voice = instrument(v => saturate(sine(v.note), norm(.2)), {
@@ -898,9 +958,9 @@ const voice = instrument(v => saturate(sine(v.note), norm(.2)), {
 }).voices(1024, { steal: "oldest" }).id("oversized-live-voice");
 export default standalone(s(voice).pattern("x*1024").cycles(2).gain(dB(-60)).id("oversized-live-layer"));
 `);
-  const started = await startDev(projectPath);
+  const started = await startDevServer({projectPath, open: false, playbackBudgetBytes: 16 * MiB});
   try {
-    const { origin, headers } = await authenticate(started.startup.url);
+    const { origin, headers } = await authenticate(started.browserUrl);
     const offlineResponse = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
@@ -931,7 +991,8 @@ export default standalone(s(voice).pattern("x*1024").cycles(2).gain(dB(-60)).id(
     assert.equal(liveResponse.status, 413, JSON.stringify(failure));
     assert.partialDeepStrictEqual(failure, {code: "RESOURCE_LIMIT", details: {reason: "session-state-limit"}});
   } finally {
-    await stopDev(started);
+    await started.close();
+    await rm(root, {recursive: true, force: true});
   }
 });
 

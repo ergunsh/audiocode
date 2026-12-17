@@ -178,9 +178,14 @@ The default copyable prompt always uses the public GitHub skill.
 - `npm run test:engine` and `npm run test:e2e` cover additional engine and
   interaction cases independently. Both prepare their own inputs.
 
-Live playback has a 16 MiB session-state limit and a 50 ms processing
-lookahead limit. If a take exceeds a live limit, choose **Listen to rendered
-audio**. This plays the authored mix with live controls disabled. It can buffer.
+Interactive playback prepares effect lookahead before playing. Responsive
+starts with a 150 ms buffer target and can grow to 350 ms for long processing
+paths or slow audio delivery. **Playback options** shows the target and
+processing lead. Larger buffers can delay live changes.
+
+If a take needs more memory than the player can reserve or playback keeps
+falling behind, choose **Listen to rendered audio**. This plays the authored
+mix with live controls disabled. It can buffer.
 You can also find it in **Playback options** to compare live mastering with
 the offline renderer. Only an explicit export writes the final WAV.
 Live limiting and seeks can sound different from the finished render.

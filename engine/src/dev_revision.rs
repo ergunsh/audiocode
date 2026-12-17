@@ -68,6 +68,7 @@ pub(super) fn note_compatibility_hash(project: &mut Value) -> Result<String> {
 
 pub(super) struct Request {
     pub generation: u64,
+    pub active_bytes: usize,
     pub project_hash: String,
     pub ir: String,
     pub options: String,
@@ -119,10 +120,11 @@ impl Preparation {
                     config.insert("--target".into(), request.target);
                     let result = reclaimed
                         .and_then(|_| {
-                            // Preparation never advances or retains delivery taps.
-                            // Activation and audio advance share one ordered worker;
-                            // their transient output workspaces cannot overlap.
-                            SourceSession::open_prepared(config, assets.clone())
+                            SourceSession::open_prepared(
+                                config,
+                                assets.clone(),
+                                request.active_bytes,
+                            )
                         })
                         .and_then(|candidate| {
                             if candidate.project_hash != request.project_hash {
@@ -172,7 +174,7 @@ impl Preparation {
         Ok(())
     }
 
-    pub fn status(&self, generation: u64) -> Result<Value> {
+    pub fn status(&self, generation: u64, active_bytes: usize) -> Result<Value> {
         let state = self.slot.0.lock().expect("candidate lock poisoned");
         if generation != state.latest {
             return Err(EngineError::new(
@@ -181,7 +183,9 @@ impl Preparation {
             ));
         }
         Ok(match &state.result {
-            Some(Ok(candidate)) => json!({"state":"ready", "candidate": candidate.opened()}),
+            Some(Ok(candidate)) => {
+                json!({"state":"ready", "candidate": candidate.opened_with_active(active_bytes)})
+            }
             Some(Err(error)) => json!({"state":"failed", "error":{
                 "code":error.code,"message":error.message,"details":error.details}}),
             None => json!({"state":"preparing"}),

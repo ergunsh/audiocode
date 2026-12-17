@@ -3,7 +3,7 @@
 
 use super::gain::require_input;
 use super::param::ParamSource;
-use super::processor::{Inputs, ProcessContext, Processor};
+use super::processor::{HistoryStorage, Inputs, ProcessContext, Processor};
 use crate::audio::buffer::AudioBlock;
 use crate::error::{EngineError, Result};
 use crate::value::unit_value;
@@ -40,7 +40,16 @@ pub(crate) struct Delay {
 }
 
 impl Delay {
+    #[cfg(test)]
     pub(crate) fn new(parameters: &Value, sample_rate: u32) -> Result<Self> {
+        Self::with_storage(parameters, sample_rate, HistoryStorage::Checkpoint)
+    }
+
+    pub(crate) fn with_storage(
+        parameters: &Value,
+        sample_rate: u32,
+        storage: HistoryStorage,
+    ) -> Result<Self> {
         let time = crate::ir::control_bounds::parameter(&parameters["time"], "ms", false)?
             .within(0.0, 60_000.0, false)?;
         let feedback_bounds =
@@ -72,8 +81,9 @@ impl Delay {
         } else {
             (raw_length.round() as usize).max(1)
         };
-        if super::processor::state_reservation(length, 66, 1024)?
-            > super::processor::MAX_CHECKPOINT_STATE_BYTES
+        if matches!(storage, HistoryStorage::Checkpoint)
+            && super::processor::state_reservation(length, 66, 1024)?
+                > super::processor::MAX_CHECKPOINT_STATE_BYTES
         {
             return Err(EngineError::new(
                 "RESOURCE_LIMIT",
@@ -113,7 +123,7 @@ impl Processor for Delay {
         self.tail
     }
     fn prepared_state_bytes_bound(&self) -> Result<usize> {
-        super::processor::state_reservation(self.left.len(), 66, 1024)
+        super::processor::state_reservation(self.left.len(), size_of::<[f32; 2]>(), 1024)
     }
 
     fn initialize(&mut self, _absolute_frame: usize) -> Result<()> {
@@ -230,19 +240,23 @@ impl Processor for Delay {
 }
 
 /// Admission uses the actual selected rate, before any graph rings are built.
-pub(crate) fn ring_state_bound(parameters: &Value, rate: u32) -> Result<usize> {
+pub(crate) fn ring_state_bound(
+    parameters: &Value,
+    rate: u32,
+    storage: HistoryStorage,
+) -> Result<usize> {
     let time = crate::ir::control_bounds::parameter(&parameters["time"], "ms", false)?
         .within(0.0, 60000.0, false)?
         .max;
     let moving = parameters["time"].get("kind").is_some()
         && parameters["time"]["control"]["type"] != "constant";
-    let frames = time * 0.001 * rate as f64;
+    let frames = time / 1000.0 * f64::from(rate);
     let capacity = if moving {
         frames.ceil() as usize + 2
     } else {
         (frames.round() as usize).max(1)
     };
-    super::processor::state_reservation(capacity, 66, 1024)
+    super::processor::state_reservation(capacity, storage.stereo_frame_bytes(66), 1024)
 }
 
 /// Existing static graph delays retain authored-extent behavior. New moving

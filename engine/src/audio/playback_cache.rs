@@ -26,12 +26,44 @@ impl Drop for PcmReservation {
     }
 }
 
+/// Only the preparation worker changes this bound. A new candidate starts
+/// after the previous owner retires, and shares the current asset inventory.
+#[derive(Clone, Copy)]
+struct LiveLimit {
+    limit: usize,
+    active: usize,
+    preparing: usize,
+}
+
+impl LiveLimit {
+    fn check(&self, pcm: usize, kernels: usize) -> Result<()> {
+        let total = self
+            .active
+            .saturating_add(self.preparing)
+            .saturating_add(pcm)
+            .saturating_add(kernels);
+        if total <= self.limit {
+            return Ok(());
+        }
+        Err(EngineError {
+            code: "RESOURCE_LIMIT",
+            message: "Interactive playback exceeds the session memory budget".into(),
+            details: Some(serde_json::json!({
+                "reason": "session-state-limit", "requestedBytes": total, "limitBytes": self.limit,
+                "activeBytes": self.active, "preparingBytes": self.preparing,
+                "preparedPcmBytes": pcm, "preparedKernelBytes": kernels
+            })),
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PlaybackCache {
     audio: BTreeMap<String, Arc<DecodedAudio>>,
     pending: BTreeMap<String, usize>,
     pcm_bytes: usize,
     kernels: KernelCache,
+    live: Option<LiveLimit>,
 }
 
 /// One immutable-asset reservation owner shared by active/candidate preparation.
@@ -41,6 +73,28 @@ pub(crate) struct SharedPlaybackCache {
     inner: Arc<std::sync::Mutex<PlaybackCache>>,
 }
 impl SharedPlaybackCache {
+    pub(crate) fn begin_session(&self, limit: usize, active: usize) -> Result<()> {
+        let mut cache = self.inner.lock().expect("playback cache lock poisoned");
+        let live = LiveLimit {
+            limit,
+            active,
+            preparing: 0,
+        };
+        live.check(cache.pcm_bytes, cache.kernels.bytes())?;
+        cache.live = Some(live);
+        Ok(())
+    }
+
+    pub(crate) fn admit_private_bytes(&self, bytes: usize) -> Result<()> {
+        let mut cache = self.inner.lock().expect("playback cache lock poisoned");
+        if let Some(mut live) = cache.live {
+            live.preparing = bytes;
+            live.check(cache.pcm_bytes, cache.kernels.bytes())?;
+            cache.live = Some(live);
+        }
+        Ok(())
+    }
+
     pub(crate) fn audio(&self, key: &str) -> Option<Arc<DecodedAudio>> {
         self.inner
             .lock()
@@ -150,6 +204,9 @@ impl PlaybackCache {
             .checked_add(bytes)
             .filter(|&bytes| bytes <= MAX_PCM_BYTES)
             .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "prepared samples exceed 512 MiB"))?;
+        if let Some(live) = self.live {
+            live.check(total, self.kernels.bytes())?;
+        }
         self.pending.insert(key.clone(), bytes);
         self.pcm_bytes = total;
         Ok(PcmReservation {
@@ -207,13 +264,42 @@ impl PlaybackCache {
     }
 
     pub(crate) fn kernel(&mut self, rate: PlaybackRate, sinc: bool) -> Result<Arc<PlaybackKernel>> {
-        self.kernels.get(rate, sinc)
+        self.kernels.get_checked(rate, sinc, |total| {
+            if let Some(live) = self.live {
+                live.check(self.pcm_bytes, total)?;
+            }
+            Ok(())
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_budget_counts_shared_assets_once_and_releases_retired_owners() {
+        let mut assets = SharedPlaybackCache::default();
+        assets.begin_session(12_000, 0).unwrap();
+        assets.admit_private_bytes(4_000).unwrap();
+        let token = assets.reserve_audio("shared".into(), 500, 2).unwrap();
+        let retained = assets.finish_audio(token, audio(500)).unwrap();
+        // Both plans have 4,000 private bytes, sharing one stereo buffer.
+        assets.begin_session(12_000, 4_000).unwrap();
+        assets.admit_private_bytes(4_000).unwrap();
+        assert!(Arc::ptr_eq(&retained, &assets.audio("shared").unwrap()));
+        let failure = assets.admit_private_bytes(4_001).unwrap_err();
+        let details = failure.details.unwrap();
+        assert_eq!(details["reason"], "session-state-limit");
+        assert_eq!(details["requestedBytes"], 12_001);
+        assert_eq!(details["limitBytes"], 12_000);
+        assert!(assets.reserve_audio("extra".into(), 1, 2).is_err());
+        assert_eq!(assets.reserved_bytes(), (4_000, 0));
+        drop(retained);
+        assert_eq!(assets.retire_unreferenced().unwrap(), (4_000, 0));
+        assets.begin_session(12_000, 4_000).unwrap();
+        assets.admit_private_bytes(8_000).unwrap();
+    }
 
     fn audio(frames: usize) -> DecodedAudio {
         DecodedAudio {

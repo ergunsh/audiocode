@@ -44,10 +44,12 @@ mod mix;
 #[path = "dev_revision.rs"]
 mod revision;
 
-const PROTOCOL: &str = "native-dev-session-v20";
+const PROTOCOL: &str = "native-dev-session-v21";
 const INTERACTIVE_MODE: &str = "interactive";
 const INTERACTIVE_PROFILE: &str = "interactive-audition-v3";
 const INTERACTIVE_POLICY: &str = "interactive-reset-v3";
+const DEFAULT_RESOURCE_BUDGET: usize = 256 * 1024 * 1024;
+const MAX_RESOURCE_BUDGET: usize = 1024 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 #[derive(Deserialize)]
@@ -150,6 +152,8 @@ struct SourceSession {
     complete_state_bytes_bound: usize,
     effect_workspace_bytes_bound: usize,
     preparation_bytes_bound: usize,
+    resource_budget_bytes: usize,
+    private_bytes: usize,
     pending_pcm_bytes_bound: usize,
     assets: crate::audio::playback_cache::SharedPlaybackCache,
     source_processing_end_frames: usize,
@@ -200,6 +204,7 @@ impl SourceSession {
         Self::open_prepared(
             parse_args(env::args().skip(2).collect())?,
             crate::audio::playback_cache::SharedPlaybackCache::default(),
+            0,
         )
     }
 
@@ -208,6 +213,7 @@ impl SourceSession {
     fn open_prepared(
         options: BTreeMap<String, String>,
         assets: crate::audio::playback_cache::SharedPlaybackCache,
+        active_bytes: usize,
     ) -> Result<Self> {
         let ir_path = required_path(&options, "--ir")?;
         let target = required(&options, "--target")?;
@@ -226,6 +232,20 @@ impl SourceSession {
                 "incompatible Interactive playback profile",
             ));
         }
+        let resource_budget_bytes = match options.get("--resource-budget-bytes") {
+            None => DEFAULT_RESOURCE_BUDGET,
+            Some(raw) => raw
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=MAX_RESOURCE_BUDGET).contains(n))
+                .ok_or_else(|| {
+                    EngineError::new(
+                        "INVALID_COMMAND",
+                        "resource budget must be positive and at most 1 GiB",
+                    )
+                })?,
+        };
+        assets.begin_session(resource_budget_bytes, active_bytes)?;
         require_absolute_root(&project_root, "project root")?;
         require_absolute_root(&artifact_root, "artifact root")?;
         let (project, mut project_value, project_hash) = load_prepared_project(&ir_path)?;
@@ -278,7 +298,7 @@ impl SourceSession {
                 .collect()
         };
         use crate::render::preparation::{PlanReservation, field_bytes, multiply, value_bytes};
-        let mut reservation = PlanReservation::default();
+        let mut reservation = PlanReservation::for_session(assets.clone());
         // Route plans/faders retain controls independently of source IR.
         // Effects may be referenced repeatedly; charge each actual chain
         // occurrence before cloning and parsing its processor configuration.
@@ -420,10 +440,14 @@ impl SourceSession {
                         "playable session routing must include every source in canonical order",
                     ));
                 }
-                crate::dsp::processor::check_live_state(
-                    playable_session_voice_state_reservation(&project, render_options.sample_rate)?,
-                    "playable voice state reservation",
-                )?;
+                cache
+                    .preparation
+                    .as_mut()
+                    .expect("session reservation")
+                    .reserve_state(playable_session_voice_state_reservation(
+                        &project,
+                        render_options.sample_rate,
+                    )?)?;
                 let duration_frames =
                     playable_duration_frames(&project, render_options.sample_rate)?;
                 let session = open_playable_session(
@@ -443,13 +467,14 @@ impl SourceSession {
                 )
             }
             "arrangement" => {
-                crate::dsp::processor::check_live_state(
-                    arrangement_session_voice_state_reservation(
+                cache
+                    .preparation
+                    .as_mut()
+                    .expect("session reservation")
+                    .reserve_state(arrangement_session_voice_state_reservation(
                         &project,
                         render_options.sample_rate,
-                    )?,
-                    "arrangement voice state reservation",
-                )?;
+                    )?)?;
                 let duration_frames =
                     arrangement_duration_frames(&project, render_options.sample_rate)?;
                 let session = open_arrangement_execution(
@@ -478,6 +503,12 @@ impl SourceSession {
             .take()
             .expect("prepared session reservation");
         drop(cache);
+        let source_state_bytes_bound = match &backend {
+            SourceBackend::Graph(execution) => execution.prepared_state_bytes_bound()?,
+            SourceBackend::Playable(session) => session.prepared_state_bytes_bound()?,
+            SourceBackend::Arrangement(session) => session.prepared_state_bytes_bound()?,
+        };
+        reservation.set_state(source_state_bytes_bound)?;
         let tempo_bpm = crate::render::engine::constant_tempo_bpm(&project)?;
         let direct_arrangement = matches!(
             bus.inputs.as_slice(),
@@ -689,15 +720,20 @@ impl SourceSession {
                 })),
             });
         }
-        let source_state_bytes_bound = match &backend {
-            SourceBackend::Graph(execution) => execution.prepared_state_bytes_bound()?,
-            SourceBackend::Playable(session) => session.prepared_state_bytes_bound()?,
-            SourceBackend::Arrangement(session) => session.prepared_state_bytes_bound()?,
-        };
+        let upstream_latency_frames = route
+            .as_ref()
+            .map(RetainedAuditionRoute::latency_frames)
+            .unwrap_or(source_latency_frames);
+        let route_latency_frames = root_chain
+            .latency_frames()
+            .checked_add(master_chain.latency_frames())
+            .and_then(|value| value.checked_add(upstream_latency_frames))
+            .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "audition latency is too large"))?;
+        let meters = levels::Meters::new(render_options.sample_rate, route_latency_frames);
         let mix_state_bytes =
             // Transitioning gains, target IDs and the peak windows for each tap.
             65536
-                + (source_targets.len() + project.buses.len()) * 320
+                + (source_targets.len() + project.buses.len()) * (320 + meters.bytes_per_row())
                 + direct_solo
                     .iter()
                     .map(|source| source.target.id.len() + 64)
@@ -713,29 +749,6 @@ impl SourceSession {
             .ok_or_else(|| {
                 EngineError::new("RESOURCE_LIMIT", "complete audition state is too large")
             })?;
-        if complete_state_bytes_bound > crate::dsp::processor::MAX_LIVE_STATE_BYTES {
-            return Err(EngineError {
-                code: "RESOURCE_LIMIT",
-                message: "complete audition source and effect state exceeds 16 MiB".into(),
-                details: Some(json!({
-                    "reason": "session-state-limit",
-                    "sourceStateBytesBound": source_state_bytes_bound,
-                    "effectStateBytesBound": effect_state_bytes_bound,
-                    "mixStateBytesBound": mix_state_bytes,
-                    "completeStateBytesBound": complete_state_bytes_bound,
-                    "limitBytes": crate::dsp::processor::MAX_LIVE_STATE_BYTES,
-                })),
-            });
-        }
-        let upstream_latency_frames = route
-            .as_ref()
-            .map(RetainedAuditionRoute::latency_frames)
-            .unwrap_or(source_latency_frames);
-        let route_latency_frames = root_chain
-            .latency_frames()
-            .checked_add(master_chain.latency_frames())
-            .and_then(|value| value.checked_add(upstream_latency_frames))
-            .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "audition latency is too large"))?;
         let duration_frames = master_chain
             .output_active_end()
             .checked_sub(route_latency_frames)
@@ -751,17 +764,6 @@ impl SourceSession {
         )?;
         let fader_latency_frames = upstream_latency_frames + root_chain.latency_frames();
         let fader = RouteFader::new_seeded(render_options.seed, &bus.gain_db, &bus.pan)?;
-        if route_latency_frames > (render_options.sample_rate as usize / 20) {
-            return Err(EngineError {
-                code: "RESOURCE_LIMIT",
-                message: "Interactive algorithmic lead exceeds 50 ms".into(),
-                details: Some(json!({
-                    "reason": "session-latency-limit",
-                    "latencyFrames": route_latency_frames,
-                    "limitFrames": render_options.sample_rate / 20,
-                })),
-            });
-        }
         let take_id = sha256_prefixed(
             canonical_json(&json!({
                 "kind": "interactive-take", "version": "3", "policy": INTERACTIVE_POLICY,
@@ -780,7 +782,15 @@ impl SourceSession {
         } else {
             None
         };
+        // The plan already reserves all chain and routed workspace. Include
+        // the direct fader workers once and account for delivery separately.
+        reservation.reserve(multiply(fader_control_bytes, 16)?)?;
+        let state_and_output =
+            crate::render::preparation::add(complete_state_bytes_bound, pending_pcm_bytes_bound)?;
+        reservation.set_state(state_and_output)?;
         let preparation_bytes_bound = reservation.bytes();
+        let private_bytes =
+            crate::render::preparation::add(preparation_bytes_bound, state_and_output)?;
         let mix_hash = mix::mix_hash(&project_hash, &BTreeMap::new())?;
         Ok(Self {
             root_bus_id: bus.id.clone(),
@@ -792,7 +802,7 @@ impl SourceSession {
             source_targets,
             source_gains: SourceGains::default(),
             direct_solo,
-            meters: levels::Meters::new(render_options.sample_rate),
+            meters,
             project_hash,
             parameter_compatibility_hash,
             fader_compatibility_hash,
@@ -808,6 +818,8 @@ impl SourceSession {
             complete_state_bytes_bound,
             effect_workspace_bytes_bound: effect_workspace_bytes,
             preparation_bytes_bound,
+            resource_budget_bytes,
+            private_bytes,
             pending_pcm_bytes_bound,
             assets,
             source_processing_end_frames,
@@ -834,6 +846,11 @@ impl SourceSession {
     }
 
     fn opened(&self) -> Value {
+        self.opened_with_active(0)
+    }
+
+    fn opened_with_active(&self, active_bytes: usize) -> Value {
+        let (pcm_bytes, kernel_bytes) = self.assets.reserved_bytes();
         json!({
             "ok": true,
             "protocol": PROTOCOL,
@@ -865,8 +882,10 @@ impl SourceSession {
             "effectWorkspaceBytesBound": self.effect_workspace_bytes_bound,
             "preparationBytesBound": self.preparation_bytes_bound,
             "pendingPcmBytesBound": self.pending_pcm_bytes_bound,
-            "preparedPcmBytes": self.assets.reserved_bytes().0,
-            "preparedKernelBytes": self.assets.reserved_bytes().1,
+            "preparedPcmBytes": pcm_bytes,
+            "preparedKernelBytes": kernel_bytes,
+            "resourceBudgetBytes": self.resource_budget_bytes,
+            "reservedResourceBytes": active_bytes + self.private_bytes + pcm_bytes + kernel_bytes,
         })
     }
 
@@ -1416,6 +1435,7 @@ pub fn run_stdio() -> Result<()> {
                     let result = check_protocol(&protocol).and_then(|()| {
                         preparation.request(revision::Request {
                             generation,
+                            active_bytes: session.private_bytes,
                             project_hash,
                             ir,
                             options,
@@ -1434,8 +1454,8 @@ pub fn run_stdio() -> Result<()> {
                     request_id,
                     generation,
                 } => {
-                    let result =
-                        check_protocol(&protocol).and_then(|()| preparation.status(generation));
+                    let result = check_protocol(&protocol)
+                        .and_then(|()| preparation.status(generation, session.private_bytes));
                     let header = match result {
                         Ok(status) => {
                             json!({"ok":true,"protocol":PROTOCOL,"type":"candidate-status",

@@ -9,6 +9,8 @@ pub(crate) const MAX_PLAN_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct PlanReservation {
     bytes: usize,
+    live: Option<crate::audio::playback_cache::SharedPlaybackCache>,
+    state: usize,
 }
 
 fn limit() -> EngineError {
@@ -27,9 +29,42 @@ pub(crate) fn multiply(bytes: usize, copies: usize) -> Result<usize> {
 }
 
 impl PlanReservation {
+    pub(crate) fn for_session(assets: crate::audio::playback_cache::SharedPlaybackCache) -> Self {
+        Self {
+            live: Some(assets),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn history_storage(&self) -> crate::dsp::processor::HistoryStorage {
+        if self.live.is_some() {
+            crate::dsp::processor::HistoryStorage::Live
+        } else {
+            crate::dsp::processor::HistoryStorage::Checkpoint
+        }
+    }
+
+    /// Keep mutable processor buffers separate from the configuration limit.
+    /// Preflight large owners before allocation, then reconcile the estimate
+    /// with the complete prepared source and route before admitting the take.
+    pub(crate) fn reserve_state(&mut self, bytes: usize) -> Result<()> {
+        self.set_state(add(self.state, bytes)?)
+    }
+
+    pub(crate) fn set_state(&mut self, bytes: usize) -> Result<()> {
+        if let Some(live) = &self.live {
+            live.admit_private_bytes(add(self.bytes, bytes)?)?;
+        }
+        self.state = bytes;
+        Ok(())
+    }
+
     pub(crate) fn reserve(&mut self, bytes: usize) -> Result<()> {
         match self.bytes.checked_add(bytes) {
             Some(next) if next <= MAX_PLAN_BYTES => {
+                if let Some(live) = &self.live {
+                    live.admit_private_bytes(add(next, self.state)?)?;
+                }
                 self.bytes = next;
                 Ok(())
             }

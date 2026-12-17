@@ -233,7 +233,13 @@ mod tests {
             .map(|node| factory::create(&node.ir, 48_000, 19, None).unwrap())
             .collect();
         let end = 48_000 * 3600;
-        let processors = graph_timing::prepare(&plan, processors, end).unwrap();
+        let processors = graph_timing::prepare(
+            &plan,
+            processors,
+            end,
+            crate::dsp::processor::HistoryStorage::Live,
+        )
+        .unwrap();
         RetainedGraphExecution::new(plan, processors, 48_000, end).unwrap()
     }
 

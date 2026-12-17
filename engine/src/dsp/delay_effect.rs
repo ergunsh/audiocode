@@ -325,10 +325,13 @@ impl DelayEffectProcessor {
         sample_rate: u32,
         tempo_bpm: Option<f64>,
         controls: usize,
+        reservation: Option<&mut crate::render::preparation::PlanReservation>,
     ) -> Result<(Self, usize)> {
         let config = config(effect, sample_rate, tempo_bpm)?;
         let bytes = state_bytes_bound(&config, HistoryStorage::Live, controls)?;
-        super::processor::check_live_state(bytes, "audition effect state")?;
+        if let Some(plan) = reservation {
+            plan.reserve_state(bytes)?;
+        }
         Ok((Self::from_config(config), bytes))
     }
 
@@ -621,7 +624,7 @@ mod tests {
         let mut full = impulse(3100);
         let original = full.clone();
         let (mut processor, bytes) =
-            DelayEffectProcessor::for_audition(&effect, 1000, None, 0).unwrap();
+            DelayEffectProcessor::for_audition(&effect, 1000, None, 0, None).unwrap();
         assert_eq!(processor.left.len(), processor.delay_frames() + 2);
         assert_eq!(
             bytes,

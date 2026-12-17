@@ -129,7 +129,17 @@ impl KernelCache {
         self.bytes
     }
 
+    #[cfg(test)]
     pub(crate) fn get(&mut self, rate: PlaybackRate, sinc: bool) -> Result<Arc<PlaybackKernel>> {
+        self.get_checked(rate, sinc, |_| Ok(()))
+    }
+
+    pub(crate) fn get_checked(
+        &mut self,
+        rate: PlaybackRate,
+        sinc: bool,
+        admit: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<Arc<PlaybackKernel>> {
         if let Some(kernel) = self.rates.get(&(rate, sinc)) {
             return Ok(kernel.clone());
         }
@@ -153,6 +163,7 @@ impl KernelCache {
                     "rates": self.rates.len(), "tables": self.tables.len(),
                 })),
             })?;
+        admit(total)?;
         let phases = match (key, shared) {
             (None, _) => None,
             (_, Some((table, _))) => Some(table.clone()),

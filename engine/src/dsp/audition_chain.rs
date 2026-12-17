@@ -7,7 +7,7 @@ use crate::dsp::delay_effect::DelayEffectProcessor;
 use crate::dsp::distortion;
 use crate::dsp::eq::{self, EqEffectProcessor};
 use crate::dsp::limiter::{self, LimiterEnvelopeState};
-use crate::dsp::processor::{EffectProcessor, check_live_state};
+use crate::dsp::processor::EffectProcessor;
 use crate::dsp::reverb::ReverbEffectProcessor;
 use crate::dsp::wasm;
 use crate::error::{EngineError, Result};
@@ -42,7 +42,6 @@ fn stereo_history_bytes_bound(frames: usize) -> Result<usize> {
         .checked_mul(size_of::<[f32; 2]>())
         .and_then(|bytes| bytes.checked_add(256))
         .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "audition history size overflow"))?;
-    check_live_state(bytes, "audition history")?;
     Ok(bytes)
 }
 
@@ -130,6 +129,9 @@ impl RetainedAuditionChain {
                         .ok_or_else(|| {
                             EngineError::new("RESOURCE_LIMIT", "compressor controls are too large")
                         })?;
+                    if let Some(plan) = &mut reservation {
+                        plan.reserve_state(state_bytes)?;
+                    }
                     let processor = CompressorState::new(&effect, sample_rate)?;
                     let latency = processor.latency_frames();
                     (
@@ -143,6 +145,9 @@ impl RetainedAuditionChain {
                     let latency = limiter::latency_frames(&effect, sample_rate)?;
                     let state_bytes =
                         stereo_history_bytes_bound(latency.max(24).saturating_add(1))?;
+                    if let Some(plan) = &mut reservation {
+                        plan.reserve_state(state_bytes)?;
+                    }
                     let processor = LimiterEnvelopeState::new(&effect, sample_rate)?;
                     let latency = processor.latency_frames();
                     (RetainedEffect::Limiter(processor), latency, 0, state_bytes)
@@ -153,13 +158,18 @@ impl RetainedAuditionChain {
                         sample_rate,
                         tempo_bpm,
                         controls,
+                        reservation.as_deref_mut(),
                     )?;
                     let tail = processor.tail_frames();
                     (RetainedEffect::Delay(processor), 0, tail, bytes)
                 }
                 EffectIr::Reverb(_) => {
-                    let (processor, bytes) =
-                        ReverbEffectProcessor::for_audition(&effect, sample_rate, controls)?;
+                    let (processor, bytes) = ReverbEffectProcessor::for_audition(
+                        &effect,
+                        sample_rate,
+                        controls,
+                        reservation.as_deref_mut(),
+                    )?;
                     let tail = processor.tail_frames();
                     (RetainedEffect::Reverb(Box::new(processor)), 0, tail, bytes)
                 }
@@ -207,6 +217,20 @@ impl RetainedAuditionChain {
                 }
             };
 
+            // Histories are already reserved before allocating their rings.
+            if let Some(plan) = &mut reservation {
+                plan.reserve_state(256)?;
+                if !matches!(
+                    retained,
+                    RetainedEffect::Delay(_)
+                        | RetainedEffect::Reverb(_)
+                        | RetainedEffect::Compressor(_)
+                        | RetainedEffect::Limiter(_)
+                ) {
+                    plan.reserve_state(state_bytes)?;
+                }
+            }
+
             match &mut retained {
                 RetainedEffect::Eq(p) => p.bind_seed(seed)?,
                 RetainedEffect::Compressor(p) => p.bind_seed(seed)?,
@@ -236,7 +260,6 @@ impl RetainedAuditionChain {
                 // Stage index, active end, effect kind and state wrapper.
                 .and_then(|bytes| bytes.checked_add(256))
                 .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "audition state is too large"))?;
-            check_live_state(state_bytes_bound, "audition effect state")?;
             let distortion_workspace = if let RetainedEffect::Distortion(processor) = &retained {
                 let bytes = processor.workspace_bytes_bound();
                 if let Some(reservation) = &mut reservation {
@@ -485,7 +508,6 @@ mod tests {
                     let input = audio.clone();
                     chain.process(&mut audio, 0).unwrap();
                     assert!(chain.state_bytes_bound() >= chain.latency_frames() * 8);
-                    check_live_state(chain.state_bytes_bound(), "live chain").unwrap();
                     chain.initialize(0).unwrap();
                     let mut repeated = input;
                     chain.process(&mut repeated, 0).unwrap();
@@ -499,8 +521,18 @@ mod tests {
     fn live_dynamics_history_refuses_oversize_before_construction() {
         assert!(stereo_history_bytes_bound(usize::MAX).is_err());
         for effect in effects(60_000.0) {
-            let result =
-                RetainedAuditionChain::new(0, vec![effect], 96_000, 0, 192_000, None, None);
+            let assets = crate::audio::playback_cache::SharedPlaybackCache::default();
+            assets.begin_session(32 * 1024 * 1024, 0).unwrap();
+            let mut reservation = crate::render::preparation::PlanReservation::for_session(assets);
+            let result = RetainedAuditionChain::new(
+                0,
+                vec![effect],
+                96_000,
+                0,
+                192_000,
+                None,
+                Some(&mut reservation),
+            );
             let Err(error) = result else {
                 panic!("oversized history was admitted");
             };

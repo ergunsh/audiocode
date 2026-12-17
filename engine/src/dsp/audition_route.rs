@@ -10,7 +10,7 @@ use crate::dsp::audition_gain::AuditionGain;
 use crate::dsp::audition_solo::{SourceContribution, has_selection, mix_sources};
 use crate::dsp::audition_source::{MixKind, MixTarget};
 use crate::dsp::duck::DuckProcessor;
-use crate::dsp::processor::{EffectProcessor, check_live_state};
+use crate::dsp::processor::EffectProcessor;
 use crate::dsp::route_fader::RouteFader;
 use crate::dsp::width::WidthProcessor;
 use crate::dsp::{compressor, delay_effect, limiter, reverb};
@@ -663,6 +663,20 @@ impl RetainedAuditionRoute {
         }
         if let Some(reservation) = &mut reservation {
             reservation.reserve(workspace_bytes)?;
+            // Parallel paths can require many compensation rings even when
+            // each individual processor fits. Charge the whole fan-in first.
+            for timing in &timings {
+                for &frames in timing.input_compensation_frames.iter().chain([
+                    &timing.program_compensation_frames,
+                    &timing.detector_compensation_frames,
+                ]) {
+                    reservation.reserve_state(crate::dsp::processor::state_reservation(
+                        frames,
+                        size_of::<[f32; 2]>(),
+                        0,
+                    )?)?;
+                }
+            }
         }
         let mut nodes = Vec::<RetainedBus>::with_capacity(plan.nodes.len());
         for (planned, timing) in plan.nodes.iter().zip(&timings) {
@@ -840,7 +854,6 @@ impl RetainedAuditionRoute {
         if let Some(reservation) = &mut reservation {
             reservation.reserve(workspace_bytes - workspace_before_controls)?;
         }
-        check_live_state(state_bytes_bound, "audition route state")?;
         if plan.nodes.iter().any(|node| !node.chain.is_empty())
             && crate::render::workers::count() > 1
         {

@@ -255,7 +255,7 @@ test('Canvas offers a revision-specific rendered listen, locks edits and lets th
     session:'session-1',sourceHash:'hash',initial:{tone:1},values:{tone:1},kept:{},
     controls:[{type:'Choice',kind:'bus',id:'keys',label:'Keys',title:'Choose the keys',key:'tone',options:['Soft','Bright']}]
   }});
-  f.update({liveLimit:'Interactive algorithmic lead exceeds 50 ms',playing:false});
+  f.update({liveLimit:'Live session exceeds the available memory',playing:false});
   const view=render(<App domains={f.domains} transport={f.transport}/>);
   await user.click(await screen.findByRole('button',{name:'Listen to rendered audio'}));
   expect(f.transport.listenRendered).toHaveBeenCalledOnce();
@@ -266,8 +266,12 @@ test('Canvas offers a revision-specific rendered listen, locks edits and lets th
   await user.click(screen.getByRole('button',{name:'Retry live playback'}));
   expect(f.transport.retryLive).toHaveBeenCalledOnce();
   act(()=>f.update({mode:'interactive',requestedMode:'interactive',liveLimit:undefined}));
+  act(()=>f.update({liveOverload:true,liveBufferSeconds:.35,processingLeadSeconds:3680/48000}));
+  expect(screen.getByText(/Live playback is falling behind/)).toBeVisible();
   expect(view.container.querySelector('.composition')).not.toHaveAttribute('inert');
+  act(()=>f.update({liveOverload:false}));
   await user.click(screen.getByLabelText('Playback options'));
+  expect(screen.getByText(/Buffer target 350 ms · Processing lead 77 ms/)).toBeVisible();
   expect(screen.queryByLabelText('Playback mode')).toBeNull();
   expect(screen.getByRole('button',{name:'Listen to rendered audio'})).toBeVisible();
 });

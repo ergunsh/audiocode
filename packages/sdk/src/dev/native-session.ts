@@ -6,12 +6,13 @@ import {
   type PreparedProject,
 } from "../runtime.js";
 import { AudioCodeError } from "../units.js";
+import { playbackMemory } from "./playback-memory.js";
 import { playbackProfiles } from "./playback.js";
 
 import {validateAdjustments,validateMixState,validateRemovedMixTargets,sameAdjustments,mixKey,mixHashValid,
   type MixAdjustment,type MixKind,type NativeMixApplied,type NativeMixState,type RemovedMixTarget} from './mix.js';
 
-const PROTOCOL = "native-dev-session-v20";
+const PROTOCOL = "native-dev-session-v21";
 const INTERACTIVE_PLAYBACK_PROFILE = playbackProfiles.interactive;
 export const INTERACTIVE_TRANSPORT_POLICY = "interactive-reset-v3";
 const MAX_HEADER_BYTES = 64 * 1024;
@@ -43,6 +44,8 @@ export interface NativeSessionOpened {
   readonly routeTailFrames: number;
   readonly effectStateBytesBound: number;
   readonly completeStateBytesBound: number;
+  readonly resourceBudgetBytes: number;
+  readonly reservedResourceBytes: number;
   readonly effectWorkspaceBytesBound: number;
   readonly preparationBytesBound: number;
   readonly pendingPcmBytesBound: number;
@@ -167,7 +170,11 @@ function sessionFailure(header: Record<string, unknown>): AudioCodeError {
   );
 }
 
-function validateOpened(first: NativeFrame, projectHash: string, sampleRate: number): NativeSessionOpened {
+function privateSessionBytes(session: NativeSessionOpened): number {
+  return session.completeStateBytesBound + session.preparationBytesBound + session.pendingPcmBytesBound;
+}
+
+function validateOpened(first: NativeFrame, projectHash: string, sampleRate: number, budget: number, active?: NativeSessionOpened): NativeSessionOpened {
     const opened = first.header as unknown as NativeSessionOpened;
     const validTake = opened.transportPolicy === INTERACTIVE_TRANSPORT_POLICY
       && typeof opened.takeId === "string" && /^sha256:[0-9a-f]{64}$/.test(opened.takeId);
@@ -186,7 +193,11 @@ function validateOpened(first: NativeFrame, projectHash: string, sampleRate: num
       || !Number.isSafeInteger(opened.effectStateBytesBound) || opened.effectStateBytesBound < 0
       || !Number.isSafeInteger(opened.completeStateBytesBound)
       || opened.completeStateBytesBound < opened.effectStateBytesBound
-      || opened.completeStateBytesBound > 16 * 1024 * 1024
+      || opened.resourceBudgetBytes !== budget
+      || !Number.isSafeInteger(opened.reservedResourceBytes) || opened.reservedResourceBytes > budget
+      // A prepared edit shares the asset inventory with the playing take.
+      || opened.reservedResourceBytes !== privateSessionBytes(opened) + (active ? privateSessionBytes(active) : 0)
+          + opened.preparedPcmBytes + opened.preparedKernelBytes
       || !Number.isSafeInteger(opened.pendingPcmBytesBound) || opened.pendingPcmBytesBound < 0 || opened.pendingPcmBytesBound > 16 * 1024 * 1024
       || !Number.isSafeInteger(opened.preparationBytesBound) || opened.preparationBytesBound < 0 || opened.preparationBytesBound > 64 * 1024 * 1024
       || !Number.isSafeInteger(opened.effectWorkspaceBytesBound) || opened.effectWorkspaceBytesBound < 0 || opened.effectWorkspaceBytesBound > 64 * 1024 * 1024
@@ -206,7 +217,11 @@ export class NativeDevSession {
   #waiters: Array<{ resolve(frame: NativeFrame): void; reject(error: Error): void }> = [];
   #closed = false;
   #commands: Promise<unknown> = Promise.resolve();
-  #candidate: { generation: number; projectHash: string } | undefined;
+  #candidate: { generation: number; projectHash: string; reservedBytes?: number } | undefined;
+
+  get reservedResourceBytes(): number {
+    return this.#candidate?.reservedBytes ?? this.opened.reservedResourceBytes;
+  }
 
   #serial<T>(work: () => Promise<T>): Promise<T> {
     const result = this.#commands.then(work);
@@ -229,6 +244,7 @@ export class NativeDevSession {
     sampleRate: 44_100 | 48_000 | 96_000 = 48_000,
     playbackMode: "interactive" = "interactive",
     playbackProfile: typeof INTERACTIVE_PLAYBACK_PROFILE = INTERACTIVE_PLAYBACK_PROFILE,
+    playbackBudgetBytes?: number,
   ): Promise<NativeDevSession> {
     if (playbackMode !== "interactive") {
       throw new AudioCodeError("INVALID_PLAYBACK_MODE", "native sessions support only Interactive playback");
@@ -244,16 +260,25 @@ export class NativeDevSession {
       encoding: "wav-f32",
       tail: "auto",
     });
-    const child = spawn(nativeEnginePath(), [
-      "dev-session",
-      "--ir", prepared.irPath,
-      "--target", "master",
-      "--project-root", prepared.projectRoot,
-      "--artifact-root", prepared.artifactRoot,
-      "--options", optionsPath,
-      "--playback-mode", playbackMode,
-      "--playback-profile", playbackProfile,
-    ], { stdio: "pipe" });
+    const allowance = playbackMemory.reserve(playbackBudgetBytes);
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(nativeEnginePath(), [
+        "dev-session",
+        "--ir", prepared.irPath,
+        "--target", "master",
+        "--project-root", prepared.projectRoot,
+        "--artifact-root", prepared.artifactRoot,
+        "--options", optionsPath,
+        "--playback-mode", playbackMode,
+        "--playback-profile", playbackProfile,
+        "--resource-budget-bytes", String(allowance.bytes),
+      ], { stdio: "pipe" });
+      child.once("close", allowance.release);
+    } catch (error) {
+      allowance.release();
+      throw error;
+    }
     const session = new NativeDevSession(child);
     session.#attach();
     try {
@@ -262,7 +287,7 @@ export class NativeDevSession {
       if (first.header.protocol !== PROTOCOL || first.header.type !== "opened") {
         throw new AudioCodeError("INVALID_SESSION_FRAME", "native session protocol mismatch");
       }
-      session.#opened = validateOpened(first, prepared.projectHash, sampleRate);
+      session.#opened = validateOpened(first, prepared.projectHash, sampleRate, allowance.bytes);
       return session;
     } catch (error) {
       session.kill();
@@ -433,7 +458,8 @@ export class NativeDevSession {
         const expected = this.#candidate;
         if (expected?.generation !== generation) throw new AudioCodeError("STALE_REVISION", "candidate was superseded");
         validateOpened({header: status.candidate as unknown as Record<string, unknown>, payload: Buffer.alloc(0)},
-          expected.projectHash, this.opened.sampleRate);
+          expected.projectHash, this.opened.sampleRate, this.opened.resourceBudgetBytes, this.opened);
+        expected.reservedBytes = status.candidate.reservedResourceBytes;
       } else if (status.state === "failed" && (!status.error || typeof status.error.code !== "string" || typeof status.error.message !== "string")) {
         throw new AudioCodeError("INVALID_SESSION_FRAME", "candidate failure is invalid");
       }
@@ -463,7 +489,7 @@ export class NativeDevSession {
         throw new AudioCodeError("INVALID_SESSION_FRAME", "revision application is invalid");
       }
       const opened = validateOpened({header: applied.session as unknown as Record<string, unknown>, payload: Buffer.alloc(0)},
-        expected.projectHash, this.opened.sampleRate);
+        expected.projectHash, this.opened.sampleRate, this.opened.resourceBudgetBytes);
       if (opened.cursorFrame !== applied.applicationFrame || opened.profileHash !== this.opened.profileHash
         || (applied.classification === "no-op" && opened.takeId !== this.opened.takeId)) {
         throw new AudioCodeError("INVALID_SESSION_FRAME", "revision application changed incompatible session metadata");

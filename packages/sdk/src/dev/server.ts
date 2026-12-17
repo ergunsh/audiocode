@@ -17,6 +17,7 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EvaluationSession, evaluateProject, type EvaluatedProject } from "./evaluate.js";
 import { NativeDevSession, type NativeSessionAudio, type NativeRevisionApplied } from "./native-session.js";
+import { playbackMemory } from "./playback-memory.js";
 import { playbackProfiles, type PlaybackMode, type PlaybackProfile } from "./playback.js";
 import { DevFileWatcher } from "./watcher.js";
 import { renderPrepared, type DevRenderPlan, type Diagnostic, type PreparedProject } from "../runtime.js";
@@ -29,7 +30,6 @@ const MAX_ACTIVE_RENDERS = 8;
 const MAX_REVISIONS = 8;
 const MAX_EXCERPT_HANDLES = 128;
 const MAX_EXCERPT_BYTES = 128 * 1024 * 1024;
-const MAX_NATIVE_STATE_BYTES_PER_CLIENT = 16 * 1024 * 1024;
 const MAX_NATIVE_RESPONSE_BYTES = 1024 * 1024;
 const OFFLINE_EXCERPT_SECONDS = 2;
 const liveExcerptSeconds = (start: number) => start === 0 ? 0.075 : 0.1;
@@ -135,6 +135,7 @@ interface ExcerptRecord {
   readonly backend: "native-session" | "offline-render";
   readonly playbackMode: PlaybackMode;
   readonly playbackProfile: PlaybackProfile;
+  readonly routeLatencyFrames?: number;
   readonly profileHash?: string;
   readonly engineProfileHash?: string;
   readonly accuracy: "exact" | "approximate";
@@ -169,6 +170,7 @@ interface NativeSessionSlot {
 
 export interface DevServerOptions {
   readonly projectPath: string;
+  readonly playbackBudgetBytes?: number;
   readonly watchRoots?: readonly string[];
   readonly port?: number;
   readonly open?: boolean;
@@ -392,7 +394,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       revisions: MAX_REVISIONS,
       excerptHandles: excerptHandleLimit,
       excerptBytes: excerptByteLimit,
-      nativeStateBytesPerClient: MAX_NATIVE_STATE_BYTES_PER_CLIENT,
+      nativeStateBytesPerClient: Math.min(options.playbackBudgetBytes ?? Infinity, playbackMemory.perClient),
       nativeResponseBytes: MAX_NATIVE_RESPONSE_BYTES,
       durationEntries: MAX_REVISIONS,
     }),
@@ -422,7 +424,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
 
   const refreshResourceUsage = (): void => {
     const nativeStateBytes = [...nativeSessions.values()]
-      .reduce((sum, session) => sum + session.value.opened.effectStateBytesBound, 0);
+      .reduce((sum, session) => sum + session.value.reservedResourceBytes, 0);
     const usage = {
       eventClients: eventClients.size,
       playbackClients: nativeSessions.size,
@@ -467,7 +469,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     if(ownedNativeSessions.size+openingNative>=MAX_PLAYBACK_CLIENTS)throw new AudioCodeError('RESOURCE_LIMIT','native playback ownership exceeds eight clients');
     openingNative++;
     let owner:NativeDevSession;
-    try {owner=await NativeDevSession.open(revision.prepared,revision.plan.sampleRate);ownedNativeSessions.add(owner);}
+    try {owner=await NativeDevSession.open(revision.prepared,revision.plan.sampleRate,undefined,undefined,options.playbackBudgetBytes);ownedNativeSessions.add(owner);}
     finally {openingNative--;}
     try {
       if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
@@ -494,7 +496,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     transportEpoch: number,
     applyGeneration?: number,
     applicationFrame?: number,
-  ): Promise<NativeSessionAudio & {revisionApplication?: NativeRevisionApplied}> => {
+  ): Promise<NativeSessionAudio & {routeLatencyFrames: number; revisionApplication?: NativeRevisionApplied}> => {
     let session = nativeSessions.get(clientId);
     let revisionApplication: NativeRevisionApplied | undefined;
     if (applyGeneration !== undefined) {
@@ -540,6 +542,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       const initialization = seek.initialization ?? revisionApplication?.initialization;
       return {
         ...audio,
+        routeLatencyFrames: session.value.opened.routeLatencyFrames,
         ...(revisionApplication ? {revisionApplication} : {}),
         ...(initialization && {
           processedFromFrame: Math.min(initialization.anchorFrame, audio.processedFromFrame),
@@ -579,6 +582,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     backend: record.backend,
     playbackMode: record.playbackMode,
     playbackProfile: record.playbackProfile,
+    ...(record.routeLatencyFrames === undefined ? {} : { routeLatencyFrames: record.routeLatencyFrames }),
     ...(record.profileHash === undefined ? {} : { profileHash: record.profileHash }),
     ...(record.engineProfileHash === undefined ? {} : { engineProfileHash: record.engineProfileHash }),
     ...(record.processedFromFrame === undefined ? {} : { processedFromFrame: record.processedFromFrame }),
@@ -1152,6 +1156,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
               backend: "native-session",
               playbackMode,
               playbackProfile: selectedProfile,
+              routeLatencyFrames: sessionAudio.routeLatencyFrames,
               profileHash: sessionAudio.profileHash,
               engineProfileHash: sessionAudio.engineProfileHash,
               accuracy: "approximate",

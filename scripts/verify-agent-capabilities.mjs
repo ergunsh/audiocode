@@ -273,7 +273,7 @@ try {
   verifyBasicMeasurements(wav, result.measurements);
   assert(result.measurements.loudness.integrated.value.value > -30);
   if (studies.has(file)) {
-   assert(result.latency.seconds.value <= .05, file + ' exceeds the 50 ms Interactive lead limit');
+   assert.equal(result.latency.seconds.value, result.latency.frames / 48000, file + ' reports inconsistent latency');
    const [tempo,bars] = studies.get(file);
    const bar = 240 * 48000 / tempo;
    assert(wav.frames >= Math.floor(bar * bars),file);

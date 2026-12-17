@@ -20,6 +20,9 @@ export interface TransportSnapshot {
   readonly buildStatus: string;
   readonly mode: PlaybackMode;
   readonly requestedMode: PlaybackMode;
+  readonly liveBufferSeconds?: number;
+  readonly processingLeadSeconds?: number;
+  readonly liveOverload?: boolean;
   readonly liveLimit?: string;
   readonly listeningPolicy?: ListeningPolicy;
   readonly loop: LoopRange | null;

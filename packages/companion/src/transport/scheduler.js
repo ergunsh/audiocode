@@ -23,7 +23,13 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
   let activeMode = "interactive";
   let requestedMode = "interactive";
   let listeningPolicy = "responsive";
-  const interactiveAhead = () => listeningPolicy === "stable" ? 0.35 : 0.15;
+  const RESPONSIVE = .15;
+  const STABLE = .35;
+  const processingLead = () => playbackDurations.get(targetKey(activeRevision, activeMode))?.processingLead ?? 0;
+  // The engine primes the entire signal path. Allow an extra packet for
+  // edits on long routes, without moving the audible timeline a second time.
+  const interactiveAhead = () => listeningPolicy === "stable" ? STABLE
+    : Math.min(STABLE, Math.max(RESPONSIVE + extraBuffer, processingLead() + PACKET_SECONDS));
   // Keep the next rendered passage queued while the current one plays.
   // Live control latency remains bounded by the chosen buffering policy.
   const scheduledLead = () => activeMode === "interactive" ? interactiveAhead() : 2 * OFFLINE_CHUNK_SECONDS;
@@ -47,6 +53,33 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
   let advanced = false;
   let readAheadAt = 0;
   let pressureUntil = 0;
+  let extraBuffer = 0;
+  let slowPackets = 0;
+  let healthyPackets = 0;
+  let fallingBehind = false;
+  function resetDelivery() {
+    pressureUntil = extraBuffer = slowPackets = healthyPackets = 0;
+    fallingBehind = false;
+  }
+  // Measure the whole round trip including download and decode. One slow
+  // packet earns discardable PCM only. Repeated misses increase committed
+  // lead. Require several healthy packets before reducing it again.
+  function observeDelivery(ratio) {
+    if (ratio >= .75) pressureUntil = audioContext.currentTime + 1;
+    if (ratio > 1) {
+      healthyPackets = 0;
+      slowPackets++;
+      if (slowPackets >= 2) extraBuffer = Math.max(extraBuffer, slowPackets >= 3 ? .2 : .1);
+      if (slowPackets >= 4) fallingBehind = true;
+    } else {
+      slowPackets = 0;
+      if (++healthyPackets >= 5) {
+        healthyPackets = 0;
+        fallingBehind = false;
+        extraBuffer = Math.max(0, extraBuffer - .1);
+      }
+    }
+  }
   let playhead = 0;
   let pending;
   let activating = false;
@@ -60,7 +93,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
   function recordLiveLimit(error, revision) {
     if (revision !== state.revision || state.buildStatus !== "ready") return false;
     if (error.code !== "UNSUPPORTED_DEV_SESSION"
-        && !(error.code === "RESOURCE_LIMIT" && ["session-state-limit", "session-latency-limit",
+        && !(error.code === "RESOURCE_LIMIT" && ["session-state-limit",
           "session-output-limit", "prepared-plan-limit"].includes(error.details?.reason))) return false;
     liveLimit = {revision, message:error.message};
     return true;
@@ -107,6 +140,9 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
       revision: audible?.entry.revision ?? activeRevision ?? null, requestedRevision: state?.revision ?? null,
       projectPath: state?.projectPath ?? '', buildStatus: state?.buildStatus ?? 'building',
       mode: activeMode, requestedMode, listeningPolicy, loop, ready: !!state,
+      liveBufferSeconds: activeMode === "interactive" ? interactiveAhead() : undefined,
+      processingLeadSeconds: activeMode === "interactive" ? processingLead() : undefined,
+      liveOverload: playing && activeMode === "interactive" && fallingBehind && state?.revision === activeRevision,
       liveLimit: state?.buildStatus === "ready" && liveLimit?.revision === state.revision ? liveLimit?.message : undefined,
       sampleRate: state?.sampleRate ?? 48000, clientId, transportEpoch,
       takeId: audible?.entry.takeId ?? currentTakes.get(targetKey(activeRevision, activeMode)) ?? null };
@@ -327,13 +363,13 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
     cancelPending();
     const durationKey = targetKey(revision, mode);
     const revisionState = revision === state.revision ? state : undefined;
-    const duration = playbackDurations.get(durationKey) ?? revisionState?.durationSeconds ?? activeDuration;
+    const duration = playbackDurations.get(durationKey)?.duration ?? revisionState?.durationSeconds ?? activeDuration;
     const start = Math.max(0, Math.min(position, duration - (1 / state.sampleRate)));
     const passageEnd = mode === "offline" && loop && start >= loop.start && start < loop.end ? loop.end : duration;
     const end = Math.min(duration, passageEnd, start + (mode === "interactive" ? (start === 0 ? 0.075 : PACKET_SECONDS) : OFFLINE_CHUNK_SECONDS), maintenanceEnd ?? Infinity);
-    const measuring = mode === "interactive" && !forceInitialization && !loop && !interactiveCanvas() && readFullPackets()
+    const measuring = mode === "interactive" && !forceInitialization && applyGeneration === undefined && playing && !activating
       && nativeCursor?.revision === revision && nativeCursor.frame === Math.round(start * state.sampleRate)
-      && end - start >= PACKET_SECONDS - 1e-9;
+      && end - start >= .075 - 1e-9;
     const requestedAt = measuring ? audioContext.currentTime : undefined;
     if (!playing || scheduled.length === 0) {
       setStatus("busy", "Rendering", `Preparing ${revision} · ${titleMode(mode)} at ${formatTime(start)}…`);
@@ -381,6 +417,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
       const payload = result.excerpt;
       if (!Number.isSafeInteger(payload.startFrame) || !Number.isSafeInteger(payload.endFrame)
         || payload.startFrame < 0 || payload.endFrame <= payload.startFrame
+        || (payload.routeLatencyFrames !== undefined && (!Number.isSafeInteger(payload.routeLatencyFrames) || payload.routeLatencyFrames < 0))
         || ![44100, 48000, 96000].includes(payload.sampleRate) || payload.channels !== 2
         || !Number.isSafeInteger(payload.playbackDurationFrames) || payload.playbackDurationFrames < payload.endFrame
         || payload.endFrame - payload.startFrame > OFFLINE_CHUNK_SECONDS * payload.sampleRate
@@ -395,11 +432,9 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
       compactLoopEntries();
       const buffer = await audioContext.decodeAudioData(bytes);
       if (epoch !== transportEpoch) throw new SupersededError("stale decode response");
-      // When an adjacent packet costs at least 75% of its playing time,
-      // keep three extra packets discardable for the next second. A burst
-      // of slow transfers can consume more than the ordinary margin.
-      if (measuring && audioContext.currentTime - requestedAt >= .075) {
-        pressureUntil = audioContext.currentTime + 1;
+      if (measuring && playing && activeRevision === revision) {
+        const seconds = (payload.endFrame - payload.startFrame) / payload.sampleRate;
+        observeDelivery((audioContext.currentTime - requestedAt) / seconds);
       }
       const decodedFrames = Number.isSafeInteger(buffer.length)
         ? buffer.length
@@ -420,7 +455,8 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
         buffer,
       };
       playbackDurations.delete(durationKey);
-      playbackDurations.set(durationKey, entry.duration);
+      playbackDurations.set(durationKey, {duration: entry.duration,
+        processingLead: (payload.routeLatencyFrames ?? 0) / payload.sampleRate});
       while (playbackDurations.size > MAX_PLAYBACK_DURATIONS) playbackDurations.delete(playbackDurations.keys().next().value);
       if (mode === "interactive") currentTakes.set(durationKey, entry.takeId);
       while (currentTakes.size > MAX_PLAYBACK_DURATIONS) currentTakes.delete(currentTakes.keys().next().value);
@@ -437,7 +473,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
         publishDebug();
       }
     });
-    pending = { revision, playbackMode: mode, epoch, start, end, promise, controller, adjacent:measuring };
+    pending = { revision, playbackMode: mode, epoch, start, end, promise, controller, adjacent:measuring && !loop && !interactiveCanvas() && readFullPackets() };
     publishDebug();
     return promise;
   }
@@ -451,6 +487,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
 
   function adoptTarget(next, mode, duration = next.durationSeconds) {
     const previousTime = currentTime();
+    if (next.revision !== activeRevision || mode !== activeMode) resetDelivery();
     activeRevision = next.revision;
     activeSourceDuration = next.durationSeconds;
     activeMode = mode;
@@ -671,7 +708,9 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
       // Only the short ready/apply exchange excludes old-audio maintenance.
       // Drain the existing payload so its PCM bridges to the native boundary.
       activating = true;
-      const initializing = !loop && !interactiveCanvas() && listeningPolicy === "responsive" && changingLength();
+      const nextLead = reply.status.candidate?.routeLatencyFrames / state.sampleRate;
+      const initializing = !loop && !interactiveCanvas() && listeningPolicy === "responsive"
+        && (changingLength() || (nextLead > processingLead() && nextLead + PACKET_SECONDS > RESPONSIVE));
       if (!initializing || !pending || pending.start - currentTime() >= .225) discardReserve();
       if (pending) await pending.promise;
       if (closed || state.revision !== candidate.revision || requestedMode !== "interactive") throw new SupersededError("candidate was superseded");
@@ -1085,7 +1124,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
             // On a slow start get one neighbour before starting the clock.
             // Resident replay and a stalled mid-song queue must never wait.
             if (cold && canReadAhead() && playing && generation === sourceGeneration
-                && epoch === transportEpoch && audioContext.currentTime - contextNow >= .05
+                && epoch === transportEpoch && (audioContext.currentTime - contextNow >= .05 || interactiveAhead() > RESPONSIVE)
                 && entry.end < entry.duration - 1 / state.sampleRate
                 && nativeCursor?.takeId === entry.takeId && nativeCursor.frame === Math.round(entry.end * state.sampleRate)) {
               await demand(entry.end, activeRevision, activeMode, epoch);
@@ -1182,7 +1221,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
     const loop = loopRange();
     sourceGeneration += 1;
     advanced = false;
-    pressureUntil = 0;
+    resetDelivery();
     // Keep an immediate post-seek trim on the fresh native cursor. For
     // these first two lead windows maintenance still fills all usable lead.
     const liveSeek = seekEntry && !loop && !interactiveCanvas() && scheduled.at(-1)?.entry.revision === activeRevision;

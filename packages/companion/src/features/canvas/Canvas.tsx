@@ -37,19 +37,19 @@ function time(seconds:number) {
 // Audio demand and the clock publish much more often than editor state
 // changes. Leave exact cursor updates to the meter and arrangement painters.
 type EditorState = Pick<TransportSnapshot,
-  'revision' | 'requestedRevision' | 'buildStatus' | 'liveLimit' | 'duration' | 'playing' | 'ready' | 'mode' | 'requestedMode' | 'loop' | 'status'>;
+  'revision' | 'requestedRevision' | 'buildStatus' | 'liveOverload' | 'liveLimit' | 'duration' | 'playing' | 'ready' | 'mode' | 'requestedMode' | 'loop' | 'status'>;
 function useEditorState(transport: Transport) {
   const read = useMemo(() => {
     let previous: EditorState | undefined;
     return () => {
-      const {revision, requestedRevision, buildStatus, liveLimit, duration, playing, ready, mode, requestedMode, loop, status} = transport.getSnapshot();
+      const {revision, requestedRevision, buildStatus, liveOverload, liveLimit, duration, playing, ready, mode, requestedMode, loop, status} = transport.getSnapshot();
       if (previous && previous.revision === revision && previous.duration === duration &&
-        previous.requestedRevision === requestedRevision && previous.buildStatus === buildStatus && previous.liveLimit === liveLimit &&
+        previous.requestedRevision === requestedRevision && previous.buildStatus === buildStatus && previous.liveOverload === liveOverload && previous.liveLimit === liveLimit &&
         previous.playing === playing && previous.ready === ready && previous.mode === mode &&
         previous.requestedMode === requestedMode && previous.loop === loop &&
         previous.status.kind === status.kind && previous.status.label === status.label &&
         previous.status.detail === status.detail) return previous;
-      return previous = {revision, requestedRevision, buildStatus, liveLimit, duration, playing, ready, mode, requestedMode, loop, status};
+      return previous = {revision, requestedRevision, buildStatus, liveOverload, liveLimit, duration, playing, ready, mode, requestedMode, loop, status};
     };
   }, [transport]);
   return useSyncExternalStore(transport.subscribe, read);

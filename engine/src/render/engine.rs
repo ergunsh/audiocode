@@ -5544,7 +5544,14 @@ fn prepare_processors(
     object_cache: &mut CacheContext<'_>,
     source_end: usize,
 ) -> Result<Vec<Box<dyn Processor>>> {
-    crate::dsp::graph_timing::admit_plan(plan)?;
+    use crate::dsp::processor::HistoryStorage;
+    let storage = object_cache
+        .preparation
+        .as_ref()
+        .map_or(HistoryStorage::Checkpoint, |reservation| {
+            reservation.history_storage()
+        });
+    crate::dsp::graph_timing::workspace_bytes_bound(plan, storage)?;
     let delay_state = plan
         .nodes
         .iter()
@@ -5554,8 +5561,12 @@ fn prepare_processors(
                 .checked_add(crate::dsp::delay::ring_state_bound(
                     &node.ir.parameters,
                     sample_rate,
+                    storage,
                 )?)
-                .filter(|bytes| *bytes <= crate::dsp::processor::MAX_CHECKPOINT_STATE_BYTES)
+                .filter(|bytes| {
+                    matches!(storage, HistoryStorage::Live)
+                        || *bytes <= crate::dsp::processor::MAX_CHECKPOINT_STATE_BYTES
+                })
                 .ok_or_else(|| {
                     EngineError::new(
                         "RESOURCE_LIMIT",
@@ -5564,7 +5575,10 @@ fn prepare_processors(
                 })
         })?;
     if let Some(reservation) = &mut object_cache.preparation {
-        reservation.reserve(delay_state)?;
+        match storage {
+            HistoryStorage::Live => reservation.reserve_state(delay_state)?,
+            HistoryStorage::Checkpoint => reservation.reserve(delay_state)?,
+        }
     }
     crate::dsp::stochastic_admission::Budget::default().plan(plan, sample_rate, source_end)?;
     let processors = plan
@@ -5619,10 +5633,10 @@ fn prepare_processors(
                 )?),
                 _ => None,
             };
-            factory::create(&node.ir, sample_rate, seed, sample_audio)
+            factory::create_with_storage(&node.ir, sample_rate, seed, sample_audio, storage)
         })
         .collect::<Result<Vec<_>>>()?;
-    crate::dsp::graph_timing::prepare(plan, processors, source_end)
+    crate::dsp::graph_timing::prepare(plan, processors, source_end, storage)
 }
 
 pub(crate) fn prepare_graph_execution(
@@ -5634,7 +5648,8 @@ pub(crate) fn prepare_graph_execution(
     object_cache: &mut CacheContext<'_>,
 ) -> Result<runtime::RetainedGraphExecution> {
     if let Some(reservation) = &mut object_cache.preparation {
-        let mut bytes = crate::dsp::graph_timing::workspace_bytes_bound(&plan)?;
+        let mut bytes =
+            crate::dsp::graph_timing::workspace_bytes_bound(&plan, reservation.history_storage())?;
         for node in &plan.nodes {
             // The retained execution plan and processor-owned parsed controls.
             bytes = super::preparation::add(
@@ -7858,7 +7873,12 @@ fn fresh_checkpoint_processors(
         .iter()
         .map(|node| factory::create(&node.ir, sample_rate, seed, None))
         .collect::<Result<Vec<_>>>()?;
-    crate::dsp::graph_timing::prepare(plan, processors, source_end)
+    crate::dsp::graph_timing::prepare(
+        plan,
+        processors,
+        source_end,
+        crate::dsp::processor::HistoryStorage::Checkpoint,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

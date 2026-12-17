@@ -48,7 +48,7 @@ export function evaluationPool() {
   });
   return {evaluate,snapshot:()=>({active,queued:waiting.length,highWater})};
 }
-export async function startWorkspaceServer(options:{path?:string;port?:number;open?:boolean;watchRoots?:readonly string[];prepared?:PreparedProjects;localControl?:(request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number},publish:(id:string,update:ProgressUpdate)=>SongProgress)=>Promise<void>}={}):Promise<WorkspaceServer> {
+export async function startWorkspaceServer(options:{path?:string;playbackBudgetBytes?:number;port?:number;open?:boolean;watchRoots?:readonly string[];prepared?:PreparedProjects;localControl?:(request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number},publish:(id:string,update:ProgressUpdate)=>SongProgress)=>Promise<void>}={}):Promise<WorkspaceServer> {
   const input=resolve(options.path??process.cwd()),port=options.port??0;
   if(!Number.isInteger(port)||port<0||port>65535)throw new AudioCodeError('INVALID_COMMAND','--port must be an integer from 0 through 65535');
   let catalog=await discoverWorkspace(input),catalogError:Failure|null=null,closed=false,scanning=false;
@@ -97,7 +97,8 @@ export async function startWorkspaceServer(options:{path?:string;port?:number;op
       const path=await resolveWorkspaceEntry(catalog,id);
       const roots=options.watchRoots??[],cached=await prepared.get(path,roots);
       if(closed||controller.signal.aborted||generation!==value.generation)return;
-      const settings={projectPath:path,watchRoots:roots,open:false,listenerId:value.id,mixMemory:value.mixes.project(id),signal:controller.signal,evaluate,
+      const settings={projectPath:path,watchRoots:roots,open:false,
+        ...(options.playbackBudgetBytes===undefined?{}:{playbackBudgetBytes:options.playbackBudgetBytes}),listenerId:value.id,mixMemory:value.mixes.project(id),signal:controller.signal,evaluate,
         onTake:(startedAt:number)=>{
           // A slower listener processing the same save must not erase a later update.
           const current=activity.get(id);

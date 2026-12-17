@@ -210,7 +210,7 @@ fn moving_delay_fractional_read_head_has_causal_half_sample_impulse() {
 }
 
 #[test]
-fn moving_delay_admission_rejects_oversized_motion_ring() {
+fn moving_delay_retains_raw_live_ring_while_enforcing_offline_checkpoint_bound() {
     let parameters = graph_parameters(curve(
         "ms",
         json!({
@@ -225,4 +225,10 @@ fn moving_delay_admission_rejects_oversized_motion_ring() {
         Err(error) => error,
     };
     assert_eq!(error.code, "RESOURCE_LIMIT");
+
+    let storage = super::processor::HistoryStorage::Live;
+    let bytes = super::delay::ring_state_bound(&parameters, 96_000, storage).unwrap();
+    let live = Delay::with_storage(&parameters, 96_000, storage).unwrap();
+    assert_eq!(live.prepared_state_bytes_bound().unwrap(), bytes);
+    assert_eq!(bytes, (60 * 96_000 + 2) * size_of::<[f32; 2]>() + 1024);
 }

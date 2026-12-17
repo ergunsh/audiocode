@@ -1,7 +1,7 @@
 // Exercise the real sandbox through a pointer and a keyboard edit during playback.
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {cp,mkdir,readFile,writeFile} from "node:fs/promises";
+import {cp,mkdir,readdir,readFile,writeFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
 import {startWorkspaceServer} from "../dist/dev/workspace-server.js";
@@ -27,80 +27,224 @@ async function waitFor(expr) {
 const out=resolve(".audio/verification/project-dsp");
 await mkdir(out,{recursive:true});
 
-// Follow a real save through the workspace server, bundled UI and audio clock.
-// The same tab must be able to hear all three revisions without exporting.
-async function verifyRenderedListening() {
+// Follow the bundled player from the native response to a non-silent decoded
+// source that actually ran on the Web Audio clock. A retired queue, a stale
+// request or a decoded buffer that never started cannot satisfy this check.
+const observer = "window.__productionBrowserObserver";
+const mark = () => evaluate(`${observer}.mark("edit")`);
+async function heardSince(before, mode, action) {
+  const heard=await waitFor(`(async()=>{
+    const {rows,context}=await ${observer}.snapshot();
+    const requests=rows.requests.slice(${before.requests});
+    const action=${JSON.stringify(action)};
+    const applied=requests.find(r=>action==="mix"?r.applied:r.revisionApplication);
+    const takeId=applied?.takeId??applied?.excerpt?.takeId;
+    if((action==="save"||action==="mix")&&!takeId)return;
+    for(const s of rows.schedules.slice(${before.schedules})){
+      if(s.state!=="running"||s.stopped||!s.ended||context.audioTime<s.args[0]+s.args[2]-1/context.rate)continue;
+      const d=rows.decodes.find(d=>d.id===s.decodedId);
+      if(!(d?.rms>.001&&d.peak>.01&&d.maxNativeDifference===0))continue;
+      const r=requests.find(r=>r.id===d.requestId);
+      const e=r?.excerpt;
+      if(e?.playbackMode!=="${mode}"||e.backend!=="${mode==="interactive"?"native-session":"offline-render"}"||
+          (takeId&&e.takeId!==takeId)||r.wavHash!==d.wavHash)continue;
+      if(action==="seek"&&e.startFrame!==0)continue;
+      // The first post-trim packet can still contain previously processed
+      // audio. Wait through the full downstream lead and gain transition.
+      const mix=applied?.applied;
+      const first=e.startFrame+Math.round(s.args[1]*d.rate);
+      const offset=mix?Math.max(0,mix.processingFrame+mix.transitionFrames-first)/d.rate:0;
+      if(offset>=s.args[2])continue;
+      return {revision:e.revision,take:e.takeId,latency:e.routeLatencyFrames,
+        classification:applied?.revisionApplication?.classification,
+        peak:d.peak,rms:d.rms,failures:rows.failures,
+        downstream:mix?.downstreamLatencyFrames,
+        ms:Math.round(s.at-${before.at}+1000*(s.args[0]-s.audioTime+offset))};
+    }
+  })()`);
+  assert.deepEqual(heard.failures,[]);
+  return heard;
+}
+
+// Compare scheduled coverage with elapsed audio time. Count gaps after
+// overlapping source transitions and explicit stop times have been applied.
+// Timings include browser automation and observation. The Web Audio clock
+// excludes speaker latency. A short loop replays existing buffers, so
+// generated seconds per elapsed second can fall below one without a gap.
+async function measureLive() {
+  const {seconds,generated,processing,gaps,failures,unexpected}=await evaluate(`(async()=>{
+    const {rows,context}=await ${observer}.snapshot();
+    const spans=rows.schedules.map(s=>[Math.max(s.audioTime,s.args[0]),
+      Math.min(s.args[0]+s.args[2],s.stopped?.args[0]??s.stopped?.audioTime??Infinity,context.audioTime)])
+      .filter(([a,b])=>b>a).sort(([a],[b])=>a-b);
+    const gaps=[];
+    let cursor=spans[0][0];
+    for(const [a,b] of spans){
+      if(a-cursor>1/context.rate)gaps.push(a-cursor);
+      cursor=Math.max(cursor,b);
+    }
+    if(context.audioTime-cursor>1/context.rate)gaps.push(context.audioTime-cursor);
+    const packets=rows.requests.filter(r=>r.excerpt);
+    return {seconds:(performance.now()-packets[0].submittedAt)/1000,
+      generated:packets.reduce((n,r)=>n+r.excerpt.frames/r.excerpt.sampleRate,0),
+      processing:packets.reduce((n,r)=>n+r.respondedAt-r.submittedAt,0)/1000,gaps,
+      failures:rows.failures,unexpected:rows.requests.filter(r=>r.request?.playbackMode==="offline"||r.error||r.candidateStatus?.error).length};
+  })()`);
+  assert.deepEqual(failures,[]);
+  assert.equal(unexpected,0);
+  assert(generated>0&&processing>0);
+  return {generatedSeconds:+generated.toFixed(2),wallSeconds:+seconds.toFixed(2),
+    audioPerWallSecond:+(generated/seconds).toFixed(2),audioPerRequestSecond:+(generated/processing).toFixed(2),
+    gaps:gaps.length,gapMs:Math.round(gaps.reduce((a,b)=>a+b,0)*1000)};
+}
+
+async function verifyListening(policy) {
   await using copy=await scratchDirectory(resolve(out,"listening-"));
   const path=resolve(copy.path,"song.ts");
-  const save=lookahead=>writeFile(path,`
-    import {arrange,beats,bpm,bus,compressor,dbfs,kick808,master,ms,project,projectContext,ratio,s,section} from "audiocode";
-    const arrangement=arrange(section("loop",{length:beats(4),layers:[s(kick808()).pattern("x*8").id("part")]}));
+  // Two 45 s stereo f32 delay lines exceed 32 MiB at 48 kHz, even
+  // without checkpoint overhead. Keep the offline passage short.
+  const save=(lookahead,oversized=false)=>writeFile(path,`
+    import {arrange,beats,bpm,bus,compressor,dbfs,delayFx,kick808,master,ms,norm,project,projectContext,ratio,s,section} from "audiocode";
+    const arrangement=arrange(section("loop",{length:beats(32),layers:[s(kick808()).pattern("x*8").id("part")]}));
     const dynamics=compressor({threshold:dbfs(-18),ratio:ratio(2),attack:ms(3),release:ms(40),lookahead:ms(${lookahead})});
+    const delays=Array.from({length:${oversized?2:0}},()=>delayFx({time:ms(45000),feedback:norm(.1),mix:norm(.2),maxTail:ms(10)}));
     export default project({tempo:bpm(120),arrangement,executionContext:projectContext(import.meta.url),
-      master:master({input:bus({id:"main",input:arrangement}),chain:[dynamics]})});
+      master:master({input:bus({id:"main",input:arrangement}),chain:[dynamics,...delays]})});
   `);
   await save(2);
-  session="listening-"+process.pid;
-  const server=await startWorkspaceServer({path,open:false});
-  const played=(mode,after)=>waitFor(`(async()=>{
-    const {rows}=await window.__productionBrowserObserver.snapshot();
-    const ids=new Map(rows.requests.filter(r=>r.excerpt?.playbackMode==="${mode}" &&
-      r.excerpt.revision!=="${after}" && (r.excerpt.playbackMode!=="offline" || r.excerpt.backend==="offline-render"))
-      .map(r=>[r.id,r.excerpt.revision]));
-    for (const d of rows.decodes) if(ids.has(d.requestId) && d.peak>.001 &&
-      rows.schedules.some(s=>s.decodedId===d.id && s.state==="running" && window.__productionAudioContext.currentTime>s.args[0]))
-      return ids.get(d.requestId);
-  })()`);
+  session="listening-"+policy+"-"+process.pid;
+  // Opening the folder exposes the same lane trims and stability selector
+  // used in the multi-project workspace. One listener owns all five saves.
+  const playbackBudgetBytes=32*1024*1024;
+  const server=await startWorkspaceServer({path:copy.path,open:false,playbackBudgetBytes});
+  const options='[aria-label="Playback options"]';
+  const trim='.lane-mix [role=slider][aria-label$="gain for part"]:not([data-disabled])';
   try {
     await browser("open",server.browserUrl).catch(()=>{throw Error("Could not open private player");});
-    await waitFor('document.querySelector("#play")?.disabled===false');
+    await waitFor(`document.querySelector("#play")?.disabled===false&&!!document.querySelector('${trim}')`);
+    if(policy==="stable"){
+      await browser("click",options);
+      await browser("click",'[aria-label="Listening stability"]');
+      await waitFor('document.querySelectorAll("[role=option]").length===2');
+      await browser("press","End");
+      await browser("press","Enter");
+      await browser("click",options);
+    }
     await evaluate(await readFile("scripts/production-browser-observer.js","utf8"));
+    const start=await mark();
     await browser("click","#play");
-    const first=await played("interactive","");
-    await save(60);
-    await waitFor('document.querySelector(".listening-notice button")?.textContent==="Listen to rendered audio"');
-    await browser("click",".listening-notice button");
-    const rendered=await played("offline",first);
-    assert((await evaluate('document.querySelector(".listening-notice").innerText')).includes(rendered));
-    await save(2);
-    const live=await played("interactive",first);
-    assert.notEqual(live,rendered);
-    await waitFor('!document.querySelector(".listening-notice")');
-    console.log("Compressor listening recovery passed",{first,rendered,live});
+    const first=await heardSince(start,"interactive","play");
+    assert.equal(first.latency,896); // 800 frames from the kick plus 2 ms at 48 kHz.
+    assert((await evaluate('document.querySelector(\'[aria-label="Listening stability"]\').textContent')).toLowerCase().startsWith(policy));
+    async function checkTrim({revision,take},db) {
+      await waitFor(`(async()=>{
+        const {rows,ui}=await ${observer}.snapshot();
+        return ui["playing-revision"]==="${revision}"&&!document.querySelector(".listening-notice")&&
+          document.querySelector('${trim}')?.getAttribute("aria-valuenow")==="${db}"&&
+          rows.requests.some(r=>r.takeId==="${take}"&&r.request.revision==="${revision}"&&
+            r.mixState?.adjustments.some(a=>a.id==="part"&&a.trimDb===${db}));
+      })()`);
+    }
+    async function lowerTrim(previous,db) {
+      await browser("focus",trim);
+      const before=await mark();
+      await browser("press","ArrowLeft");
+      const mixed=await heardSince(before,"interactive","mix");
+      assert.notEqual(mixed.take,previous.take);
+      assert.equal(mixed.revision,previous.revision);
+      assert.equal(mixed.downstream,previous.latency);
+      await checkTrim(mixed,db);
+      return mixed;
+    }
+    async function edit(lookahead,db) {
+      const before=await mark();
+      await save(lookahead);
+      const heard=await heardSince(before,"interactive","save");
+      assert.equal(heard.latency,800+lookahead*48);
+      await checkTrim(heard,db);
+      return heard;
+    }
+    const mixed=await lowerTrim(first,-.5);
+    const long=await edit(60,-.5);
+    const target=await evaluate('window.__audioCodePlaybackDebug.caps.aheadSeconds');
+    assert(target>=(policy==="stable" ? .35 : long.latency/48000+.1)&&target<=.35);
+    const longMix=await lowerTrim(long,-1);
+    await browser("click",options);
+    await browser("focus",'[aria-label="Seek position in seconds"]');
+    const seek=await mark();
+    await browser("press","Home");
+    const sought=await heardSince(seek,"interactive","seek");
+    assert.equal(sought.latency,long.latency);
+    await browser("press","Shift+PageUp");
+    await browser("press","Enter");
+    await waitFor('!!document.querySelector(".loop-button")');
+    const loop=await mark();
+    await waitFor(`(async()=>{
+      const {rows,context}=await ${observer}.snapshot();
+      const played=rows.schedules.slice(${loop.schedules}).filter(s=>s.decodedId&&s.ended&&!s.stopped);
+      return context.audioTime>${loop.audioTime}+.6&&played.length>=4&&
+        played.some(s=>played.filter(p=>p.decodedId===s.decodedId).length>=2);
+    })()`);
+    await browser("click",options);
+    await browser("click",".loop-button");
+    const restored=await edit(2,-1);
+    assert.equal(new Set([first.revision,long.revision,restored.revision]).size,3);
+    console.log("Live listening",{policy,target60Ms:Math.round(target*1000),firstMs:first.ms,trimMs:mixed.ms,save60Ms:long.ms,trim60Ms:longMix.ms,save2Ms:restored.ms,
+      seekMs:sought.ms,...await measureLive()});
+
+    if(policy==="responsive"){
+      const before=await mark();
+      await save(2,true);
+      await waitFor('document.querySelector(".listening-notice button")?.textContent==="Listen to rendered audio"');
+      const refused=await evaluate(`(async()=>{
+        const {rows}=await ${observer}.snapshot();
+        const r=rows.requests.slice(${before.requests}).find(r=>r.candidateStatus?.error);
+        return {revision:r?.request.revision,error:r?.candidateStatus.error};
+      })()`);
+      assert.partialDeepStrictEqual(refused.error,{code:"RESOURCE_LIMIT",details:{reason:"session-state-limit"}});
+      const {requestedBytes,limitBytes}=refused.error.details;
+      assert(limitBytes>0&&limitBytes<=playbackBudgetBytes&&requestedBytes>limitBytes);
+      assert.equal(await evaluate('document.querySelector("#playing-revision").textContent'),restored.revision);
+      const continuing=await heardSince(await mark(),"interactive","play");
+      assert.equal(continuing.take,restored.take);
+      assert.equal(continuing.revision,restored.revision);
+      const render=await mark();
+      await browser("click",".listening-notice button");
+      const rendered=await heardSince(render,"offline","render");
+      assert.equal(rendered.revision,refused.revision);
+      assert((await evaluate('document.querySelector(".listening-notice").innerText')).includes(rendered.revision));
+      assert.equal(await evaluate(`!!document.querySelector('${trim}')`),false);
+      const recover=await mark();
+      await save(2);
+      const live=await heardSince(recover,"interactive","play");
+      assert.notEqual(live.revision,restored.revision);
+      await checkTrim(live,-1);
+      const renders=resolve(copy.path,".audio","renders");
+      const manifests=(await readdir(renders)).filter(name=>name.endsWith(".manifest.json"));
+      assert(manifests.length>0);
+      for(const file of manifests)assert.equal(JSON.parse(await readFile(resolve(renders,file),"utf8")).intent,"preview");
+      console.log("State limit recovery passed",{rendered:rendered.revision,live:live.revision});
+    }
   } finally {
     await browser("close").catch(()=>{});
     await server.close();
   }
 }
-await verifyRenderedListening();
+for(const policy of ["responsive","stable"])await verifyListening(policy);
 
 async function heardRevision(mark){
-  const heard=await waitFor(`(async()=>{
-    const {rows}=await window.__productionBrowserObserver.snapshot();
-    const update=rows.requests.slice(${mark.requests}).find(r=>r.revisionApplication);
-    if(!update?.excerpt?.takeId)return;
-    const ids=new Set(rows.requests.slice(${mark.requests})
-      .filter(r=>r.excerpt?.takeId===update.excerpt.takeId).map(r=>r.id));
-    // An edit can land in a quiet gap between notes.
-    for(const d of rows.decodes){
-      if(!ids.has(d.requestId)||!(d.peak>.01&&d.rms>.001))continue;
-      const played=rows.schedules.find(s=>s.decodedId===d.id&&s.state==="running"&&
-        window.__productionAudioContext.currentTime>s.args[0]+d.length/d.rate);
-      if(played)return {classification:update.revisionApplication.classification,
-        peak:d.peak,rms:d.rms,failures:rows.failures};
-    }
-  })()`);
-  assert.deepEqual(heard.failures,[]);
-  assert(heard.peak>.01 && heard.rms>.001);
-  return heard;
+  const {classification,peak,rms,ms}=await heardSince(mark,"interactive","save");
+  return {classification,peak,rms,ms};
 }
 
 async function play(recipe,run){
   session=recipe+"-"+process.pid;
-  const copy=resolve(out,recipe+"-project");
+  // Each test captures Variation 1. Never inherit a previous session's mix
+  // or saved variations when rerunning these checks.
+  await using scratch=await scratchDirectory(resolve(out,recipe+"-project-"));
+  const copy=scratch.path;
   const source=resolve("dist/agent-docs/recipes",recipe);
   if(recipe.endsWith(".ts")){
-    await mkdir(copy,{recursive:true});
     await cp(source,resolve(copy,"song.ts"));
   }else await cp(source,copy,{recursive:true});
   const server=await startWorkspaceServer({path:resolve(copy,"song.ts"),open:false});

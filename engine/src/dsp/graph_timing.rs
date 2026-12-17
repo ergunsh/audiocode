@@ -128,7 +128,7 @@ impl Processor for TimedProcessor {
         for delay in &self.delays {
             let extra = super::processor::state_reservation(
                 delay.as_ref().map_or(0, |delay| delay.samples.len()),
-                80,
+                size_of::<[f32; 2]>(),
                 256,
             )?;
             bytes = bytes.checked_add(extra).ok_or_else(|| {
@@ -327,10 +327,13 @@ pub(crate) fn plan_timings(plan: &crate::ir::plan::ExecutionPlan) -> Result<Vec<
 /// Admit added graph timing workspaces before constructing shaper histories or
 /// fan-in rings. Existing base-rate processor storage has its own owner bounds.
 pub(crate) fn admit_plan(plan: &crate::ir::plan::ExecutionPlan) -> Result<()> {
-    workspace_bytes_bound(plan).map(|_| ())
+    workspace_bytes_bound(plan, super::processor::HistoryStorage::Checkpoint).map(|_| ())
 }
 
-pub(crate) fn workspace_bytes_bound(plan: &crate::ir::plan::ExecutionPlan) -> Result<usize> {
+pub(crate) fn workspace_bytes_bound(
+    plan: &crate::ir::plan::ExecutionPlan,
+    storage: super::processor::HistoryStorage,
+) -> Result<usize> {
     let timings = plan_timings(plan)?;
     let mut memory = plan
         .nodes
@@ -391,7 +394,10 @@ pub(crate) fn workspace_bytes_bound(plan: &crate::ir::plan::ExecutionPlan) -> Re
             }
         }
     }
-    if memory > 64 * 1024 * 1024 || state > super::processor::MAX_CHECKPOINT_STATE_BYTES {
+    if memory > 64 * 1024 * 1024
+        || (matches!(storage, super::processor::HistoryStorage::Checkpoint)
+            && state > super::processor::MAX_CHECKPOINT_STATE_BYTES)
+    {
         return Err(EngineError::new(
             "RESOURCE_LIMIT",
             "graph nonlinear/alignment storage exceeds its 64 MiB workspace or 16 MiB checkpoint bound",
@@ -407,6 +413,7 @@ pub(crate) fn prepare(
     plan: &crate::ir::plan::ExecutionPlan,
     processors: Vec<Box<dyn Processor>>,
     source_end: usize,
+    storage: super::processor::HistoryStorage,
 ) -> Result<Vec<Box<dyn Processor>>> {
     if processors.len() != plan.nodes.len() {
         return Err(EngineError::new(
@@ -414,7 +421,7 @@ pub(crate) fn prepare(
             "graph processor extent differs from its plan",
         ));
     }
-    admit_plan(plan)?;
+    workspace_bytes_bound(plan, storage)?;
     let timings = plan_timings(plan)?;
     let mut support: Vec<Option<usize>> = Vec::with_capacity(processors.len());
     let mut admitted_ends: Vec<usize> = Vec::with_capacity(processors.len());
