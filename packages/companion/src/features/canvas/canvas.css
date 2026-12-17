@@ -197,6 +197,7 @@
 /* Keep navigation and playback still as controls and takes change. */
 #ac-channel-stage,.ac,.ac .work { flex:1; display:flex; min-height:0; min-width:0 }
 #ac-channel-stage { position:relative }
+.canvas-page .listening-notice { color:var(--ink); background:var(--soft); border-bottom:1px solid var(--line) }
 #ac-channel-stage,.ac { flex-direction:column }
 .ac .work { position:relative }
 .take-line {

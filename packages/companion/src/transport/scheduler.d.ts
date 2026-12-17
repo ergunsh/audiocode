@@ -19,6 +19,7 @@ export interface TransportSnapshot {
   readonly buildStatus: string;
   readonly mode: PlaybackMode;
   readonly requestedMode: PlaybackMode;
+  readonly liveLimit?: string;
   readonly listeningPolicy?: ListeningPolicy;
   readonly loop: LoopRange | null;
   readonly ready: boolean;
@@ -35,6 +36,8 @@ export interface Transport {
   channelLevels?(): ChannelLevels | null;
   peaks?(end: number): Float32Array;
   play(): Promise<void>;
+  listenRendered?(): Promise<void>;
+  retryLive?(): Promise<void>;
   pause(): void;
   seek(position: number): Promise<void>;
   replay(): Promise<void>;

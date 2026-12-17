@@ -173,9 +173,13 @@ The default copyable prompt always uses the public GitHub skill.
 - `npm run test:engine` and `npm run test:e2e` cover additional engine and
   interaction cases independently. Both prepare their own inputs.
 
-Interactive preview has a 16 MiB session-state limit. Large scores may be
-refused or encounter playback gaps. Two fast-preview cases differ from
-their audio references. Release verification is still in progress.
+Live playback has a 16 MiB session-state limit and a 50 ms processing
+lookahead limit. If a take exceeds a live limit, choose **Listen to rendered
+audio**. This plays the authored mix with live controls disabled. It can buffer.
+You can also find it in **Playback options** to compare live mastering with
+the offline renderer. Only an explicit export writes the final WAV.
+Two legacy Fast preview cases differ from their audio references.
+Release verification is still in progress.
 Use [GitHub Issues](https://github.com/ergunsh/audiocode/issues) to report
 problems. Include the OS, Node version and a small example. Omit private
 listening links, credentials and any music you cannot share.

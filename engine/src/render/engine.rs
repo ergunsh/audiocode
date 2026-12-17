@@ -2651,9 +2651,6 @@ impl PlayableLayer {
             .map(|end| end.saturating_sub(self.program.latency_frames()))
             .or(self.program.source_end())
     }
-    fn checkpoint_state_bytes_bound(&self) -> Result<usize> {
-        self.state_bytes_bound(false)
-    }
 
     fn state_bytes_bound(&self, prepared: bool) -> Result<usize> {
         let mut binding_bytes = 0;
@@ -3461,6 +3458,17 @@ fn restore_playable_layer(
     Ok(())
 }
 
+fn layer_state_bytes_bound<'a>(
+    mut layers: impl Iterator<Item = &'a PlayableLayer>,
+    prepared: bool,
+) -> Result<usize> {
+    layers.try_fold(1024_usize, |total, layer| {
+        total
+            .checked_add(layer.state_bytes_bound(prepared)?)
+            .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "timeline state bound is too large"))
+    })
+}
+
 impl PlayableSession {
     pub(crate) fn initialize(&mut self, frame: usize) -> Result<usize> {
         let visited = self
@@ -3471,15 +3479,13 @@ impl PlayableSession {
         self.cursor = frame;
         Ok(visited)
     }
+
+    pub(crate) fn prepared_state_bytes_bound(&self) -> Result<usize> {
+        layer_state_bytes_bound(self.layers.iter(), true)
+    }
+
     pub(crate) fn checkpoint_state_bytes_bound(&self) -> Result<usize> {
-        let bytes = self.layers.iter().try_fold(1024_usize, |total, layer| {
-            total
-                .checked_add(layer.checkpoint_state_bytes_bound()?)
-                .ok_or_else(|| {
-                    EngineError::new("RESOURCE_LIMIT", "timeline state bound is too large")
-                })
-        })?;
-        Ok(bytes)
+        layer_state_bytes_bound(self.layers.iter(), false)
     }
 
     pub(crate) fn latency_frames(&self) -> usize {
@@ -3654,6 +3660,7 @@ fn instrument_voice_state_reservation(
     tempo: &TempoMap,
     sample_rate: u32,
     placement: PlayablePlacement<'_>,
+    prepared: bool,
 ) -> Result<usize> {
     let instrument = project
         .instruments
@@ -3668,6 +3675,7 @@ fn instrument_voice_state_reservation(
     let timed = schedule_placed_events(&placed, tempo, sample_rate)?;
     let slots = reachable_voice_slots(instrument, &architecture, &timed, sample_rate);
     let per_voice = match architecture {
+        VoiceTemplate::Synth(spec) if prepared => spec.prepared_voice_state_bytes()?,
         VoiceTemplate::Synth(spec) => spec.voice_state_bytes_bound()?,
         VoiceTemplate::Sample(_) => 1024,
     };
@@ -3680,6 +3688,7 @@ fn instrument_voice_state_reservation(
 pub(crate) fn playable_session_voice_state_reservation(
     project: &ProjectIr,
     sample_rate: u32,
+    prepared: bool,
 ) -> Result<usize> {
     let playable = project
         .standalone
@@ -3695,6 +3704,7 @@ pub(crate) fn playable_session_voice_state_reservation(
                 &tempo,
                 sample_rate,
                 PlayablePlacement::OneShot,
+                prepared,
             )?)
             .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "playable state is too large"))
     })
@@ -4215,17 +4225,7 @@ impl ArrangementSession {
     }
 
     pub(crate) fn prepared_state_bytes_bound(&self) -> Result<usize> {
-        let bytes =
-            self.layers
-                .iter()
-                .chain(&self.ghost_layers)
-                .try_fold(1024_usize, |total, layer| {
-                    total
-                        .checked_add(layer.state_bytes_bound(true)?)
-                        .ok_or_else(|| {
-                            EngineError::new("RESOURCE_LIMIT", "timeline state bound is too large")
-                        })
-                })?;
+        let bytes = layer_state_bytes_bound(self.layers.iter().chain(&self.ghost_layers), true)?;
         self.clips.iter().try_fold(bytes, |total, clip| {
             total
                 .checked_add(clip.execution.prepared_state_bytes_bound()?)
@@ -4241,17 +4241,7 @@ impl ArrangementSession {
     }
 
     pub(crate) fn checkpoint_state_bytes_bound(&self) -> Result<usize> {
-        let bytes =
-            self.layers
-                .iter()
-                .chain(&self.ghost_layers)
-                .try_fold(1024_usize, |total, layer| {
-                    total
-                        .checked_add(layer.checkpoint_state_bytes_bound()?)
-                        .ok_or_else(|| {
-                            EngineError::new("RESOURCE_LIMIT", "timeline state bound is too large")
-                        })
-                })?;
+        let bytes = layer_state_bytes_bound(self.layers.iter().chain(&self.ghost_layers), false)?;
         self.clips.iter().try_fold(bytes, |total, clip| {
             total
                 .checked_add(clip.execution.checkpoint_state_bytes_bound()?)
@@ -4920,6 +4910,7 @@ pub(crate) fn open_arrangement_execution(
 pub(crate) fn arrangement_session_voice_state_reservation(
     project: &ProjectIr,
     sample_rate: u32,
+    prepared: bool,
 ) -> Result<usize> {
     let arrangement = project
         .arrangements
@@ -4967,6 +4958,7 @@ pub(crate) fn arrangement_session_voice_state_reservation(
                         &source.cycle_beats.denominator,
                     )?,
                 },
+                prepared,
             )?;
             total = total.checked_add(voices).ok_or_else(|| {
                 EngineError::new("RESOURCE_LIMIT", "arrangement voice extent is too large")
@@ -4999,6 +4991,7 @@ pub(crate) fn arrangement_session_voice_state_reservation(
                     )?,
                     frames: ghost_frames,
                 },
+                prepared,
             )?;
             total = total.checked_add(voices).ok_or_else(|| {
                 EngineError::new("RESOURCE_LIMIT", "arrangement voice extent is too large")

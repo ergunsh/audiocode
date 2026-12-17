@@ -189,11 +189,11 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
     assert.equal(mismatchedProfile.status, 400);
     assert.equal(((await mismatchedProfile.json()) as { error: { code: string } }).error.code, "INVALID_PLAYBACK_PROFILE");
 
-    const demand = async (startSeconds = 0.01, endSeconds = 0.03) => {
+    const demand = async (startSeconds = 0.01, endSeconds = 0.03, offline = false) => {
       const response = await fetch(`${origin}/api/excerpts`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...EXACT_REQUEST, startSeconds, endSeconds, requestId: "test-request" }),
+        body: JSON.stringify({ ...EXACT_REQUEST, startSeconds, endSeconds, requestId: "test-request", ...(offline && {offline}) }),
       });
       assert.equal(response.status, 200);
       return await response.json() as { excerpt: {
@@ -202,6 +202,7 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
         startFrame: number;
         endFrame: number;
         cached: boolean;
+        backend: string;
         playbackMode: string;
         playbackProfile: string;
         profileHash: string;
@@ -219,6 +220,11 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
     assert.equal(wav.toString("ascii", 0, 4), "RIFF");
     assert.equal(wav.readUInt32LE(40) / 8, 960, "stereo f32 WAV contains the exact requested frame count");
     assert.equal((await demand()).excerpt.cached, true, "same exact range is a verified zero-DSP render hit");
+    assert.equal(first.excerpt.backend, "native-session");
+    const forced = await demand(0.01, 0.03, true);
+    assert.equal(forced.excerpt.backend, "exact-render", "a rendered listen bypasses a cached native excerpt");
+    const rendered = await fetch(`${origin}${forced.excerpt.url}`, {headers});
+    assert.deepEqual(Buffer.from(await rendered.arrayBuffer()), wav);
     const fastResponse = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
@@ -645,6 +651,125 @@ test("Interactive counts live delay and reverb buffers while checkpoint playback
     const large = await prepare(23_000, 23_000);
     await assert.rejects(() => NativeDevSession.open(large, 48000, "interactive"), exceedsSessionStateLimit);
   } finally { await rm(root, {recursive: true, force: true}); }
+});
+
+test("Interactive budgets standalone layers and voice pools by their live state", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-standalone-state-"));
+  const voice = subtractive({
+    oscillators: [{wave: "sine"}, {wave: "triangle"}, {wave: "saw"}, {wave: "square"}],
+    filter: {cutoff: hz(900), resonance: norm(.1)},
+    ampEnvelope: env.adsr({attack: ms(2), decay: ms(20), sustain: norm(.7), release: ms(4000)}),
+  });
+  const prepare = async (count: number, voices: number) => {
+    const instrument = voice.voices(voices);
+    const layers = Array.from({length: count}, (_, i) =>
+      s(instrument).pattern(voices === 1 ? "x ~ ~ ~" : `x*${voices}`).gain(dB(-80)).id(`part-${i}`));
+    return (await prepareProject(standalone(layers, {tempo: bpm(120), executionContext: {projectRoot: root}}))).prepared;
+  };
+  try {
+    // Many independent layers exercise final admission. Overlapping releases
+    // in a few layers would already exceed the serialized voice preflight.
+    for (const [layers, voices] of [[2200, 1], [4, 900]] as const) {
+      const prepared = await prepare(layers, voices);
+      if (voices > 1) {
+        await assert.rejects(() => NativeDevSession.open(prepared, 48000, "fast"), {
+          code: "RESOURCE_LIMIT", message: /voice state reservation/, details: {reason: "session-state-limit"},
+        });
+      }
+      const session = await NativeDevSession.open(prepared, 48000, "interactive");
+      try {
+        assert.ok(session.opened.completeStateBytesBound < 16 * 1024 * 1024);
+        const first = await session.advanceFrames(0, 512);
+        assert.ok(first.bytes.subarray(44).some(byte => byte !== 0));
+        await session.seekFrames(0);
+        assert.deepEqual((await session.advanceFrames(0, 512)).bytes, first.bytes);
+      } finally { await session.close(); }
+    }
+    const oversized = await prepare(2800, 1);
+    await assert.rejects(() => NativeDevSession.open(oversized, 48000, "interactive"), exceedsSessionStateLimit);
+  } finally { await rm(root, {recursive: true, force: true}); }
+});
+
+test("Interactive keeps the last take through excessive compressor lookahead and resumes after rendered listening", async t => {
+  const {resolveProject} = await import("../packages/sdk/src/project-loader.js");
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-compressor-limit-"));
+  const projectPath = resolve(root, "song.ts");
+  const sdk = new URL("../packages/sdk/src/index.js", import.meta.url).href;
+  const save = (lookahead: number) => writeFile(projectPath, `
+    import {arrange, beats, bpm, bus, compressor, dbfs, kick808, master, ms, project, ratio, s, section} from ${JSON.stringify(sdk)};
+    const arrangement = arrange(section("loop", {length: beats(4), layers: [s(kick808()).pattern("x ~ ~ ~").id("part")]}));
+    export default project({tempo: bpm(120), arrangement,
+      master: master({input: bus({id: "main", input: arrangement}), chain: [
+        compressor({threshold: dbfs(-18), ratio: ratio(2), attack: ms(3), release: ms(40), lookahead: ms(${lookahead})}),
+      ]}),
+    });
+  `);
+  const reference = async () => {
+    const {project} = await resolveProject(projectPath);
+    const offline = await render(project, "master", {sampleRate: 48000, intent: "preview", encoding: "wav-f32"});
+    return (await readFile(offline.path)).subarray(44);
+  };
+  await save(2);
+  const server = await startDevServer({projectPath, open: false});
+  t.after(async () => { await server.close(); await rm(root, {recursive: true, force: true}); });
+  const {origin, headers} = await authenticate(server.browserUrl);
+  const post = async (path: string, body: object, expected = 200) => {
+    const response = await fetch(origin + path, {method: "POST", headers: {...headers, "Content-Type": "application/json"},
+      body: JSON.stringify({clientId: "listener", ...body})});
+    const result = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(result));
+    return result;
+  };
+  const play = async (revision: unknown, startSeconds = 0, offline = false) => {
+    const mode = offline ? {...EXACT_REQUEST, offline} : {playbackMode: "interactive", playbackProfile: "interactive-audition-v3"};
+    const {excerpt} = await post("/api/excerpts", {...mode, revision, startSeconds, ...(offline && {endSeconds: .075})});
+    assert.equal(excerpt.revision, revision);
+    assert.equal(excerpt.backend, offline ? "exact-render" : "native-session");
+    const audio = await fetch(origin + excerpt.url, {headers});
+    assert.equal(audio.status, 200);
+    return {take: excerpt.takeId, pcm: Buffer.from(await audio.arrayBuffer()).subarray(44)};
+  };
+  const edit = async (lookahead: number, previous: unknown) => {
+    await save(lookahead);
+    return waitForStableState(origin, headers, state => state.buildStatus === "ready" && state.revision !== previous,
+      `${lookahead} ms compressor lookahead`);
+  };
+
+  const original = await devState(origin, headers);
+  const short = await reference();
+  const first = await play(original.revision);
+  assert.deepEqual(first.pcm, short.subarray(0, 3600 * 8));
+  const changed = await edit(60, original.revision);
+  const failure = {code: "RESOURCE_LIMIT", details: {reason: "session-latency-limit"}};
+  const refusal = await post("/api/mix", {action: "state", revision: changed.revision,
+    projectHash: changed.projectHash, clientId: "new-listener"}, 413);
+  assert.partialDeepStrictEqual(refusal.error, failure);
+
+  const candidate = (action: string) => post("/api/candidate", {revision: changed.revision, action});
+  let {status} = await candidate("prepare");
+  for (let attempt = 0; status.state === "preparing" && attempt < 200; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    status = (await candidate("status")).status;
+  }
+  assert.equal(status.state, "failed");
+  assert.partialDeepStrictEqual(status.error, failure);
+  const next = await play(original.revision, .075);
+  assert.equal(next.take, first.take);
+  assert.deepEqual(next.pcm, short.subarray(3600 * 8, 8400 * 8));
+
+  const rendered = await play(changed.revision, 0, true);
+  assert.equal(rendered.take, null);
+  assert.ok(rendered.pcm.some(byte => byte !== 0));
+  assert.notDeepEqual(rendered.pcm, first.pcm);
+  assert.deepEqual(rendered.pcm, (await reference()).subarray(0, 3600 * 8));
+  const restored = await edit(2, changed.revision);
+  assert.deepEqual((await play(restored.revision)).pcm, first.pcm);
+  const renders = resolve(root, ".audio", "renders");
+  const manifests = (await readdir(renders)).filter(name => name.endsWith(".manifest.json"));
+  assert.ok(manifests.length > 0);
+  for (const name of manifests) {
+    assert.equal(JSON.parse(await readFile(resolve(renders, name), "utf8")).intent, "preview");
+  }
 });
 
 test("Interactive live-state admission does not charge unused serialized synth checkpoints", async () => {

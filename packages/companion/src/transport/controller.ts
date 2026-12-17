@@ -111,6 +111,8 @@ export function startSession(domains: Domains):CompanionSession {
   },25);
   return {ready,getSnapshot:state.getSnapshot,subscribe:state.subscribe,currentTime:()=>active?.currentTime()??0,
     channelLevels:()=>active?.channelLevels?.()??null,
+    listenRendered:async()=>{await active?.listenRendered?.();},
+    retryLive:async()=>{await active?.retryLive?.();},
     peaks:end=>active?.peaks?.(end)??new Float32Array(),
     play:async()=>{await active?.play();},pause:()=>active?.pause(),seek:async position=>{await active?.seek(position);},replay:async()=>{await active?.replay();},
     setMix:(target,patch)=>mix?.update(target,patch),setSolos:targets=>mix?.setSolos(targets),

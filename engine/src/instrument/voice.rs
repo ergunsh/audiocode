@@ -358,6 +358,27 @@ impl SubtractiveSpec {
         stochastic::Plan::prepare(roots)
     }
 
+    /// Reserve one live slot before allocating the pool. Final admission
+    /// checks actual capacities, event bindings and alignment as well.
+    pub(crate) fn prepared_voice_state_bytes(&self) -> Result<usize> {
+        use crate::render::preparation::{add, multiply};
+        let bytes = add(size_of::<Voice>(), self.stochastic_plan()?.state_bytes()?)?;
+        let bytes = add(
+            bytes,
+            multiply(self.oscillators.len(), size_of::<OscillatorState>())?,
+        )?;
+        let bytes = if let Some(graph) = &self.graph {
+            add(bytes, graph.voice_state_bytes()?)?
+        } else {
+            bytes
+        };
+        if self.nonlinear_latency_frames() > 0 {
+            add(bytes, super::nonlinear::STATE_BYTES_BOUND)
+        } else {
+            Ok(bytes)
+        }
+    }
+
     /// Fixed per-slot checkpoint reservation, available before allocating the
     /// voice pool. Event bindings and program alignment are added by the owner.
     pub(crate) fn voice_state_bytes_bound(&self) -> Result<usize> {

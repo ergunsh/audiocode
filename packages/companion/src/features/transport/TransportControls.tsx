@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { PositionSlider } from './LoopSelection';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Domains } from '@/state/domains';
-import type { Transport, PlaybackMode, ListeningPolicy } from '@/transport/scheduler.js';
+import type { Transport, TransportSnapshot, ListeningPolicy } from '@/transport/scheduler.js';
 export const formatTime = (seconds: number) => {
   const ticks=Math.round(seconds*100);
   return `${Math.floor(ticks/6000).toString().padStart(2,'0')}:${((ticks%6000)/100).toFixed(2).padStart(5,'0')}`;
@@ -28,8 +28,26 @@ export function TransportControls({transport,domains,children,fixedMode=false}: 
       {children}
       <PlaybackOptions transport={transport} fixedMode={fixedMode}/>
     </div>
+    {!fixedMode&&<ListeningNotice state={state} transport={transport}/>}
     {(state.buildStatus==='error'||state.status.kind==='error')&&<p className="transport-alert" role="alert">{state.status.label} · {state.status.detail}</p>}
   </section>;
+}
+
+export function ListeningNotice({state,transport}:{state:Pick<TransportSnapshot,'revision'|'requestedRevision'|'mode'|'requestedMode'|'liveLimit'|'buildStatus'|'status'>;transport:Transport}) {
+  const rendered=state.mode==='exact';
+  const pending=state.requestedMode==='exact' && (!rendered || state.revision!==state.requestedRevision);
+  if(!rendered&&!state.liveLimit&&!pending)return null;
+  const failed=state.status.kind==='error';
+  return <div role="status" className="listening-notice">
+    {pending&&!failed ? <span>Rendering {state.requestedRevision}…</span> : <>
+      {rendered&&<span>Rendered audio · {state.revision}. Live controls and temporary mix changes are off.</span>}
+      {state.liveLimit&&(!rendered||state.revision!==state.requestedRevision||state.requestedMode==='interactive')&&<>
+        <span>Live playback unavailable for {state.requestedRevision}. {state.liveLimit}</span>
+        {(!rendered||state.revision!==state.requestedRevision)&&<button onClick={()=>void transport.listenRendered?.()}>Listen to rendered audio</button>}
+      </>}
+      {rendered&&state.buildStatus==='ready'&&<button onClick={()=>void transport.retryLive?.()}>Retry live playback</button>}
+    </>}
+  </div>;
 }
 
 const noClock = () => () => {};
@@ -42,9 +60,10 @@ export function PlaybackOptions({transport,fixedMode=false}:{transport:Transport
       <details className="playback-options" onToggle={event=>setOpen(event.currentTarget.open)}><summary aria-label="Playback options"><Ellipsis/></summary><div className="playback-options-panel">
         <div className="transport-option-actions"><Button size="sm" variant="ghost" aria-label="Replay audition" title="Replay from the last audition start or loop start" disabled={!state.ready} onClick={() => void transport.replay()}><RotateCcw/>Replay audition</Button><Button variant="ghost" size="sm" aria-label="Rebuild project" onClick={() => void transport.rebuild()}><RefreshCw/>Rebuild</Button></div>
         {!fixedMode&&<>
-        <Select value={state.requestedMode} onValueChange={value => transport.selectMode(value as PlaybackMode)}><SelectTrigger aria-label="Playback mode"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="interactive">Interactive</SelectItem><SelectItem value="exact">Exact</SelectItem><SelectItem value="fast">Fast</SelectItem></SelectContent></Select>
-        <Select value={state.listeningPolicy ?? 'responsive'} disabled={!state.ready || state.playing} onValueChange={value => transport.selectListeningPolicy?.(value as ListeningPolicy)}><SelectTrigger aria-label="Listening stability"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="responsive">Responsive (150 ms)</SelectItem><SelectItem value="stable">Stable (350 ms)</SelectItem></SelectContent></Select>
-        <p className="transport-footnote">{state.playing ? 'Pause to change listening stability.' : 'Stable helps prevent interruptions; live edits and mix changes may take up to 200 ms longer.'}</p>
+        {state.mode==='interactive'&&state.requestedMode==='interactive'&&state.buildStatus==='ready'&&!state.liveLimit&&state.status.kind!=='error'&&transport.listenRendered&&
+          <Button size="sm" variant="ghost" onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');void transport.listenRendered?.();}}>Listen to rendered audio</Button>}
+        <Select value={state.listeningPolicy ?? 'responsive'} disabled={!state.ready || state.playing || state.mode!=='interactive'} onValueChange={value => transport.selectListeningPolicy?.(value as ListeningPolicy)}><SelectTrigger aria-label="Listening stability"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="responsive">Responsive (150 ms)</SelectItem><SelectItem value="stable">Stable (350 ms)</SelectItem></SelectContent></Select>
+        <p className="transport-footnote">{state.mode!=='interactive' ? 'Listening stability applies to live playback.' : state.playing ? 'Pause to change listening stability.' : 'Stable helps prevent interruptions. Live edits and mix changes may take up to 200 ms longer.'}</p>
         </>}
         <div className="seek-row">
           <PositionSlider className="position-track" state={state} transport={transport} end={state.duration} label="Seek position in seconds">
@@ -52,7 +71,7 @@ export function PlaybackOptions({transport,fixedMode=false}:{transport:Transport
           </PositionSlider>
         </div>
         <div className="status-row"><div role="status" aria-live="polite"><strong id="status-label">{state.status.label}</strong><span id="status-detail">{state.status.detail}</span></div></div>
-        <div className="transport-footnote">{state.projectPath} <span id="playing-revision">{state.revision}</span><span id="playing-mode">{state.mode === 'interactive' ? 'Interactive · approximate transport state' : state.mode === 'exact' ? 'Exact playback' : 'Fast · approximate mastering'}</span></div>
+        <div className="transport-footnote">{state.projectPath} <span id="playing-revision">{state.revision}</span><span id="playing-mode">{state.mode === 'interactive' ? 'Live mastering and seeks can differ from export. Rendered audio uses the authored mix without live controls.' : 'Rendered audio'}</span></div>
       </div></details>
   );
 }

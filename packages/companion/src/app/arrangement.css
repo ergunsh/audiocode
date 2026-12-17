@@ -84,6 +84,8 @@ body{font-family:ACGeist,sans-serif}
   font:13px/1.5 ACGeist,sans-serif;box-shadow:0 8px 26px #0002;
 }
 .playback-options-panel [role=combobox]{width:100%;margin-bottom:6px}
+.listening-notice{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 12px;padding:8px 14px;background:var(--secondary);font-size:13px;overflow-wrap:anywhere}
+.listening-notice button{text-decoration:underline;text-underline-offset:3px;font-weight:600;cursor:pointer}
 .playback-options-panel .transport-footnote{font-size:12px;line-height:1.55;overflow-wrap:anywhere;white-space:normal}
 
 /* The ruler, channel controls and canvas use the same measured column. */

@@ -4,7 +4,7 @@ import {followLoop,type SongClock} from './loop';
 import {VisualProvider,visualLanes} from './Visuals';
 import {useWaveformLoop} from './WaveformLoop';
 import { ArrangementView } from '@/features/arrangement/ArrangementView';
-import { PlaybackOptions } from '@/features/transport/TransportControls';
+import { ListeningNotice, PlaybackOptions } from '@/features/transport/TransportControls';
 import { songName } from '@/data/song';
 import { Check, ChevronDown, History as HistoryIcon, Grid2X2, Repeat2, RotateCcw, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
 import { type ComponentProps, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -37,18 +37,19 @@ function time(seconds:number) {
 // Audio demand and the clock publish much more often than editor state
 // changes. Leave exact cursor updates to the meter and arrangement painters.
 type EditorState = Pick<TransportSnapshot,
-  'revision' | 'duration' | 'playing' | 'ready' | 'mode' | 'requestedMode' | 'loop' | 'status'>;
+  'revision' | 'requestedRevision' | 'buildStatus' | 'liveLimit' | 'duration' | 'playing' | 'ready' | 'mode' | 'requestedMode' | 'loop' | 'status'>;
 function useEditorState(transport: Transport) {
   const read = useMemo(() => {
     let previous: EditorState | undefined;
     return () => {
-      const {revision, duration, playing, ready, mode, requestedMode, loop, status} = transport.getSnapshot();
+      const {revision, requestedRevision, buildStatus, liveLimit, duration, playing, ready, mode, requestedMode, loop, status} = transport.getSnapshot();
       if (previous && previous.revision === revision && previous.duration === duration &&
+        previous.requestedRevision === requestedRevision && previous.buildStatus === buildStatus && previous.liveLimit === liveLimit &&
         previous.playing === playing && previous.ready === ready && previous.mode === mode &&
         previous.requestedMode === requestedMode && previous.loop === loop &&
         previous.status.kind === status.kind && previous.status.label === status.label &&
         previous.status.detail === status.detail) return previous;
-      return previous = {revision, duration, playing, ready, mode, requestedMode, loop, status};
+      return previous = {revision, requestedRevision, buildStatus, liveLimit, duration, playing, ready, mode, requestedMode, loop, status};
     };
   }, [transport]);
   return useSyncExternalStore(transport.subscribe, read);
@@ -116,7 +117,7 @@ export default function Canvas(props:Props) {
   const [expanded,setExpanded]=useState(true);
   const playable=useSyncExternalStore(props.transport.subscribe,()=>{
     const player=props.transport.getSnapshot();
-    return player.ready&&player.revision===props.source.revision;
+    return player.ready&&player.revision===props.source.revision&&(!player.liveLimit||player.mode==='exact');
   });
   const activity=useSongActivity(props.source,props.progress,playable);
   return <Editor key={props.source.canvas?.session} {...props} prior={prior}
@@ -144,7 +145,11 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
   useEffect(()=>{if(model.status==='ready'&&model.value.revision===player.revision)setClock(readClock(domains));},[domains,model,player.revision]);
   const end=Math.min(clock?.end || player.duration,player.duration)||source.durationSeconds;
   const active=player.revision===source.revision;
-  const edit=useAudition(base,source,active && mix.status!=='pending' && mix.status!=='loading');
+  const interactive=player.mode==='interactive'&&player.requestedMode==='interactive'&&!player.liveLimit;
+  const edit=useAudition(base,source,interactive && active && mix.status!=='pending' && mix.status!=='loading');
+  // The listener must be able to leave a historical take that exceeds a
+  // live limit, even though its variation editor cannot accept changes.
+  const canReturn=edit.ready||(!interactive&&!edit.submitting&&source.buildStatus==='ready');
   const parts=useMemo(()=>{
     const labels=new Map(edit.controls.flatMap(c=>c.kind?[[mixKey({id:c.id,kind:c.kind}),c.label] as const]:[]));
     const nodes=new Map(clock?.parts.nodes.map(node=>[node.key,node]));
@@ -156,7 +161,6 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
     return layers;
   },[edit.controls,clock]);
   const labels=useMemo(()=>new Map(parts.map(part=>[mixKey(part),part.label])),[parts]);
-  const interactive=player.mode==='interactive'&&player.requestedMode==='interactive';
   const solo=useSolo(transport,mix,labels,interactive,!active||edit.submitting);
   const mixLabel=solo.selected.length
     ? solo.selected.map(row=>labels.get(mixKey(row))??row.id).join(', ')+' soloed'
@@ -169,7 +173,8 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
     <span title={mixLabel}>{solo.selected.length>1 ? `${solo.selected.length} soloed` : mixLabel}</span>
   </div>;
   const grid=clock?.grid?.status==='ready'?clock.grid.value.bars:undefined;
-  const problem=source.buildError?.message || edit.failure || mix.error || (player.status.kind==='error'?player.status.detail:null);
+  const problem=source.buildError?.message || edit.failure || (mix.error!==player.liveLimit&&mix.error)
+    || (player.status.kind==='error'&&!(player.liveLimit&&player.status.detail.startsWith(player.liveLimit))?player.status.detail:null);
   const activity=problem?null:notice;
   const busy=activity?.label==='Working'||activity?.label==='Updating';
   const showDetail=activity?expanded:!!source.takeNote;
@@ -269,7 +274,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
       <div className="song-tools">
         {hasHistory&&<button type="button" className="history-toggle" title="History" aria-label="History"
           aria-pressed={!map&&inHistory} ref={historyButton}
-          disabled={(!inHistory&&held)||(!edit.ready&&(!inHistory||!!source.comparing))}
+          disabled={inHistory ? !!source.comparing&&!canReturn : held||!edit.ready}
           onClick={()=>void toggleHistory()}><HistoryIcon/><span>History</span></button>}
         <Preview open={open} setOpen={setOpen} transport={transport} mix={mix} layers={parts} revision={clock?.model.revision}
           sections={clock?.sections??[]} grid={grid} rate={clock?.sampleRate??source.sampleRate}
@@ -277,13 +282,14 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
       </div>
     </header>
     <div id="ac-channel-stage">
+      <ListeningNotice state={player} transport={transport}/>
       <span className="sr-only" aria-live="polite">{solo.adjusted&&mixLabel}</span>
       {held||source.comparing?<div className="take-line" role="status">
         {held?<><strong>New take ready</strong>{source.incoming}
           <span>Save any variation you want before switching.</span><button onClick={()=>void edit.take('open')}>Open new take</button></>:
           <><strong>{selected?.label??'Previous take'}</strong>
             <span>Listening only</span>
-            {map&&<button disabled={!edit.ready} onClick={async()=>{if(await edit.take('current'))setBrowsing(false);}}>Back to current</button>}
+            {map&&<button disabled={!canReturn} onClick={async()=>{if(await edit.take('current'))setBrowsing(false);}}>Back to current</button>}
           </>}
       </div>:<div className="progress-row" data-open={showDetail}>
         <div className="progress-clip">
@@ -298,13 +304,13 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
         <div className="work">
           {map?<div className="song-map"><ArrangementView domains={domains} transport={transport} retry={retry}
             song={{labels,select:()=>setOpen(false),mixNotice}}/></div>:
-          inHistory?<History source={source} edit={edit} close={closeHistory}/>:
+          inHistory?<History source={source} edit={edit} canReturn={canReturn} close={closeHistory}/>:
           snapshot?<SoloContext.Provider value={solo.context}>
             <VisualProvider domains={domains} waveform={waveform} model={active&&clock?.model.revision===player.revision?clock.model:undefined}
               layout={snapshot.layout} base={base} transport={transport} notes={notes} ready={edit.ready&&!problem}>
             <PlayingSurface transport={transport} grid={grid} sampleRate={source.sampleRate} end={end}
-              edit={edit} snapshot={snapshot} held={held}
-              blocked={!!problem} passage={passage}/>
+              edit={edit} snapshot={snapshot} held={held||!interactive}
+              blocked={!!problem||!interactive} passage={passage}/>
             </VisualProvider>
           </SoloContext.Provider>:
           <div className="slot">

@@ -1,6 +1,6 @@
 # Simplify playback and rendering to two paths
 
-**Backlog · Proposed 16 December 2026**
+**Progress · 17 December 2026**
 
 Give listeners one Play button in Companion. Use the offline renderer for the finished track and for accurate comparisons. Keep custom Rust effects available in both paths.
 
@@ -11,7 +11,7 @@ Give listeners one Play button in Companion. Use the offline renderer for the fi
 
 ## Why this matters
 
-Companion currently offers Interactive, Fast and Exact. Removing the picker today would leave some valid songs without a way to play. The [product debt audit](product-debt-audit.md) found that a master compressor with 60 ms of lookahead worked in Fast and offline but exceeded Interactive’s 50 ms limit. Live limiter output can also differ from the finished render.
+Companion now starts live playback with **Play**. **Listen to rendered audio** requests the authored master in bounded offline excerpts, even for scores eligible for native Exact. The server still accepts older Fast and Exact session requests. The [product debt audit](product-debt-audit.md) found that a master compressor with 60 ms of lookahead worked in Fast and offline but exceeded Interactive’s 50 ms limit. Live limiter output can also differ from the finished render.
 
 The [custom DSP experiment](../../consumer/topics/dsp.md) merged in `5bdfec7`. Its WebAssembly processors run inside the native engine. The standalone browser studio at `/play/` compiles the entire engine to WebAssembly. These uses can evolve independently.
 
@@ -21,26 +21,26 @@ Land each step separately. Verify that every supported score has a listening pat
 
 ### 1. Establish coverage for both paths
 
-- [ ] Reproduce the 2 ms and 60 ms compressor cases at 48 kHz in the [playback tests](../../tests/dev.test.ts). Cover a genuine state-limit rejection and the false rejection of standalone layers documented in the audit.
-- [ ] Extend the [DSP checks](../../scripts/verify-project-dsp.mjs) to exercise uneven Interactive blocks at 44.1, 48 and 96 kHz. Verify seek resets, state preservation across parameter edits, independent effect instances and offline range and tail accuracy.
+- [x] Reproduce the 2 ms and 60 ms compressor cases at 48 kHz in the [playback tests](../../tests/dev.test.ts). Cover a genuine state-limit rejection and the false rejection of standalone layers documented in the audit.
+- [x] Extend the [DSP checks](../../scripts/verify-project-dsp.mjs) to exercise uneven Interactive blocks at 44.1, 48 and 96 kHz. Verify seek resets, state preservation across parameter edits, independent effect instances and offline range and tail accuracy.
 
 ### 2. Make Interactive reliable and provide offline listening
 
-- [ ] Charge standalone layers for live memory while preserving real resource limits. Keep Responsive and Stable as buffering preferences.
-- [ ] When a valid revision exceeds a known live limit, offer **Listen to rendered audio**. Use the offline master or selected passage, identify the revision and explain that live controls and temporary mix changes are unavailable.
-- [ ] Preserve the last playable take after a failed save. Surface unrelated errors, allow retry after an edit and keep export an explicit action.
+- [x] Charge standalone layers for live memory while preserving real resource limits. Keep Responsive and Stable as buffering preferences.
+- [x] When a valid revision exceeds a known live limit, offer **Listen to rendered audio**. Use the offline master or selected passage, identify the revision and explain that live controls and temporary mix changes are unavailable.
+- [x] Preserve the last playable take after a failed save. Surface unrelated errors, allow retry after an edit and keep export an explicit action.
 
-**First acceptance test** — Play the 2 ms score, change the lookahead to 60 ms and listen to the rendered revision with the compressor intact. Restore 2 ms and resume Interactive playback. Verify that no final export was created.
+Run `npm run test:focus -- dev -t "compressor lookahead"` to check the 2 → 60 → 2 ms transition, PCM equality and absence of an export. The [Chromium test](../../scripts/verify-project-panel.mjs) in `npm run test:dsp` verifies that the same tab plays all three revisions.
 
 ### 3. Retire Fast and native Exact sessions
 
-- [ ] Move remaining audio assertions to Interactive or offline tests. Remove the picker, mode switching, redundant scheduling and session-only checkpoint and reuse code.
+- [ ] Move remaining audio assertions to Interactive or offline tests. Remove legacy mode switching, redundant scheduling and session-only checkpoint and reuse code.
 - [ ] Keep live effect state, revision migration, offline range checkpoints and cleanup of old cache entries. Update the [scheduler](../../packages/companion/src/transport/scheduler.js), [server](../../packages/sdk/src/dev/server.ts), [native session](../../engine/src/dev_session.rs), protocol versions and [playback guide](../../consumer/topics/dev.md) together.
 
 ### 4. Simplify the offline API
 
 - [ ] Consolidate overlapping preview, analysis, inspection and export options through compatible aliases. Keep measurement detail, output encoding, clip stretch quality and export ceiling enforcement explicit.
-- [ ] Verify existing projects, generated scripts, manifests and cache identities. Reject invalid CLI options before rendering.
+- [ ] Verify existing projects, generated scripts, manifests and cache identities. The [render parser](../../packages/sdk/src/cli-render.ts) now rejects invalid CLI options before loading the score.
 
 ### 5. Make the browser studio an optional website build
 

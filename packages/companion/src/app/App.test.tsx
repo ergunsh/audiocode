@@ -246,3 +246,28 @@ test('clock ticks update the song timer and scrubber without refreshing the edit
   view.unmount();
   expect(f.listeners.size).toBe(0);
 });
+
+test('Canvas offers a revision-specific rendered listen, locks edits and lets the listener retry live playback',async()=>{
+  const f=fixture(), user=userEvent.setup();
+  f.transport.listenRendered=vi.fn(async()=>{});
+  f.transport.retryLive=vi.fn(async()=>{});
+  f.domains.acceptAuthored({...authored,canvas:{
+    session:'session-1',sourceHash:'hash',initial:{tone:1},values:{tone:1},kept:{},
+    controls:[{type:'Choice',kind:'bus',id:'keys',label:'Keys',title:'Choose the keys',key:'tone',options:['Soft','Bright']}]
+  }});
+  f.update({liveLimit:'Interactive algorithmic lead exceeds 50 ms',playing:false});
+  const view=render(<App domains={f.domains} transport={f.transport}/>);
+  await user.click(await screen.findByRole('button',{name:'Listen to rendered audio'}));
+  expect(f.transport.listenRendered).toHaveBeenCalledOnce();
+  act(()=>f.update({mode:'exact',requestedMode:'exact',playing:true}));
+  expect(screen.getByText(/Rendered audio · revision-1/)).toHaveTextContent('Live controls and temporary mix changes are off');
+  expect(view.container.querySelector('.composition')).toHaveAttribute('inert');
+  expect(screen.getByRole('button',{name:'Save variation'})).toBeDisabled();
+  await user.click(screen.getByRole('button',{name:'Retry live playback'}));
+  expect(f.transport.retryLive).toHaveBeenCalledOnce();
+  act(()=>f.update({mode:'interactive',requestedMode:'interactive',liveLimit:undefined}));
+  expect(view.container.querySelector('.composition')).not.toHaveAttribute('inert');
+  await user.click(screen.getByLabelText('Playback options'));
+  expect(screen.queryByLabelText('Playback mode')).toBeNull();
+  expect(screen.getByRole('button',{name:'Listen to rendered audio'})).toBeVisible();
+});

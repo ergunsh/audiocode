@@ -151,44 +151,43 @@ try {
       assert((await fast.advanceFrames(sampleRate,sampleRate+375)).bytes.subarray(44)
         .equals(full.data.subarray(8*sampleRate,8*(sampleRate+375))));
     } finally {await fast.close();}
-    console.log("exact, range, warm, tail, irregular playback and checkpoint",sampleRate);
+    // One definition reused at two positions must have distinct delay memory.
+    const instance=fx(.5);
+    const twice=await render(score([instance,instance]),{sampleRate});
+    for(let i=2;i<dry.frames;i++)assert.equal(twice.pcm[0][i],Math.fround(dry.pcm[0][i-2]*.25));
+
+    const live=await NativeDevSession.open(prepared,sampleRate,"interactive");
+    try{
+      const bound=live.opened.effectStateBytesBound;
+      assert(bound>=pageBytes && bound<2*pageBytes,"live playback counts raw guest memory once");
+      const reference=full;
+      for(const [start,end] of [[0,1],[1,128],[128,512],[512,1765],[1765,2459]]){
+        const block=await live.advanceFrames(start,end);
+        assert(block.bytes.subarray(44).equals(reference.data.subarray(8*start,8*end)));
+      }
+      await live.seekFrames(0);
+      const replay=await live.advanceFrames(0,512);
+      assert(replay.bytes.subarray(44).equals(reference.data.subarray(0,8*512)),"seek resets guest memory");
+      const next=await prepareProject(score([fx(.25)]));
+      await live.prepareRevision(next.prepared,1);
+      let status;
+      for(let i=0;i<200;i++){
+        status=await live.candidateStatus(1);
+        if(status.state!=="preparing")break;
+        await new Promise(resolve=>setTimeout(resolve,5));
+      }
+      assert.equal(status.state,"ready");
+      assert.equal((await live.applyRevision(1,512,true)).classification,"parameters");
+      const after=decodeWav((await live.advanceFrames(512,1024)).bytes);
+      assert.equal(after.pcm[0][0],dry.pcm[0][511]*.25,"first sample retains the live memory");
+    } finally {await live.close();}
+    console.log("offline range and tail, independent instances, live edits, seeks and checkpoints",sampleRate);
   }
   const motion=A.env.curve([{at:A.ms(0),value:A.norm(.5)},{at:A.ms(500),value:A.norm(.25)}],
     {scope:"project",interpolation:"step"});
   const automated=await render(score([memory({amount:motion})]));
   const dry=await render(score());
   for(const i of [1,23999,24000,24001,40000])assert.equal(automated.pcm[0][i],dry.pcm[0][i-1]*(i<24000?.5:.25));
-
-  // One definition reused at two positions must have distinct delay memory.
-  const instance=fx(.5);
-  const twice=await render(score([instance,instance]));
-  for(let i=2;i<dry.frames;i++)assert.equal(twice.pcm[0][i],Math.fround(dry.pcm[0][i-2]*.25));
-
-  const live=await NativeDevSession.open(prepared,48000,"interactive");
-  try{
-    const bound=live.opened.effectStateBytesBound;
-    assert(bound>=pageBytes && bound<2*pageBytes,"live playback counts raw guest memory once");
-    const reference=await render(project,{sampleRate:48000,intent:"export"});
-    for(const [start,end] of [[0,1],[1,128],[128,512]]){
-      const block=await live.advanceFrames(start,end);
-      assert(block.bytes.subarray(44).equals(reference.data.subarray(8*start,8*end)));
-    }
-    await live.seekFrames(0);
-    const replay=await live.advanceFrames(0,512);
-    assert(replay.bytes.subarray(44).equals(reference.data.subarray(0,8*512)),"seek resets guest memory");
-    const next=await prepareProject(score([fx(.25)]));
-    await live.prepareRevision(next.prepared,1);
-    let status;
-    for(let i=0;i<200;i++){
-      status=await live.candidateStatus(1);
-      if(status.state!=="preparing")break;
-      await new Promise(resolve=>setTimeout(resolve,5));
-    }
-    assert.equal(status.state,"ready");
-    assert.equal((await live.applyRevision(1,512,true)).classification,"parameters");
-    const after=decodeWav((await live.advanceFrames(512,1024)).bytes);
-    assert.equal(after.pcm[0][0],dry.pcm[0][511]*.25,"first sample retains the live memory");
-  } finally {await live.close();}
 
   const child=new EvaluationSession();
   try{

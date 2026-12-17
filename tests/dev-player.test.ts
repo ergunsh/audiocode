@@ -179,6 +179,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
         session:{takeId:`sha256:${take.repeat(64)}`},
       }}),
       excerpt: { revision: body.revision, playbackMode: body.playbackMode, playbackProfile: body.playbackProfile, channelPeaks,
+        backend: body.offline ? "exact-render" : "native-session",
         accuracy: body.playbackMode === "exact" ? "exact" : "approximate", url: `/audio/${index}`, startFrame: Math.round(start * nativeSampleRate),
         takeId: body.playbackMode === "interactive" ? `sha256:${take.repeat(64)}` : null,
         transportPolicy: body.playbackMode === "interactive" ? "interactive-reset-v3" : null,
@@ -1680,5 +1681,115 @@ test('a long Interactive loop replays its native take within the decoded buffer 
   for (const key of ['decodedBytes', 'decodedExcerpts', 'scheduledSources', 'pendingDemands']) {
     assert(highWater[key] <= caps[key]);
   }
+  await ui.transport.destroy();
+});
+
+const latencyFailure = {code:"RESOURCE_LIMIT", message:"Interactive algorithmic lead exceeds 50 ms", details:{reason:"session-latency-limit"}};
+test("an initial live mix refusal offers offline playback and a saved edit returns to live audio", async () => {
+  const ui = await player({duration:2});
+  ui.transport.selectMode("interactive");
+  const read = ui.transport.readMix();
+  await settle();
+  ui.mixes[0]!.resolve({ok:false, json:async()=>({error:latencyFailure})});
+  await assert.rejects(read, /50 ms/);
+  assert.equal(ui.transport.getSnapshot().liveLimit,latencyFailure.message);
+  void ui.transport.listenRendered();
+  await settle();
+  assert.equal(ui.requests[0]!.body.offline,true);
+  assert.equal(ui.requests[0]!.body.revision,"revision-1");
+  ui.complete(0); await settle();
+  assert.equal(ui.transport.getSnapshot().mode,"exact");
+  assert.equal(ui.starts.length,1);
+  await assert.rejects(ui.transport.readMix(),/requires the current ready project/);
+  ui.sendState({buildStatus:"error",buildError:{message:"invalid save"}});
+  assert.equal(ui.transport.getSnapshot().revision,"revision-1");
+  assert.equal(ui.transport.getSnapshot().playing,true);
+  ui.sendState({revision:"revision-2",generation:3});
+  await settle();
+  assert.equal(ui.requests[1]!.body.playbackMode,"interactive");
+  assert.equal(ui.requests[1]!.body.offline,undefined);
+  ui.complete(1); await settle();
+  assert.equal(ui.transport.getSnapshot().mode,"interactive");
+  assert.equal(ui.transport.getSnapshot().revision,"revision-2");
+  assert.equal(ui.transport.getSnapshot().liveLimit,undefined);
+  assert.equal(ui.starts.length,2);
+  await ui.transport.destroy();
+});
+
+test("a failed live revision preserves the prior take and renders only the requested revision on demand", async () => {
+  const ui = await player({duration:2});
+  ui.transport.selectMode("interactive");
+  void ui.transport.play(); await settle();
+  ui.complete(0); await settle();
+  ui.sendState({revision:"revision-2",generation:2});
+  await settle();
+  ui.candidates[0]!.resolve({ok:true,json:async()=>({ok:true,status:{state:"failed",error:latencyFailure}})});
+  await settle();
+  assert.equal(ui.transport.getSnapshot().liveLimit,latencyFailure.message);
+  assert.equal(ui.transport.getSnapshot().playing,true);
+  assert.equal(ui.transport.getSnapshot().revision,"revision-1");
+  assert.equal(ui.requests.some(request=>request.body.offline),false);
+  ui.transport.pause();
+  void ui.transport.play(); await settle();
+  assert.equal(ui.transport.getSnapshot().playing,true);
+  assert.equal(ui.transport.getSnapshot().revision,"revision-1");
+  void ui.transport.listenRendered(); await settle();
+  const next=ui.requests.at(-1)!;
+  assert.equal(next.body.revision,"revision-2");
+  assert.equal(next.body.offline,true);
+  ui.complete(ui.requests.length-1);await settle();
+  assert.equal(ui.transport.getSnapshot().revision,"revision-2");
+  assert.equal(ui.transport.getSnapshot().mode,"exact");
+  assert.equal(ui.transport.getSnapshot().playing,true);
+  await ui.transport.destroy();
+});
+
+test("other resource failures stay visible without an offline recovery suggestion", async () => {
+  const ui=await player();
+  ui.transport.selectMode("interactive");
+  void ui.transport.play();await settle();
+  ui.requests[0]!.resolve({ok:false,json:async()=>({error:{code:"RESOURCE_LIMIT",message:"all workers busy"}})});
+  await settle();
+  assert.equal(ui.transport.getSnapshot().liveLimit,undefined);
+  assert.equal(ui.transport.getSnapshot().status.detail,"all workers busy");
+  assert.equal(ui.requests.length,1);
+  await ui.transport.destroy();
+});
+
+test("returning from a rendered loop reopens live playback even with decoded audio on hand", async () => {
+  const ui=await player({duration:2});
+  ui.transport.selectMode("interactive");
+  ui.transport.setLoop({start:0,end:.05});
+  void ui.transport.play(); await settle();
+  ui.complete(0); await settle();
+  void ui.transport.listenRendered(); await settle();
+  const offline=ui.requests.length-1;
+  assert.equal(ui.requests[offline]!.body.offline,true);
+  assert.equal(ui.requests[offline]!.body.endSeconds,.05);
+  ui.complete(offline); await settle();
+  assert.equal(ui.transport.getSnapshot().mode,"exact");
+  void ui.transport.retryLive(); await settle();
+  assert.equal(ui.requests[offline+1]!.body.playbackMode,"interactive");
+  ui.complete(offline+1,"b"); await settle();
+  assert.equal(ui.transport.getSnapshot().mode,"interactive");
+  assert.equal(ui.transport.getSnapshot().takeId,"sha256:"+"b".repeat(64));
+  assert.equal(ui.transport.getSnapshot().loop.end,.05);
+  await ui.transport.destroy();
+});
+
+test("a failed offline comparison leaves the live take selectable and exposes the error", async () => {
+  const ui=await player({duration:2});
+  ui.transport.selectMode("interactive");
+  void ui.transport.play();await settle();
+  ui.complete(0);await settle();
+  void ui.transport.listenRendered();await settle();
+  ui.requests.at(-1)!.reject(new Error("offline artifact transfer failed"));await settle();
+  const state=ui.transport.getSnapshot();
+  assert.equal(state.requestedMode,"interactive");
+  assert.equal(state.status.kind,"error");
+  assert.match(state.status.detail,/offline artifact transfer failed/);
+  void ui.transport.play();await settle();
+  assert.equal(ui.transport.getSnapshot().playing,true);
+  assert.equal(ui.transport.getSnapshot().revision,"revision-1");
   await ui.transport.destroy();
 });

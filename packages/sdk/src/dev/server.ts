@@ -217,8 +217,12 @@ export function json(response: ServerResponse, status: number, value: unknown, h
   response.end(`${JSON.stringify(value)}\n`);
 }
 
-export function errorValue(error: unknown): { code: string; message: string } {
-  if (error instanceof AudioCodeError) return { code: error.code, message: error.message };
+export function errorValue(error: unknown): { code: string; message: string; details?: {reason:string} } {
+  if (error instanceof AudioCodeError) {
+    const reason = error.details?.reason;
+    return { code: error.code, message: error.message,
+      ...(error.code === "RESOURCE_LIMIT" && typeof reason === "string" ? {details:{reason}} : {}) };
+  }
   return { code: "DEV_SERVER_ERROR", message: error instanceof Error ? error.message : String(error) };
 }
 
@@ -576,7 +580,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         playbackDurationFrames.set(sessionKey, value.opened.durationFrames);
       } catch (error) {
         if (error instanceof AudioCodeError && (error.code === "UNSUPPORTED_DEV_SESSION"
-          || (error.code === "RESOURCE_LIMIT" && error.details?.reason === "session-state-limit"))) {
+          || (playbackMode !== "interactive" && error.code === "RESOURCE_LIMIT" && error.details?.reason === "session-state-limit"))) {
           unsupportedNativeSessions.add(sessionKey);
           if (playbackMode !== "exact") {
             throw new AudioCodeError(playbackMode === "interactive" ? "UNSUPPORTED_INTERACTIVE_AUDITION" : "UNSUPPORTED_FAST_AUDITION", error.message);
@@ -1220,6 +1224,12 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           throw new AudioCodeError("INVALID_PLAYBACK_MODE", "playbackMode must explicitly be exact, fast or interactive");
         }
         const playbackMode = body.playbackMode;
+        // A rendered listen must use the authored offline chain, even when
+        // the native Exact session could play this revision.
+        const offline = body.offline === true;
+        if (body.offline !== undefined && (!offline || playbackMode !== "exact")) {
+          throw new AudioCodeError("INVALID_PLAYBACK_MODE", "offline listening requires an Exact render");
+        }
         const selectedProfile = body.playbackProfile;
         if (selectedProfile !== EXACT_PLAYBACK_PROFILE && selectedProfile !== FAST_PLAYBACK_PROFILE && selectedProfile !== INTERACTIVE_PLAYBACK_PROFILE) {
           throw new AudioCodeError("INVALID_PLAYBACK_PROFILE", "playbackProfile must name a supported audition algorithm");
@@ -1254,7 +1264,8 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         }
         const revision = revisions.get(revisionId)!;
         const sessionKey = `${revision.id}\u0000${playbackMode}\u0000${selectedProfile}`;
-        const knownDurationFrames = playbackDurationFrames.get(sessionKey) ?? revision.plan.sourceDurationFrames;
+        const knownDurationFrames = offline ? revision.plan.sourceDurationFrames
+          : playbackDurationFrames.get(sessionKey) ?? revision.plan.sourceDurationFrames;
         const knownDurationSeconds = knownDurationFrames / revision.plan.sampleRate;
         const startSeconds = body.startSeconds;
         if (typeof startSeconds !== "number" || !Number.isFinite(startSeconds) || startSeconds < 0 || startSeconds >= knownDurationSeconds) {
@@ -1304,11 +1315,13 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           if (slot.controller.signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt was superseded before native dispatch");
           for (const [handle, record] of excerpts) {
             if (playbackMode !== "interactive" && record.revision === revision.id
+              && (!offline || record.backend === "exact-render")
               && record.playbackMode === playbackMode
               && record.playbackProfile === selectedProfile
               && record.requestedStartSeconds === startSeconds
               && record.requestedEndSeconds === endSeconds) {
               const cachedRecord: ExcerptRecord = { ...record, transportEpoch: transportEpoch as number };
+              if (offline) closeNativeSession(clientId);
               json(response, 200, {
                 ok: true,
                 requestId,
@@ -1319,7 +1332,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
               return;
             }
           }
-          const sessionAudio = await nativeExcerpt(
+          const sessionAudio = offline ? undefined : await nativeExcerpt(
             revision,
             startSeconds,
             endSeconds,
@@ -1394,7 +1407,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             range: sec(startSeconds, endSeconds),
             quality: "preview",
             intent: "preview",
-            sampleRate: 48_000,
+            sampleRate: revision.plan.sampleRate,
             encoding: "wav-f32",
             tail: "truncate",
           }, slot.controller.signal);
@@ -1431,7 +1444,9 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             playbackDurationFrames: revision.plan.sourceDurationFrames,
             byteLength: artifact.byteLength,
           };
+          if (activeRenders.get(clientId) !== slot || slot.controller.signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt render was superseded");
           retainExcerpt(handle, record);
+          if (offline) closeNativeSession(clientId);
           json(response, 200, {
             ok: true,
             requestId,

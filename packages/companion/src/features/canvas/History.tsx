@@ -8,10 +8,11 @@ import './history.css';
 interface Props {
   source: DevState;
   edit: Audition;
+  canReturn?: boolean;
   close: () => void;
 }
 
-export function History({source,edit,close}:Props) {
+export function History({source,edit,close,canReturn=edit.ready}:Props) {
   const panel=useRef<HTMLElement>(null);
   const {canvas,canvasHistory=[],comparing,historyId,incoming}=source;
   const saves=canvas?.variations??[];
@@ -23,11 +24,11 @@ export function History({source,edit,close}:Props) {
     close();
   };
   return <section className="slot history-panel" aria-label="Listening history" tabIndex={-1} ref={panel}
-    onKeyDown={e=>{if(e.key==='Escape'&&edit.ready){e.preventDefault();void current();}}}>
+    onKeyDown={e=>{if(e.key==='Escape'&&canReturn){e.preventDefault();void current();}}}>
     <div className="history-list">
       <div className="history-title">
         <h2>History</h2>
-        <button type="button" className="quiet" onClick={()=>void current()} disabled={!!comparing&&!edit.ready}>
+        <button type="button" className="quiet" onClick={()=>void current()} disabled={!!comparing&&!canReturn}>
           <ArrowLeft/>Back to current
         </button>
       </div>

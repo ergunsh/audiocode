@@ -1,10 +1,11 @@
 // Exercise the real sandbox through a pointer and a keyboard edit during playback.
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {cp,mkdir,readFile} from "node:fs/promises";
+import {cp,mkdir,readFile,writeFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
 import {startWorkspaceServer} from "../dist/dev/workspace-server.js";
+import {scratchDirectory} from "../verification/support/workspace.mjs";
 
 let session;
 async function browser(...args){
@@ -25,6 +26,53 @@ async function waitFor(expr) {
 }
 const out=resolve(".audio/verification/project-dsp");
 await mkdir(out,{recursive:true});
+
+// Follow a real save through the workspace server, bundled UI and audio clock.
+// The same tab must be able to hear all three revisions without exporting.
+async function verifyRenderedListening() {
+  await using copy=await scratchDirectory(resolve(out,"listening-"));
+  const path=resolve(copy.path,"song.ts");
+  const save=lookahead=>writeFile(path,`
+    import {arrange,beats,bpm,bus,compressor,dbfs,kick808,master,ms,project,projectContext,ratio,s,section} from "audiocode";
+    const arrangement=arrange(section("loop",{length:beats(4),layers:[s(kick808()).pattern("x*8").id("part")]}));
+    const dynamics=compressor({threshold:dbfs(-18),ratio:ratio(2),attack:ms(3),release:ms(40),lookahead:ms(${lookahead})});
+    export default project({tempo:bpm(120),arrangement,executionContext:projectContext(import.meta.url),
+      master:master({input:bus({id:"main",input:arrangement}),chain:[dynamics]})});
+  `);
+  await save(2);
+  session="listening-"+process.pid;
+  const server=await startWorkspaceServer({path,open:false});
+  const played=(mode,after)=>waitFor(`(async()=>{
+    const {rows}=await window.__productionBrowserObserver.snapshot();
+    const ids=new Map(rows.requests.filter(r=>r.excerpt?.playbackMode==="${mode}" &&
+      r.excerpt.revision!=="${after}" && (r.excerpt.playbackMode!=="exact" || r.excerpt.backend==="exact-render"))
+      .map(r=>[r.id,r.excerpt.revision]));
+    for (const d of rows.decodes) if(ids.has(d.requestId) && d.peak>.001 &&
+      rows.schedules.some(s=>s.decodedId===d.id && s.state==="running" && window.__productionAudioContext.currentTime>s.args[0]))
+      return ids.get(d.requestId);
+  })()`);
+  try {
+    await browser("open",server.browserUrl).catch(()=>{throw Error("Could not open private player");});
+    await waitFor('document.querySelector("#play")?.disabled===false');
+    await evaluate(await readFile("scripts/production-browser-observer.js","utf8"));
+    await browser("click","#play");
+    const first=await played("interactive","");
+    await save(60);
+    await waitFor('document.querySelector(".listening-notice button")?.textContent==="Listen to rendered audio"');
+    await browser("click",".listening-notice button");
+    const rendered=await played("exact",first);
+    assert((await evaluate('document.querySelector(".listening-notice").innerText')).includes(rendered));
+    await save(2);
+    const live=await played("interactive",first);
+    assert.notEqual(live,rendered);
+    await waitFor('!document.querySelector(".listening-notice")');
+    console.log("Compressor listening recovery passed",{first,rendered,live});
+  } finally {
+    await browser("close").catch(()=>{});
+    await server.close();
+  }
+}
+await verifyRenderedListening();
 
 async function heardRevision(mark){
   const heard=await waitFor(`(async()=>{

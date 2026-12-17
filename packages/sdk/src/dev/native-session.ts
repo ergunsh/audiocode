@@ -157,7 +157,7 @@ export interface NativeSessionSeek {
 
 export type NativeCandidateStatus = {readonly state: "preparing"}
   | {readonly state: "ready"; readonly candidate: NativeSessionOpened}
-  | {readonly state: "failed"; readonly error: {readonly code: string; readonly message: string}};
+  | {readonly state: "failed"; readonly error: {readonly code: string; readonly message: string; readonly details?: Record<string,unknown> | null}};
 
 export interface NativeRevisionApplied {
   readonly mixState:NativeMixState;
@@ -193,6 +193,7 @@ function sessionFailure(header: Record<string, unknown>): AudioCodeError {
   return new AudioCodeError(
     typeof error.code === "string" ? error.code : "NATIVE_SESSION_ERROR",
     typeof error.message === "string" ? error.message : "native session request failed",
+    error.details && typeof error.details === "object" ? error.details as Record<string,unknown> : undefined,
   );
 }
 

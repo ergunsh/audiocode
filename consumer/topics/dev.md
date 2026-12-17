@@ -77,10 +77,21 @@ human-owned or borrowed server; Ctrl-C only your own foreground process.
 
 Workspace discovery accepts a file, directory or current directory. It recognizes
 ordinary entries without evaluating every file. Each listener owns its selection;
-switching starts paused and releases its old work. Interactive playback has bounded
-indexed seeks and prospective revision edits, with approximate restarted state/
-mastering. Fast/Exact remain choices; Exact uses ordinary semantics and can buffer.
-No mode silently becomes a final export. Save source/literal imports to rebuild;
+switching starts paused and releases its old work. **Play** starts live playback.
+After a seek, the engine can approximate earlier effect state. Live limiting can
+also differ from the exported master. Use **Playback options → Listen to rendered
+audio** to check the authored mix through the offline renderer. It renders short
+passages as you listen, with tails cut at the end of the score. It may buffer.
+Only an explicit export writes the final WAV and checks its delivery ceiling.
+
+If a valid take exceeds a live limit, **Listen to rendered audio** appears beside
+the affected revision. The previous playable take remains available until you
+switch. While listening to a render you can seek and loop, but Canvas editing and
+temporary mix changes are unavailable. Choose **Retry live playback** to return.
+Companion also tries live playback when a new revision arrives. Check that the
+intended revision actually plays after editing.
+
+Save source/literal imports to rebuild;
 invalid saves retain the last playable revision. Runtime-computed reads need
 explicit --watch paths. A newly created entry can need one catalog poll before
 attachment. Native arrangement, notes and waveform views are read-only source

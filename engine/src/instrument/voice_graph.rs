@@ -20,6 +20,19 @@ pub(crate) struct Plan {
     pub(crate) seeds: Vec<u64>,
 }
 
+impl Plan {
+    pub(super) fn voice_state_bytes(&self) -> Result<usize> {
+        use crate::render::preparation::{add, multiply};
+        add(
+            multiply(
+                self.ops.len(),
+                size_of::<[f32; 2]>() + size_of::<[f32; 4]>(),
+            )?,
+            multiply(self.seeds.len(), size_of::<NoiseState>())?,
+        )
+    }
+}
+
 pub(super) struct State {
     values: Vec<[f32; 2]>,
     filters: Vec<[f32; 4]>,

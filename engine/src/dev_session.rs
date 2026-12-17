@@ -758,8 +758,11 @@ impl SourceSession {
                         "playable session routing must include every source in canonical order",
                     ));
                 }
-                if playable_session_voice_state_reservation(&project, render_options.sample_rate)?
-                    > crate::dsp::processor::MAX_CHECKPOINT_STATE_BYTES
+                if playable_session_voice_state_reservation(
+                    &project,
+                    render_options.sample_rate,
+                    playback_mode == PlaybackMode::Interactive,
+                )? > crate::dsp::processor::MAX_CHECKPOINT_STATE_BYTES
                 {
                     return Err(session_state_limit(
                         "playable voice state reservation exceeds 16 MiB",
@@ -799,6 +802,7 @@ impl SourceSession {
                 if arrangement_session_voice_state_reservation(
                     &project,
                     render_options.sample_rate,
+                    playback_mode == PlaybackMode::Interactive,
                 )? > crate::dsp::processor::MAX_CHECKPOINT_STATE_BYTES
                 {
                     return Err(session_state_limit(
@@ -1055,14 +1059,22 @@ impl SourceSession {
             })?;
         if playback_mode == PlaybackMode::Interactive && pending_pcm_bytes_bound > 16 * 1024 * 1024
         {
-            return Err(EngineError::new(
-                "RESOURCE_LIMIT",
-                "Interactive pending output workspace exceeds 16 MiB",
-            ));
+            return Err(EngineError {
+                code: "RESOURCE_LIMIT",
+                message: "Interactive pending output workspace exceeds 16 MiB".into(),
+                details: Some(json!({
+                    "reason": "session-output-limit",
+                    "pendingPcmBytesBound": pending_pcm_bytes_bound,
+                    "limitBytes": 16 * 1024 * 1024,
+                })),
+            });
         }
         let source_state_bytes_bound = match &backend {
             SourceBackend::Graph(execution) if playback_mode == PlaybackMode::Interactive => {
                 execution.prepared_state_bytes_bound()?
+            }
+            SourceBackend::Playable(session) if playback_mode == PlaybackMode::Interactive => {
+                session.prepared_state_bytes_bound()?
             }
             SourceBackend::Arrangement(session) if playback_mode == PlaybackMode::Interactive => {
                 session.prepared_state_bytes_bound()?
@@ -1136,10 +1148,15 @@ impl SourceSession {
         if playback_mode == PlaybackMode::Interactive
             && route_latency_frames > (render_options.sample_rate as usize / 20)
         {
-            return Err(EngineError::new(
-                "RESOURCE_LIMIT",
-                "Interactive algorithmic lead exceeds 50 ms",
-            ));
+            return Err(EngineError {
+                code: "RESOURCE_LIMIT",
+                message: "Interactive algorithmic lead exceeds 50 ms".into(),
+                details: Some(json!({
+                    "reason": "session-latency-limit",
+                    "latencyFrames": route_latency_frames,
+                    "limitFrames": render_options.sample_rate / 20,
+                })),
+            });
         }
         let take_id =
             if playback_mode == PlaybackMode::Interactive {
