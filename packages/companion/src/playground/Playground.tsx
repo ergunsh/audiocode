@@ -158,7 +158,7 @@ export function Playground() {
           <button className="pg-icon pg-menu" aria-label="Browse elements" aria-expanded={menu} onClick={() => setMenu(true)}><Menu/></button>
           <div>
             <h1>{loops ? 'Loop indicators' : 'Companion playground'}</h1>
-            <p>{loops ? 'Drag a range or pick a preset. All views share one silent, four-bar song.' :
+            <p>{loops ? 'Use the arrows to inspect a bar across all three plots. Playback stays put.' :
               (layouts ? 'Explore complete Canvas layouts with simulated data.' : 'Try the Canvas elements agents can use.')+' Previews run without audio.'}</p>
           </div>
           <div className="pg-tools">

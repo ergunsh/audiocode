@@ -41,7 +41,7 @@ test('a pending score keeps every plot slot and hides prior readings and playhea
   const {container,rerender}=render(views(model));
   const plots=()=>Array.from(container.querySelectorAll('.visual-plot,.visual-sections,.visual-scale'));
   const slots=plots();
-  expect(slots).toHaveLength(8);
+  expect(slots).toHaveLength(9);
   expect(screen.getAllByRole('img')).toHaveLength(3);
   expect(screen.getByText('-6.0 dBFS peak')).toBeVisible();
   expect(container.querySelectorAll('.visual-cursor')).toHaveLength(2);
@@ -114,7 +114,7 @@ test('dragging selects the visible bar in song time, keeps the plot, and restore
 test('Loop plays the full plotted bar, expands a partial selection and restores the longer passage',()=>{
   const {slider,setLoop,passage}=interactive();
   const button=screen.getByRole('button',{name:'Loop Waveform'});
-  expect(screen.getAllByText('Loop')).toHaveLength(2);
+  expect(screen.getAllByText('Loop')).toHaveLength(3);
   fireEvent.click(button);
   expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:8,end:10},{playFromStart:true});
   expect(button).toHaveAttribute('aria-pressed','true');
@@ -172,7 +172,7 @@ test('the envelope shares the waveform selection, while frequency has no time se
   expect(slider.querySelector('.loop-tint')).toHaveStyle({left:'25%',width:'50%'});
 });
 
-test('the read-only piano roll loops over the whole passage, beyond the first plotted bar',()=>{
+test('the piano roll can inspect and loop the second bar without seeking',()=>{
   const {player,score,rerender,setLoop}=interactive();
   const lane=JSON.stringify(['bus','hats']);
   const withLane={...score,generation:1,parts:{lanes:[{key:lane}]}} as unknown as Arrangement;
@@ -180,8 +180,13 @@ test('the read-only piano roll loops over the whole passage, beyond the first pl
     {sourceId:'hats',occurrenceId:'1',onsetFrame:500000,gateEndFrame:530000,midi:48,velocity:.8},
   ]}],errors:{}} as unknown as LanePreviewState;
   rerender(<TestViews score={withLane} player={player} notes={notes}/>);
+  expect(screen.getByText('No notes in this bar')).toBeVisible();
+  fireEvent.click(screen.getByRole('button',{name:'Next bar for Notes'}));
+  expect(vi.mocked(useSignals).mock.lastCall?.slice(3,5)).toEqual([480000,576000]);
+  expect(setLoop).not.toHaveBeenCalled();
+  expect(screen.getByRole('img',{name:/1 note,/})).toBeVisible();
   dragOn(screen.getByRole('slider',{name:'Notes loop'}),75,25);
-  expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:9,end:11},{playFromStart:true});
+  expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:10.5,end:11.5},{playFromStart:true});
 });
 
 test('Arrangement shows authored sections before audio and keeps repeated sections distinct',()=>{

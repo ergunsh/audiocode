@@ -54,7 +54,22 @@ function sampleSignal(id:string,values:Values):Signal|string {
 export function sampleSignals(layout:CanvasLayout|undefined, values:Values) {
   const signals = new Map<string,Signal|string>();
   for (const id of scopeSources(layout)) signals.set(id,sampleSignal(id,values));
-  return signals;
+  // Give each bar distinct accents while retaining the selected sound and settings.
+  return (index:number)=>{
+    if(index===0)return signals;
+    const result=new Map<string,Signal|string>();
+    for(const [id,data] of signals){
+      if(typeof data==='string'){result.set(id,data);continue;}
+      const shape=(values:number[])=>values.map((_,i)=>{
+        const offset=id==='room'?0:32*index;
+        const accent=.72+.23*Math.cos(Math.floor(i/32)+index);
+        const repeat=id==='room'?256/2**(index%4):256;
+        return values[(i+offset)%repeat]!*accent;
+      });
+      result.set(id,{...data,min:shape(data.min),max:shape(data.max),rms:shape(data.rms)});
+    }
+    return result;
+  };
 }
 export const labels = new Map(['Bass','Kick','Hats','Snare','Shaker'].map(label =>
   [mixKey({kind:'bus',id:label.toLowerCase()}),label]));

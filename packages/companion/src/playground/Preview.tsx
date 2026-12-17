@@ -26,11 +26,11 @@ export function Preview({spec,values,change,animate}:{
     let last = performance.now();
     const timer = setInterval(() => {
       const now = performance.now();
-      tick((now-last)/1000,signals.size ? 2 : transport.getSnapshot().duration);
+      tick((now-last)/1000,transport.getSnapshot().duration);
       last = now;
     }, 1000/30);
     return () => clearInterval(timer);
-  }, [animate,sequence,spec.layout,signals.size,tick,transport]);
+  }, [animate,sequence,spec.layout,tick,transport]);
 
   const focused = !spec.layout && spec.controls.length===1 && spec.controls[0]?.type==='Choice';
   return <div className="canvas-page">

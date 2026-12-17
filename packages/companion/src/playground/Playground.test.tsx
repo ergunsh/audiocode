@@ -31,7 +31,7 @@ test('gallery renders production editors and plots with isolated values and loca
   render(<Playground/>);
   expect(screen.getAllByRole('article')).toHaveLength(elements.length);
   expect(screen.getByRole('img',{name:'Stereo sample peaks'})).toBeVisible();
-  expect(screen.getByRole('img',{name:/32 notes/})).toBeVisible();
+  expect(screen.getByRole('img',{name:/8 notes/})).toBeVisible();
   const loop = screen.getByRole('button',{name:'Loop Stereo peaks'});
   fireEvent.click(loop);
   expect(loop).toHaveAttribute('aria-pressed','true');
@@ -71,10 +71,9 @@ test('Loop indicators shares the preview clock across the rulers, plots, tracks 
   for (const parent of ['.visual-sections','.interactive-ruler','.pg-tracks','.meter']) {
     expect(highlight(parent)).toHaveStyle({left:'6.25%',width:'12.5%'});
   }
-  for (const name of ['Steps editor','Curve editor','Piano roll editor','Waveform','Envelope']) {
+  for (const name of ['Steps editor','Curve editor','Piano roll editor','Waveform','Envelope','Piano roll']) {
     expect(slider(name+' loop').querySelector('.loop-tint')).toHaveStyle({left:'25%',width:'50%'});
   }
-  expect(slider('Piano roll loop').querySelector('.loop-tint')).toHaveStyle({left:'6.25%',width:'12.5%'});
   fireEvent.click(button('Full bar for Waveform'));
   expect(button('One bar')).toHaveAttribute('aria-pressed','true');
   expect(slider('Envelope loop').querySelector('.loop-tint')).toHaveStyle({left:'0%',width:'100%'});
@@ -105,7 +104,58 @@ test('Loop indicators shares the preview clock across the rulers, plots, tracks 
   expect(request).not.toHaveBeenCalled();
 });
 
-test('selecting the whole song on a plot leaves only the repeat controls active', () => {
+test('bar navigation links the three inspectors and leaves playback alone until Loop is clicked',()=>{
+  vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
+  history.replaceState(null,'','#loops');
+  const {container}=render(<Playground/>);
+  const button=(name:string)=>screen.getByRole('button',{name});
+  const player=screen.getByRole('slider',{name:'Song position'});
+  const check=(bar:number,section:string)=>{
+    const sources=Array.from(container.querySelectorAll('.plot-source'),node=>node.textContent);
+    expect(sources).toEqual(['Master mix','Room','Lead'].map(source=>source+' · '+section));
+    expect(screen.getAllByText('Bar '+bar+' of 4')).toHaveLength(3);
+    for(const title of ['Waveform','Envelope','Piano roll']){
+      const slider=screen.getByRole('slider',{name:title+' loop'});
+      expect(slider).toHaveAttribute('aria-valuemin',String((bar-1)*2));
+      expect(slider).toHaveAttribute('aria-valuemax',String(bar*2));
+    }
+  };
+  check(1,'Intro');
+  expect(button('Previous bar for Waveform')).toBeDisabled();
+  fireEvent.click(button('Two bars'));
+  check(2,'Verse');
+  const shapes=()=>Array.from(container.querySelectorAll('.visual-plot svg'),node=>node.innerHTML);
+  const before=shapes();
+  fireEvent.click(button('Next bar for Waveform'));
+  check(3,'Chorus');
+  shapes().forEach((shape,i)=>expect(shape).not.toEqual(before[i]));
+  fireEvent.click(button('Next bar for Envelope'));
+  check(4,'Outro');
+  expect(button('Next bar for Piano roll')).toBeDisabled();
+  expect(player).toHaveAttribute('aria-valuenow','2');
+  expect(button('Two bars')).toHaveAttribute('aria-pressed','true');
+  fireEvent.click(button('Show playhead in Piano roll'));
+  check(2,'Verse');
+  fireEvent.click(button('Next bar for Piano roll'));
+  fireEvent.click(button('Loop Piano roll'));
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · 4–6 s');
+  expect(player).toHaveAttribute('aria-valuenow','4');
+  fireEvent.click(button('Restore previous passage for Waveform'));
+  expect(button('Two bars')).toHaveAttribute('aria-pressed','true');
+  check(2,'Verse');
+  fireEvent.click(button('Next bar for Envelope'));
+  fireEvent.click(button('Previous bar for Envelope'));
+  check(2,'Verse');
+  vi.spyOn(player,'getBoundingClientRect').mockReturnValue({left:0,width:80} as DOMRect);
+  fireEvent.pointerDown(player,{pointerId:1,button:0,clientX:50});
+  fireEvent.pointerUp(player,{pointerId:1,button:0,clientX:50});
+  expect(player).toHaveAttribute('aria-valuenow','5');
+  check(2,'Verse');
+  fireEvent.click(button('Show playhead in Waveform'));
+  check(3,'Chorus');
+});
+
+test('selecting the whole piano roll loops just the inspected bar', () => {
   vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
   history.replaceState(null,'','#loops');
   const {container} = render(<Playground/>);
@@ -114,9 +164,9 @@ test('selecting the whole song on a plot leaves only the repeat controls active'
   fireEvent.keyDown(roll,{key:'End',shiftKey:true});
   expect(roll.querySelector('.loop-tint')).toHaveStyle({width:'100%'});
   fireEvent.keyDown(roll,{key:'Enter'});
-  expect(container.querySelector('.loop-tint')).toBeNull();
-  expect(screen.getByRole('button',{name:'Whole song'})).toHaveAttribute('aria-pressed','true');
-  expect(screen.getByRole('status')).toHaveTextContent('Loop · Whole song');
+  expect(container.querySelector('.meter .loop-tint')).toHaveStyle({left:'0%',width:'25%'});
+  expect(screen.getByRole('button',{name:'One bar'})).toHaveAttribute('aria-pressed','true');
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · 0–2 s');
 });
 
 test('Arrangement renders the bar ruler and section lengths without any audio', () => {
@@ -234,9 +284,9 @@ test('the layouts gallery supports presets, linked displays and lookup by elemen
   expect(screen.getAllByRole('article')).toHaveLength(1);
   expect(screen.getByRole('link',{name:'PianoRoll view'})).toHaveAttribute('href','#PianoRollView');
   expect(screen.getByRole('link',{name:'PianoRoll control'})).toHaveAttribute('href','#PianoRoll');
-  expect(screen.getByRole('img',{name:/28 notes/})).toBeVisible();
+  expect(screen.getByRole('img',{name:/7 notes/})).toBeVisible();
   fireEvent.change(screen.getByLabelText('Pitch 4'),{target:{value:'2'}});
-  expect(screen.getByRole('img',{name:/32 notes/})).toBeVisible();
+  expect(screen.getByRole('img',{name:/8 notes/})).toBeVisible();
 });
 
 test('focused layouts have editable JSON and navigate independently of individual elements', () => {

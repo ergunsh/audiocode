@@ -122,18 +122,23 @@ and six levels below the root. Layout nodes contain data only.
 Place a view next to the choice it helps the listener make. For a change
 to the song structure, use `{type:"Arrangement"}` so they can loop the
 revised sections. For a phrase, use `{type:"PianoRoll", source:"sax"}`
-with a pattern or visible bus ID. This shows the resulting notes across
-the passage. The editable PianoRoll control above still needs its own keys.
+with a pattern or visible bus ID to show the resulting notes. The editable
+PianoRoll control above still needs its own keys.
 
 For sound design, try `{type:"Waveform", source:"kick"}` for the transient,
 `{type:"Envelope", source:"kick"}` for its level over time, or
-`{type:"Spectrum", source:"bass"}` for tone. These inspect the opening
-bar of the loop, up to three seconds, using the score's own mix. Use a
-unique part ID or omit `source` for the master. The [drum and bass
+`{type:"Spectrum", source:"bass"}` for tone. Choose the part the listener
+is adjusting. Omit `source` for the master mix. The [drum and bass
 recipe](../recipes/canvas.ts) pairs two views with their controls.
-Waveform and Envelope include **Loop** to play the full plot in the current
-mix. After selecting a smaller slice, press **Loop** to expand the selection
-and press it again to restore the previous passage.
+
+Waveform, Envelope and the read-only PianoRoll share one inspected bar.
+A new loop opens on its first bar. The arrows let the listener compare
+bars without seeking or changing the loop. **Playhead** returns all three
+views to the bar being heard. **Loop** repeats the inspected bar in the
+current mix. Choosing a source for a plot does not solo it. Companion
+provides these controls automatically. With no bar grid, the arrows step
+through three-second intervals.
+
 Every view can have a short `title`. Use at most eight views and four
 distinct audio targets. Leave them out when listening alone is clearer.
 

@@ -21,7 +21,7 @@ test('Canvas plots reject stale identity, the wrong sound or range and malformed
 
 test('a busy waveform reader retries once and drops the retry if the plot disappears',async()=>{
   vi.useFakeTimers();
-  const model={projectHash:'hash',revision:'a',parts:{nodes:[]}} as unknown as Arrangement;
+  const model={projectHash:'hash',revision:'a',sampleRate:48000,parts:{nodes:[]}} as unknown as Arrangement;
   const layout={type:'Waveform'} as const;
   const request=vi.fn(async()=>({ok:false,json:async()=>({error:{code:'NATIVE_SESSION_CLOSED'}})}));
   vi.stubGlobal('fetch',request);
@@ -38,5 +38,32 @@ test('a busy waveform reader retries once and drops the retry if the plot disapp
     next.unmount();
     await advance(1000);
     expect(request).toHaveBeenCalledTimes(3);
+  }finally{vi.unstubAllGlobals();vi.useRealTimers();}
+});
+
+test('a slow inspected bar is read in order without crossing the three-second scope limit',async()=>{
+  vi.useFakeTimers();
+  const model={projectHash:'hash',revision:'a',sampleRate:100,parts:{nodes:[]}} as unknown as Arrangement;
+  const layout={type:'Waveform'} as const;
+  const ranges:number[][]=[];
+  const request=vi.fn(async(_url:string,options:RequestInit)=>{
+    const {query,revision}=JSON.parse(String(options.body));
+    ranges.push([query.startFrame,query.endFrame]);
+    const level=ranges.length/4;
+    return {ok:true,json:async()=>({ok:true,revision,projectHash:'hash',data:{
+      ...query,min:Array(256).fill(-level),max:Array(256).fill(level),
+      rms:Array(256).fill(level/2),spectrum:Array(64).fill(-20),
+    }})};
+  });
+  vi.stubGlobal('fetch',request);
+  try{
+    const view=renderHook(()=>useSignals('/song',model,layout,400,801,true));
+    await act(async()=>{await vi.advanceTimersByTimeAsync(200);});
+    expect(ranges).toEqual([[400,600],[600,801]]);
+    const data=view.result.current?.get('master');
+    if(!data||typeof data==='string')throw Error('Missing inspected bar');
+    expect(data.max).toHaveLength(512);
+    expect([data.max[0],data.max[256],data.rms[0],data.rms[256]]).toEqual([.25,.5,.125,.25]);
+    view.unmount();
   }finally{vi.unstubAllGlobals();vi.useRealTimers();}
 });

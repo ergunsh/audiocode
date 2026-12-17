@@ -8,6 +8,7 @@ import {songName} from '@/data/song';
 import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
 import {useSignals,type Signal} from './signals';
+import {Inspection,useInspection} from './Inspection';
 import {WaveformLoop,loopHint,type WaveformControl} from './WaveformLoop';
 import {LoopSurface,loopTime,visibleLoop} from '../transport/LoopSelection';
 import './visuals.css';
@@ -39,20 +40,14 @@ type Inputs={
   model?:Arrangement;layout?:CanvasLayout;transport:Transport;base:string;
   notes:LanePreviewState;ready:boolean;domains:Domains;waveform:WaveformControl;
 };
+type Signals=ReturnType<typeof useSignals>;
 const Context=createContext<(Inputs & {
-  signals:ReturnType<typeof useSignals>;start:number;end:number;stop:number;bar?:GridBar;
+  signals:Signals;focus:ReturnType<typeof useInspection>;
 })|null>(null);
 
-export function VisualProvider(props:Inputs & {children:ReactNode;signals?:ReturnType<typeof useSignals>}){
+export function VisualProvider(props:Inputs & {children:ReactNode;signals?:(index:number)=>Signals}){
   const {model,layout,base,ready,transport,children}=props;
-  const {passage}=props.waveform;
-  const rate=model?.sampleRate??48000;
-  // A local loop keeps the original passage in view across all time plots.
-  const start=Math.round((passage?.start??0)*rate);
-  const end=Math.min(model?.durationFrames??0,passage?Math.round(passage.end*rate):Infinity);
-  const grid=model?.grid;
-  const bar=grid?.status==='ready'?grid.value.bars.find(b=>b.startFrame<=start&&b.endFrame>start):undefined;
-  const stop=Math.min(end,bar?.endFrame??Infinity,start+rate*3);
+  const focus=useInspection(model,props.waveform.loop,transport);
   const hasNotes=useMemo(()=>!!visualLanes(layout,model,[]).length,[layout,model]);
   // Keep the scrubber complete and crop the roll locally, independently of
   // the saved zoom of the full Arrangement.
@@ -62,8 +57,9 @@ export function VisualProvider(props:Inputs & {children:ReactNode;signals?:Retur
     canvasOverview.set(true);
     return ()=>canvasOverview.set(false);
   },[canvasOverview,hasNotes]);
-  const signals=useSignals(base,model,layout,start,stop,ready&&!props.signals);
-  return <Context.Provider value={{...props,signals:props.signals??signals,start,end,stop,bar}}>{children}</Context.Provider>;
+  const live=useSignals(base,model,layout,focus.start,focus.end,ready&&!props.signals);
+  const signals=useMemo(()=>props.signals?props.signals(focus.index):live,[props.signals,focus.index,live]);
+  return <Context.Provider value={{...props,signals,focus}}>{children}</Context.Provider>;
 }
 
 const length=(n:number)=>Number(n.toFixed(2))+' s';
@@ -194,7 +190,7 @@ const NotePlot=memo(function NotePlot({notes,from,to}:{notes:Note[];from:number;
   const rows=Math.max(9,high-low+3),step=120/rows;
   const offset=(high+low+rows)/2;
   const x=(t:number)=>Math.max(0,Math.min(1,(t-from)/(to-from)))*1000;
-  return <svg viewBox="0 0 1000 120" preserveAspectRatio="none" role="img" aria-label={notes.length+' notes, MIDI '+low+' to '+high}>
+  return <svg viewBox="0 0 1000 120" preserveAspectRatio="none" role="img" aria-label={notes.length+(notes.length===1?' note':' notes')+', MIDI '+low+' to '+high}>
     {notes.map(n=><rect key={JSON.stringify([n.sourceId,n.occurrenceId])} rx="2" x={x(n.onsetFrame)}
       width={Math.max(2,x(noteEnd(n))-x(n.onsetFrame)-1)} y={(offset-n.midi-.4)*step}
       height={Math.max(1.5,.8*step)} opacity={.55+n.velocity*.45}/>)}
@@ -202,7 +198,8 @@ const NotePlot=memo(function NotePlot({notes,from,to}:{notes:Note[];from:number;
 });
 
 function Roll({id,title}:{id:string;title:string}){
-  const {model,notes,transport,start,end,ready,waveform}=useContext(Context)!;
+  const {model,notes,transport,focus,ready,waveform}=useContext(Context)!;
+  const {start,end}=focus;
   const lane=model&&noteLane(model,id);
   const view=lane&&notes.views.find(v=>v.lane===lane.key&&v.revision===model.revision&&v.generation===model.generation);
   const list=useMemo(()=>{
@@ -211,14 +208,20 @@ function Roll({id,title}:{id:string;title:string}){
   },[lane,view,id,start,end]);
   const pending=!model||!!lane&&!notes.errors[lane.key]&&(!view||view.start>start||view.end<end);
   const issue=!lane?'Check the source ID':notes.errors[lane.key]?'Notes unavailable':
-    !list?.length?'No notes in this passage':list.length>2048?'Choose a shorter passage in Preview':null;
-  return <Frame title={title} detail={songName(id)} busy={pending}>
+    list&&list.length>2048?'Choose a shorter passage in Preview':null;
+  const interactive=!!(model&&ready&&!pending&&!issue&&end>start);
+  const {action,scale}=plotControls({model,transport,focus,waveform,title,interactive,
+    level:list&&!issue?list.length+(list.length===1?' note':' notes'):''});
+  return <Frame title={title} busy={pending} action={action}>
+    <Inspection focus={focus} title={title} source={id}/>
     <div className="visual-plot roll-plot">
-      {pending?null:issue?<p>{issue}</p>:<><NotePlot notes={list!} from={start} to={end}/>
-        {ready&&model&&end>start&&<WaveformLoop key={JSON.stringify([model.revision,start,end])} control={waveform} title={title}
+      {pending?null:issue?<p>{issue}</p>:<>
+        {list?.length?<NotePlot notes={list} from={start} to={end}/>:<p>No notes in this bar</p>}
+        {interactive&&model&&<WaveformLoop key={JSON.stringify([model.revision,start,end])} control={waveform} title={title}
           from={start} to={end} rate={model.sampleRate}/>}
         <Cursor transport={transport} from={start} to={end} rate={model!.sampleRate}/></>}
     </div>
+    {scale}
   </Frame>;
 }
 
@@ -229,11 +232,12 @@ function maximum(data:Signal,type:Plot) {
 
 export const SignalPlot=memo(function SignalPlot({data,type}:{data:Signal;type:Plot}){
   const peak=Math.max(1e-6,maximum(data,type));
+  const width=type==='Spectrum'?1024:data.max.length*4;
   const y=(x:number)=>60-56*x/peak;
   const line=type==='Waveform'?data.max.map((x,i)=>'M'+(4*i+2)+' '+y(x)+'V'+y(data.min[i]!)).join(''):
-    type==='Envelope'?'M0 120 '+data.rms.map((x,i)=>'L'+(4*i+2)+' '+(120-116*x/peak)).join('')+' L1024 120Z':
+    type==='Envelope'?'M0 120 '+data.rms.map((x,i)=>'L'+(4*i+2)+' '+(120-116*x/peak)).join('')+' L'+width+' 120Z':
     data.spectrum.map((db,i)=>'M'+(16*i+8)+' 120V'+(-db*120/90)).join('');
-  return <svg viewBox="0 0 1024 120" preserveAspectRatio="none" role="img"
+  return <svg viewBox={'0 0 '+width+' 120'} preserveAspectRatio="none" role="img"
     aria-label={type==='Spectrum'?'Peak spectrum from 20 Hz to 20 kHz':type==='Envelope'?'Stereo RMS amplitude':'Stereo sample peaks'}>
     <path d={line} className={'signal-'+type.toLowerCase()}/>
   </svg>;
@@ -245,64 +249,72 @@ export function Visual({view}:{view:CanvasView}){
   if(view.type==='Arrangement')return <Sections {...input} title={title}/>;
   if(view.type==='PianoRoll')return <Roll id={view.source} title={title}/>;
   const source=view.source??'master';
-  const loop=input.waveform.passage;
-  return <AudioPlot key={JSON.stringify([input.base,view.type,source,loop?.start,loop?.end])}
+  return <AudioPlot key={JSON.stringify([input.base,view.type,source])}
     title={title} source={source} type={view.type}/>;
 }
 
-function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
-  const {model,transport,signals,start,stop,bar,ready,waveform}=useContext(Context)!;
-  const data=model&&signals?.get(source);
-  // Keep the last shape in its own slot during a revision. The old reading
-  // is never exposed as a current measurement or used to draw a playhead.
-  const detail=model?songName(source)+' · '+(bar?'Bar '+(bar.bar+1):length(start/model.sampleRate)):undefined;
-  const left=model?length(start/model.sampleRate):undefined;
-  const right=model?length(stop/model.sampleRate):undefined;
-  const [last,setLast]=useState<{data:Signal;detail?:string;left?:string;right?:string}>();
-  useLayoutEffect(()=>{
-    if(data!==undefined)setLast(typeof data==='string'?undefined:{data,detail,left,right});
-  },[data,detail,left,right]);
-  const pending=data===undefined;
-  const shape=pending?last?.data:data;
-  const spectrum=type==='Spectrum';
-  const peak=data&&typeof data!=='string'?maximum(data,type):null;
-  const level=peak===null?'':peak===0?'Silent':(20*Math.log10(peak)).toFixed(1)+' dBFS '+(type==='Envelope'?'RMS':'peak');
-  const interactive=!spectrum&&ready&&model&&stop>start&&peak!==null;
+function plotControls({model,transport,focus,waveform,title,interactive,level}:{
+  model?:Arrangement;transport:Transport;focus:ReturnType<typeof useInspection>;
+  waveform:WaveformControl;title:string;interactive:boolean;level:string;
+}){
+  const {start,end,bar}=focus;
+  const rate=model?.sampleRate??48000;
   const {loop,selection,passage}=waveform;
-  const whole=!!(model&&loop&&Math.round(loop.start*model.sampleRate)===start
-    &&Math.round(loop.end*model.sampleRate)===stop);
-  const partial=!whole&&model&&visibleLoop(selection,start,stop,model.sampleRate,Math.round(waveform.songDuration*model.sampleRate));
-  const fullBar=bar?.startFrame===start&&bar.endFrame===stop;
+  const whole=!!(model&&loop&&Math.round(loop.start*rate)===start&&Math.round(loop.end*rate)===end);
+  const partial=!whole&&model&&visibleLoop(loop,start,end,rate,Math.round(waveform.songDuration*rate));
   const restore=selection&&passage;
   const exitLabel=restore?'Restore previous passage':'Exit loop';
   const exitText=restore?'Restore':'Exit loop';
   const exit=selection?waveform.restore:()=>transport.setLoop(null);
-  const expandLabel=fullBar?'Full bar':'Full plot';
-  const action=!spectrum&&<button type="button" className="wave-loop" disabled={!interactive}
+  const expandLabel=bar?'Full bar':'Full plot';
+  const action=<button type="button" className="wave-loop" disabled={!interactive}
     aria-label={whole?exitLabel+' for '+title:partial?expandLabel+' for '+title:'Loop '+title}
     aria-pressed={whole} data-partial={!!partial}
-    title={whole?exitLabel:'Loop the full plot in the mix'}
+    title={whole?exitLabel:'Loop this '+(bar?'bar':'range')+' in the mix'}
     onClick={()=>{
       if(!interactive)return;
       if(whole)exit();
-      else waveform.select({start:start/model.sampleRate,end:stop/model.sampleRate});
+      else waveform.select({start:start/rate,end:end/rate});
     }}><Repeat2/>{whole?exitText:partial?expandLabel:'Loop'}</button>;
-  return <Frame title={title} detail={detail??last?.detail} busy={pending} action={action}>
+  const scale=<div className="visual-scale">
+    <span>{model&&length(start/rate)}</span>
+    {loop&&partial?<div className="wave-status">
+      Loop · {loopTime(loop)}
+      <button type="button" className="wave-restore" title={exitLabel}
+        disabled={!interactive} aria-label={exitLabel+' for '+title} onClick={exit}>
+        <X/>{exitText}</button>
+    </div>:<span>{level}</span>}
+    <span>{model&&length(end/rate)}</span>
+  </div>;
+  return {action,scale};
+}
+
+function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
+  const {model,transport,signals,focus,ready,waveform}=useContext(Context)!;
+  const {start,end,bar}=focus;
+  const data=model&&signals?.get(source);
+  // A refresh may keep the previous shape in place, but never show another
+  // bar's sound while loading a newly inspected bar.
+  const [last,setLast]=useState<{data:Signal;start:number;end:number}>();
+  useLayoutEffect(()=>{
+    if(data!==undefined)setLast(typeof data==='string'?undefined:{data,start,end});
+  },[data,start,end]);
+  const pending=data===undefined;
+  const shape=pending&&(!model||last?.start===start&&last.end===end)?last?.data:data;
+  const spectrum=type==='Spectrum';
+  const peak=data&&typeof data!=='string'?maximum(data,type):null;
+  const level=peak===null?'':peak===0?'Silent':(20*Math.log10(peak)).toFixed(1)+' dBFS '+(type==='Envelope'?'RMS':'peak');
+  const interactive=!!(!spectrum&&ready&&model&&end>start&&peak!==null);
+  const controls=!spectrum?plotControls({model,transport,focus,waveform,title,interactive,level}):null;
+  const detail=spectrum&&model?songName(source)+' · '+(bar?'Bar '+(bar.bar+1):length(start/model.sampleRate)):undefined;
+  return <Frame title={title} detail={detail} busy={pending} action={controls?.action}>
+    {!spectrum&&<Inspection focus={focus} title={title} source={source}/>}
     <div className="visual-plot" aria-hidden={pending}>
       {!shape?<p>Loading {type.toLowerCase()}…</p>:typeof shape==='string'?<p>{shape}</p>:<SignalPlot type={type} data={shape}/>}
-      {interactive&&<WaveformLoop key={model.revision} control={waveform} title={title}
-        from={start} to={stop} rate={model.sampleRate}/>}
-      {!spectrum&&model&&data&&typeof data!=='string'&&<Cursor transport={transport} from={start} to={stop} rate={model.sampleRate}/>}
+      {interactive&&model&&<WaveformLoop key={JSON.stringify([model.revision,start,end])} control={waveform} title={title}
+        from={start} to={end} rate={model.sampleRate}/>}
+      {!spectrum&&model&&data&&typeof data!=='string'&&<Cursor transport={transport} from={start} to={end} rate={model.sampleRate}/>}
     </div>
-    <div className="visual-scale">{spectrum?<><span>20 Hz</span><span>200</span><span>2k</span><span>20 kHz</span></>:<>
-      <span>{left??last?.left}</span>
-      {selection&&partial?<div className="wave-status">
-        Loop · {loopTime(selection)}
-        <button type="button" className="wave-restore" title={exitLabel}
-          disabled={!interactive} aria-label={exitLabel+' for '+title} onClick={exit}>
-          <X/>{exitText}</button>
-      </div>:<span>{level}</span>}
-      <span>{right??last?.right}</span>
-    </>}</div>
+    {controls?.scale??<div className="visual-scale"><span>20 Hz</span><span>200</span><span>2k</span><span>20 kHz</span></div>}
   </Frame>;
 }

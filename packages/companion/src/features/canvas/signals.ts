@@ -45,6 +45,24 @@ async function request(base:string,model:Arrangement,query:Query,signal:AbortSig
   }
 }
 
+// Very slow bars may exceed the three-second scope limit. Read only the
+// inspected bar, in equal slices so the plot keeps a uniform time scale.
+async function readBar(base:string,model:Arrangement,query:Query,signal:AbortSignal){
+  const {startFrame,endFrame}=query;
+  const frames=endFrame-startFrame;
+  const count=Math.ceil(frames/(3*model.sampleRate));
+  if(count<=1)return request(base,model,query,signal);
+  const parts:Signal[]=[];
+  const edge=(i:number)=>startFrame+Math.floor(frames*i/count);
+  for(let i=0;i<count;i++){
+    parts.push(await request(base,model,{...query,startFrame:edge(i),endFrame:edge(i+1)},signal));
+  }
+  return {
+    min:parts.flatMap(p=>p.min),max:parts.flatMap(p=>p.max),rms:parts.flatMap(p=>p.rms),
+    spectrum:parts[0]!.spectrum.map((_,i)=>Math.max(...parts.map(p=>p.spectrum[i]!))),
+  };
+}
+
 export function useSignals(base:string,model:Arrangement|undefined,layout:CanvasLayout|undefined,
   startFrame:number,endFrame:number,ready:boolean) {
   const sources=useMemo(()=>Array.from(scopeSources(layout)),[layout]);
@@ -64,7 +82,7 @@ export function useSignals(base:string,model:Arrangement|undefined,layout:Canvas
         const matches=model.parts.nodes.filter(node=>node.id===source&&node.kind!=='master');
         const kind=source==='master'?'master':matches.length===1?matches[0]!.kind:null;
         try {
-          const result=kind?await request(base,model,{kind,source,startFrame,endFrame},controller.signal):'Check the source ID';
+          const result=kind?await readBar(base,model,{kind,source,startFrame,endFrame},controller.signal):'Check the source ID';
           if(!controller.signal.aborted)data.set(source,result);
         } catch {
           if(!controller.signal.aborted)data.set(source,'Sound unavailable');

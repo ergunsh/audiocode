@@ -34,7 +34,7 @@ export const samples:Example[] = [
       initial:{...PianoRoll.initial,...dynamics},
       layout:{type:'Stack',children:[
         {type:'Row',children:['lead','swell']},
-        {type:'PianoRoll',source:'lead',title:'Four-bar phrase'},
+        {type:'PianoRoll',source:'lead',title:'Lead notes'},
         {type:'Arrangement',title:'Loop a section'},
       ]},
     },

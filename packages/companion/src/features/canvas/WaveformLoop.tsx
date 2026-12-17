@@ -13,7 +13,7 @@ export function useWaveformLoop(transport:Transport,loop:LoopRange|null,songDura
   function select(range:LoopRange){
     const state=transport.getSnapshot();
     if(!state.ready||state.loop!==loop||range.end>state.duration)return;
-    remember({range,passage});
+    remember(passage?.start===range.start&&passage.end===range.end?undefined:{range,passage});
     transport.setLoop(range,{playFromStart:true});
   }
   function restore(){
