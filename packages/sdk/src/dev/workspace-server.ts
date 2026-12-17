@@ -48,13 +48,13 @@ export function evaluationPool() {
   });
   return {evaluate,snapshot:()=>({active,queued:waiting.length,highWater})};
 }
-export async function startWorkspaceServer(options:{path?:string;port?:number;open?:boolean;watchRoots?:readonly string[];localControl?:(request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number},publish:(id:string,update:ProgressUpdate)=>SongProgress)=>Promise<void>}={}):Promise<WorkspaceServer> {
+export async function startWorkspaceServer(options:{path?:string;port?:number;open?:boolean;watchRoots?:readonly string[];prepared?:PreparedProjects;localControl?:(request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number},publish:(id:string,update:ProgressUpdate)=>SongProgress)=>Promise<void>}={}):Promise<WorkspaceServer> {
   const input=resolve(options.path??process.cwd()),port=options.port??0;
   if(!Number.isInteger(port)||port<0||port>65535)throw new AudioCodeError('INVALID_COMMAND','--port must be an integer from 0 through 65535');
   let catalog=await discoverWorkspace(input),catalogError:Failure|null=null,closed=false,scanning=false;
   const initialSelected=catalog.selected, session=randomBytes(16).toString('hex'),capabilities=new AttachmentCapabilities(catalog.selected),credential=randomBytes(32).toString('base64url');
   let origin='',expectedHost='',admittedRenders=0,admittedMetadata=0;
-  const listeners=new Map<string,Listener>(),pool=evaluationPool(),prepared=new PreparedProjects();
+  const listeners=new Map<string,Listener>(),pool=evaluationPool(),prepared=options.prepared??new PreparedProjects();
   // One short-lived message per catalog entry, independent of audio revisions,
   // playback clients, attachments and listening experiments.
   const activity=new Map<string,{sentAt:number;progress:SongProgress}>();

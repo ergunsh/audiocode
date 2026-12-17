@@ -13,8 +13,9 @@ export async function startDev(
   port?: number,
   cliPath = resolve("tests/support/dev-server.mjs"),
   environment: NodeJS.ProcessEnv = {},
+  extraArgs: readonly string[] = [],
 ): Promise<StartedDev> {
-  const args = [cliPath, "dev", projectPath, "--no-open", "--json"];
+  const args = [cliPath, "dev", projectPath, "--no-open", "--json", ...extraArgs];
   if (port !== undefined) args.push("--port", String(port));
   const child = spawn(process.execPath, args, {
     stdio: "pipe",

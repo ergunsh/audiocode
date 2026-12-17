@@ -69,6 +69,14 @@ first, then a quarter-second gap, then the edit at `secondAt` seconds.
 Constant gains match loudness with peak headroom. Short edge fades apply
 only to the pair. The score and its levels stay untouched.
 
+To get the same WAV and measurements without npm startup, invoke the
+installed recipe directly from the song folder. An agent with audio input
+can read the JSON and send the file at `wav` to its audio tool in one call.
+
+```sh
+node node_modules/audiocode/dist/agent-docs/recipes/passage.mjs audiocode.project.ts 1 2
+```
+
 For a local reference, choose a comparable section by ear, such as a busy
 drop against a busy drop. This example compares four bars from bar 33 with
 the same duration starting 53.824 seconds into a file.

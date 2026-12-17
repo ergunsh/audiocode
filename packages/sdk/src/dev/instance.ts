@@ -5,11 +5,14 @@ import {request as httpRequest,type IncomingMessage,type ServerResponse} from 'n
 import {join,resolve} from 'node:path';
 import {validProgressUpdate,type ProgressUpdate,type SongProgress} from '../progress.js';
 import {readAgentDocs} from '../agent-docs.js';
+import {checkProject} from '../project-check.js';
 import {semanticHash} from '../canonical.js';
 import {nativeEnginePath} from '../runtime.js';
 import {AudioCodeError} from '../units.js';
 import {bodyJson,json,openBrowser} from './server.js';
 import {discoverWorkspace} from './workspace.js';
+import {evaluateProject} from './evaluate.js';
+import {PreparedProjects} from './prepared-projects.js';
 import {startWorkspaceServer,type WorkspaceServer} from './workspace-server.js';
 
 export const INSTANCE_PROTOCOL='audiocode-local-instance-v1';
@@ -131,9 +134,22 @@ export async function inspectInstance(options:InstanceOptions,attach=false):Prom
   let result;try{result=await control(record,attach?'attach':'status',s.selected);}catch(error){throw new AudioCodeError('DEV_INSTANCE_UNREACHABLE',`registered server did not authenticate; no process was stopped: ${error instanceof Error?error.message:String(error)}`);}
   return {ok:true,...result.instance,authenticated:true,ownership:'borrowed',projectPath:s.projectPath,...(attach?{url:result.url,expiresAt:result.expiresAt}:{})};
 }
-export async function startOrReuseInstance(options:InstanceOptions):Promise<InstanceResult>{
-  const s=await scope(options),deadline=Date.now()+WAIT_MS;
+export async function startOrReuseInstance(options:InstanceOptions & {check?:boolean}):Promise<InstanceResult>{
+  const s=await scope(options);
   if(options.port!==undefined&&(!Number.isInteger(options.port)||options.port<0||options.port>65535))fail('INVALID_COMMAND','--port must be an integer from 0 through 65535');
+  const prepared=new PreparedProjects();
+  if(options.check){
+    if(!s.projectPath)fail('INVALID_COMMAND','dev --check requires an explicit project file');
+    checkProject(join(s.root,'tsconfig.json'),s.projectPath);
+    await checkedDirectory(join(s.root,'.audio'),false);
+    // Keep score code in the normal isolated evaluator. Only a new coordinator
+    // can take this cache. A reused instance keeps its own listener state.
+    const startedAt=Date.now();
+    const value=await evaluateProject(s.projectPath,s.watchRoots);
+    if(!value.build.ok)throw new AudioCodeError('BUILD_FAILED','project build failed',{diagnostics:value.build.diagnostics});
+    await prepared.remember(value,s.watchRoots,startedAt);
+  }
+  const deadline=Date.now()+WAIT_MS;
   await mkdir(join(s.root,'.audio'),{recursive:true,mode:0o700});await checkedDirectory(join(s.root,'.audio'),false);
   try{await mkdir(s.directory,{mode:0o700});}catch(error){if(code(error)!=='EEXIST')throw error;}await checkedDirectory(s.directory,true);
   for(;;){
@@ -143,7 +159,7 @@ export async function startOrReuseInstance(options:InstanceOptions):Promise<Inst
       let server:WorkspaceServer|undefined;
       try{
         await publish(s,record);
-        server=await startWorkspaceServer({...(options.path===undefined?{}:{path:options.path}),...(options.port===undefined?{}:{port:options.port}),watchRoots:s.watchRoots,open:false,localControl:(request,response,issue,publish)=>localHandler(record,request,response,issue,publish)});
+        server=await startWorkspaceServer({...(options.path===undefined?{}:{path:options.path}),...(options.port===undefined?{}:{port:options.port}),watchRoots:s.watchRoots,prepared,open:false,localControl:(request,response,issue,publish)=>localHandler(record,request,response,issue,publish)});
         record.origin=server.url;record.state='ready';await publish(s,record);
         const owned=server;
         const wrapped:WorkspaceServer={...owned,close:async()=>{await owned.close();await removeOwn(s,record);}};

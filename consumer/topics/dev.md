@@ -1,12 +1,19 @@
 # Edit and audition
 
-For a new song, start the companion immediately after the first original
-2–4 bars pass check and build. Confirm the selected song and enabled Play
+For a new song, run `npm run dev -- --check` on the first original 2–4 bars.
+For a visible in-app tab use `npm run dev -- --check --no-open` and open
+the returned URL visibly. Confirm the selected song and enabled Play
 control. Tell the listener they can press Play and loop the sketch. Continue
 working in the same tab without waiting for feedback.
 
 **Only run projects you trust.** Building, previewing or rendering a local
 score runs its TypeScript and imports with your account’s permissions.
+
+With an explicit score, `audiocode dev audiocode.project.ts --check --reuse`
+checks the adjacent tsconfig.json and builds the score before starting or
+attaching. A failure stops the command before opening a tab. A new server
+can reuse the build while its watched inputs remain unchanged. Later saves
+rebuild live. Run `npm run check` to type-check an edit without restarting.
 
 Run `npm run dev` in an initialized project to start or reuse the companion and
 open the visible system browser. For a host-managed visible in-app tab, run

@@ -13,7 +13,7 @@ const start = "<!-- audiocode:guidance ";
 const end = "<!-- /audiocode:guidance -->";
 const journalName = ".audiocode/guidance-transaction.json";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const guidanceTemplateVersion = 15;
+export const guidanceTemplateVersion = 16;
 export interface GuidanceIdentity { packageVersion: string; buildIdentity: string; docIdentity: string; nativeIdentity: string; templateVersion: number }
 interface Metadata extends GuidanceIdentity { schemaVersion: 1; bodyHash: string }
 interface Transaction { schemaVersion: 1; planId: string; root: string; before: string | null; after: string; identity: GuidanceIdentity; skill: unknown; state: "pending" | "applied" | "rolled-back" }
@@ -47,8 +47,8 @@ export const firstPreview = {
   recipe: "node_modules/audiocode/dist/agent-docs/recipes/sketch.ts",
   steps: [
     "For a new song, write an original 2–4 bar sketch in audiocode.project.ts. Set export const songTitle. Preserve existing music on resume.",
-    "Run npm run check and npm run build. Fix errors, then immediately open a visible preview.",
-    "For an in-app tab run npm run dev -- --no-open and open its one-use URL with visible: true. Otherwise npm run dev opens the system browser.",
+    "Start the visible preview in one call. Use --check for type check and native build. Fix errors and retry.",
+    "For an in-app tab run node_modules/.bin/audiocode dev audiocode.project.ts --check --reuse --json --no-open and open its one-use URL with visible: true. Otherwise npm run dev -- --check opens the system browser.",
     "Confirm the song and enabled Play control. Tell the listener they can press Play and loop the sketch.",
     "Keep the same tab and server running. Continue without waiting for feedback. Send a short musical update with npx --no-install audiocode progress before you audition. For a new track, design the sound of the defining part in this loop before extending the arrangement.",
   ],
@@ -105,6 +105,7 @@ Start with built-in effects. If they cannot produce the requested sound,
 look up experimental custom DSP with \`npx --no-install audiocode docs dsp --json\`.
 
 Listen to a representative passage in stereo with \`npm run audition -- 1 2\`.
+For faster auditions run \`node node_modules/audiocode/dist/agent-docs/recipes/passage.mjs audiocode.project.ts 1 2\` and pass the returned \`wav\` to your audio tool in the same call.
 When the listener provides a local reference, compare a similar section at
 matched loudness with \`--reference "track.wav" --at 30\` (seconds).
 Use \`--inspect\` to investigate balance and timing, then try one change and

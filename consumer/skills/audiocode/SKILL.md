@@ -45,10 +45,11 @@ ready result for new music. Preserve existing scores on resume.
 1. Write a distinctive rhythm or motif in `audiocode.project.ts`. Adapt
    the sample-free sketch or starter with simple instruments. Never present
    unchanged example music. Look up only what you need to write these bars.
-2. Run `npm run check` and `npm run build`. Fix errors and immediately follow
-   the [Codex handoff](references/codex.md). For an in-app tab use
-   `npm run dev -- --no-open` and open the one-use URL visibly. Otherwise
-   `npm run dev` opens the system browser. Leave borrowed servers alone.
+2. Use the checked preview in `firstPreview` and follow the
+   [Codex handoff](references/codex.md). It combines `npm run check` and
+   `npm run build` with startup. Fix errors and retry. For an in-app tab use
+   `npm run dev -- --check --no-open` and open the one-use URL visibly. Otherwise
+   `npm run dev -- --check` opens the system browser. Leave borrowed servers alone.
 3. Confirm the song title and Play control. Tell the listener they can press
    Play and loop the sketch. Keep the same tab and foreground server running.
    Continue without waiting for feedback.

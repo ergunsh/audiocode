@@ -13,7 +13,7 @@ import { AudioCodeError } from "./units.js";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const metadataName = ".audiocode/init.json";
 const archiveName = ".audiocode/audiocode.tgz";
-const templateVersions = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3] as const;
+const templateVersions = [13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3] as const;
 interface InitState {
   schemaVersion: 1;
   templateVersion: typeof templateVersions[number];
@@ -76,7 +76,11 @@ function generatedFiles(version: string, dependency: string, starter: string, gu
       audition: "node node_modules/audiocode/dist/agent-docs/recipes/passage.mjs audiocode.project.ts",
       export: "audiocode render master audiocode.project.ts --intent export --quality final --encoding wav-pcm24 --json", docs: "audiocode docs --json",
     }, dependencies: { audiocode: dependency } }, null, 2) + "\n",
-    "tsconfig.json": JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, noEmit: true, allowImportingTsExtensions: true, types: ["node"], typeRoots: ["./node_modules/@types", "./node_modules/audiocode/node_modules/@types"] }, include: ["audiocode.project.ts", "music/**/*.ts"] }, null, 2) + "\n",
+    "tsconfig.json": JSON.stringify({ compilerOptions: {
+      target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, noEmit: true,
+      skipLibCheck: true, allowImportingTsExtensions: true, types: ["node"],
+      typeRoots: ["./node_modules/@types", "./node_modules/audiocode/node_modules/@types"],
+    }, include: ["audiocode.project.ts", "music/**/*.ts"] }, null, 2) + "\n",
     "audiocode.project.ts": starter,
     ".gitignore": "node_modules/\n.audio/*\n!.audio/manifest.lock\n!.audio/assets/\n.audiocode/init.lock\n.audiocode/*.tmp\n",
     "AGENTS.md": "# Working on this music project\n\nRead README.md for setup and project commands.\n\n" + guidance,
@@ -107,7 +111,9 @@ No Git repository is created automatically.
 ## Make music
 
 - Adapt audiocode.project.ts with your own music before opening the preview.
-- npm run check — TypeScript check.
+- npm run dev -- --check — check, build and open the first sketch in one call.
+- npm run check — strictly check score code against the installed types.
+  Set skipLibCheck to false in tsconfig.json to also check declaration files.
 - npm run build — native compilation and diagnostics.
 - npm run dev — start or reuse the companion and open your visible system browser.
   Press Play, listen and give your agent feedback. Keep the preview alive.
@@ -123,7 +129,7 @@ No Git repository is created automatically.
   their levels over time. Add --bus main --band 20-120 to trace the bass.
 - npm run export — final 24-bit WAV, only when you request an export.
 
-For a visible in-app preview, the agent can run npm run dev -- --no-open, then
+For a visible in-app preview, the agent can run npm run dev -- --check --no-open, then
 open the returned one-use URL in a visible host browser tab. A headless test tab
 or screenshot is not a handoff. Ask for a fresh link with dev-attach if needed.
 

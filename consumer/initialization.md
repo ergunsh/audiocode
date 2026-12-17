@@ -29,6 +29,9 @@ calls audiocode check, using its bundled compiler/declarations without fetching 
 separate development toolchain. The checker respects the project's tsconfig and
 adds bundled declarations to its effective type roots. No project code executes
 during a typecheck. Generated typeRoots also expose the bundle to editors.
+New scores use strict checking with `skipLibCheck` enabled. The compiler checks
+your music against the installed types and skips checking the declarations
+themselves. Set it to false in tsconfig.json to check those files too.
 
 Local package preparation uses an owned temporary npm cache. Local-archive
 installation uses a writable project cache and runs offline, so an inaccessible
@@ -55,8 +58,8 @@ WAV, start a server, create Git history or download samples.
 For a new song, follow `firstPreview` in a ready result. Its `recipe` path is
 relative to `commandDirectory` and points to a runnable [two-bar sketch](recipes/sketch.ts).
 Its ordered `steps` also appear in the generated AGENTS.md. Adapt the music to
-the brief before opening the preview. Run check and build, then immediately
-open the first original sketch. Confirm the title and enabled Play control.
+the brief before opening the preview. Use [checked preview](topics/dev.md)
+to check, build and open the sketch in one call. Confirm the title and enabled Play control.
 Tell the listener they can press Play and loop it while you keep writing.
 Use the same tab for private audition follow-up, sound design and arrangement.
 On resume, preserve existing music. A pending install omits `firstPreview`.
@@ -93,8 +96,9 @@ Resume still checks the original package and docs identity. Existing projects
 can run the installed passage recipe directly. Guidance refresh leaves their
 package scripts alone.
 
-`npm run dev` opens the system browser. For an in-app tab use
-`npm run dev -- --no-open` and open its returned URL in a visible host surface. A headless tab does not deliver a
+`npm run dev -- --check` opens the system browser after a successful build.
+For an in-app tab use `npm run dev -- --check --no-open` and open its returned
+URL in a visible host surface. A headless tab does not deliver a
 human preview. Leave the preview alive for feedback; export only when requested.
 Read [dev](topics/dev.md) for one-use links and instance ownership. The optional
 [skill](skills.md) uses the same workflow; [guidance](guidance.md) updates existing

@@ -1,14 +1,12 @@
 #!/usr/bin/env node
 import { agentGuidance } from "./agent-guidance.js";
 import { agentSkill } from "./agent-skill.js";
-import { checkProject } from "./project-check.js";
 import { initializeProject } from "./project-init.js";
 import { lookupAgentDocs } from "./agent-docs.js";
 import { resolve } from "node:path";
 import type { WorkspaceServer } from "./dev/workspace-server.js";
 import { canvasFeedback } from "./dev/canvas-feedback.js";
 import { validProgressUpdate } from "./progress.js";
-import { inspectInstance, publishProgress, startOrReuseInstance } from "./dev/instance.js";
 import { resolveProject } from "./project-loader.js";
 import { build, manageCache, render } from "./runtime.js";
 import { addStock, stockLibrary } from "./stock.js";
@@ -25,7 +23,7 @@ function splitArguments(argv: string[]): { positionals: string[]; flags: Map<str
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]!;
     if (!argument.startsWith("--")) { positionals.push(argument); continue; }
-    if (["--json", "--dry-run", "--no-open", "--no-install", "--resume", "--offline", "--yes", "--reuse", "--summary", "--finished", "--ack", "--done"].includes(argument)) { flags.set(argument, []); continue; }
+    if (["--json", "--dry-run", "--no-open", "--no-install", "--resume", "--offline", "--yes", "--reuse", "--summary", "--finished", "--ack", "--done", "--check"].includes(argument)) { flags.set(argument, []); continue; }
     const value = argv[++index];
     if (value === undefined) throw new AudioCodeError("INVALID_COMMAND", `${argument} requires a value`);
     const values = flags.get(argument) ?? []; values.push(value); flags.set(argument, values);
@@ -43,7 +41,7 @@ const commandUsage: Readonly<Record<string, string>> = {
   dsp: "audiocode dsp <source> --params key[,key...] [--pages number] [--json]",
   build: "audiocode build [project.ts] [--json]",
   render: renderUsage,
-  dev: "audiocode dev [file-or-directory] [--reuse] [--no-open] [--port number] [--watch path ...] [--json]",
+  dev: "audiocode dev [file-or-directory] [--check] [--reuse] [--no-open] [--port number] [--watch path ...] [--json]",
   progress: 'audiocode progress ["short musical update" | --done] [--project project.ts] [--json]',
   canvas: "audiocode canvas [project.ts] [--session uuid] [--wait seconds] [--finished] [--ack] [--json]",
   "dev-status": "audiocode dev-status [file-or-directory] [--json]",
@@ -93,6 +91,9 @@ async function main(): Promise<unknown> {
     return summary ? renderSummary(result) : result;
   }
   const { positionals, flags } = splitArguments(args);
+  if (flags.has("--check") && (command !== "dev" || positionals.length !== 1)) {
+    throw new AudioCodeError("INVALID_COMMAND", "--check requires audiocode dev <project.ts>");
+  }
   if (command === "dsp") {
     if (positionals.length !== 1 || !flags.has("--params") || [...flags.keys()].some(k => !["--params","--pages","--json"].includes(k))
       || [...flags.values()].some(v => v.length > 1)) throw new AudioCodeError("INVALID_COMMAND", commandUsage.dsp!);
@@ -131,6 +132,7 @@ async function main(): Promise<unknown> {
   }
   if (command === "check") {
     if (positionals.length > 1 || [...flags.keys()].some(flag => flag !== "--json")) throw new AudioCodeError("INVALID_COMMAND", "audiocode check [tsconfig.json] [--json]");
+    const { checkProject } = await import("./project-check.js");
     return checkProject(positionals[0]);
   }
   if (command === "build") return build((await resolveProject(positionals[0])).project);
@@ -144,6 +146,7 @@ async function main(): Promise<unknown> {
         (flags.has("--project") && (!file || file.startsWith("--"))) || !validProgressUpdate(update)) {
       throw new AudioCodeError("INVALID_COMMAND", commandUsage.progress! + " (one line, 1–128 characters if supplied)");
     }
+    const { publishProgress } = await import("./dev/instance.js");
     return publishProgress(file ?? "audiocode.project.ts", update);
   }
   if (command === "canvas") {
@@ -154,9 +157,11 @@ async function main(): Promise<unknown> {
   }
   if (command === "dev-status" || command === "dev-attach") {
     if (positionals.length > 1 || [...flags.keys()].some(flag => flag !== "--json")) throw new AudioCodeError("INVALID_COMMAND", `${command} [file-or-directory] [--json]`);
+    const { inspectInstance } = await import("./dev/instance.js");
     return inspectInstance({ ...(positionals[0] ? { path: positionals[0] } : {}) }, command === "dev-attach");
   }
   if (command === "dev") {
+    const { startOrReuseInstance } = await import("./dev/instance.js");
     const path = resolve(positionals[0] ?? process.cwd());
     const portText = flags.get("--port")?.[0];
     const port = portText === undefined ? undefined : Number(portText);
@@ -164,6 +169,7 @@ async function main(): Promise<unknown> {
       path,
       ...(flags.has("--watch") ? { watchRoots: flags.get("--watch")! } : {}),
       reuse: flags.has("--reuse"),
+      check: flags.has("--check"),
       ...(port === undefined ? {} : { port }),
       open: !flags.has("--no-open"),
     });

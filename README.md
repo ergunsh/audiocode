@@ -165,6 +165,11 @@ The default copyable prompt always uses the public GitHub skill.
   tests and both Rust crates. See [the contributor guide](AGENTS.md).
 - `npm run test:package` exercises package contents, installed CLI capabilities,
   project initialization and skill management from one freshly built archive.
+- After `npm run build`, run `node benchmarks/dev-loop/listen.mjs 5` to time
+  five two-bar sketches in a disposable offline project. It measures setup,
+  save to first live audio and a separate four-second stereo WAV audition.
+  Add `--separate` to compare separate check, build and audition scripts.
+  Timings exclude writing the music, browser startup and device playback.
 - `npm run eval:agents -- list` shows the [agent guidance scenarios](verification/agent-evals/README.md).
   Compare fresh runs against a frozen package and review the listening results.
 - `npm run test:dsp` checks processor builds, native audio and both Canvas

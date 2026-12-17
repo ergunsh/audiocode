@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -39,4 +39,63 @@ test("the packed audiocode executable serves its bundled player outside the chec
   } finally {
     await stopDev(started);
   }
+
+  await t.test("checked preview rejects errors before startup and shares one isolated build with the listener", async () => {
+    const cli = resolve(consumer, "node_modules/.bin/audiocode");
+    const entry = resolve(consumer, "score.ts");
+    const marker = resolve(consumer, "evaluations");
+    const source = `
+      import { appendFileSync } from 'node:fs';
+      import { standalone, sine, hz, sec } from 'audiocode';
+      appendFileSync(${JSON.stringify(marker)}, 'x');
+      export default standalone(sine(hz(330)), {duration: sec(1)});
+    `;
+    await writeFile(resolve(consumer, "tsconfig.json"), JSON.stringify({
+      compilerOptions: {module: "NodeNext", strict: true, skipLibCheck: true, types: ["node"]},
+      files: ["score.ts"],
+    }));
+    const checked = (file: string) => startDev(file, undefined, cli, {AUDIOCODE_ENGINE: undefined}, ["--check", "--reuse"]);
+    await writeFile(entry, source + 'const bad: number = "wrong";');
+    await assert.rejects(checked(entry), /TS2322/);
+    await assert.rejects(readFile(marker), {code: "ENOENT"});
+    await writeFile(entry, source);
+    await assert.rejects(checked(projectPath), /does not include/);
+    await writeFile(entry, 'export default {};');
+    await assert.rejects(checked(entry), /default-export an AudioProject/);
+    await writeFile(entry, source);
+    const dev = await checked(entry);
+    try {
+      assert.equal(await readFile(marker, "utf8"), "x");
+      const {origin, hash} = new URL(dev.startup.url);
+      const post = (path: string, body: unknown, cookie = "") => fetch(origin + path, {
+        method: "POST", headers: {Origin: origin, "Content-Type": "application/json", Cookie: cookie},
+        body: JSON.stringify(body),
+      });
+      const auth = await post("/api/bootstrap", {capability: hash.slice("#bootstrap=".length)});
+      const cookie = auth.headers.get("set-cookie")!.split(";")[0]!;
+      const {selected} = await auth.json() as {selected: string};
+      const listener = "checked_preview_listener";
+      const select = async (intent: number) => {
+        const reply = await post("/api/workspace/select", {listener, project: selected, intent}, cookie);
+        assert.equal(reply.status, 202);
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline) {
+          const response = await fetch(origin + "/api/workspace?listener=" + listener, {headers: {Origin: origin, Cookie: cookie}});
+          const {workspace} = await response.json() as {workspace: {status: string}};
+          if (workspace.status === "ready") return;
+          assert.equal(workspace.status, "building");
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.fail("checked preview did not become ready");
+      };
+      await select(1);
+      assert.equal(await readFile(marker, "utf8"), "x");
+      await post("/api/workspace/release", {listener}, cookie);
+      await writeFile(entry, source.replace("330", "440"));
+      await select(3);
+      assert.equal(await readFile(marker, "utf8"), "xx");
+    } finally {
+      await stopDev(dev);
+    }
+  });
 });
