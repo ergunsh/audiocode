@@ -223,7 +223,12 @@ export interface RenderResult {
 
 export interface RenderOptions {
   readonly range?: TimeRange | BeatRange | BarRange | "all";
+  /** Defaults to final for export and preview otherwise. Explicit quality stays
+   * in the render identity. Set clip stretch quality on the clip itself. */
   readonly quality?: "preview" | "final";
+  /** Preview gives basic measurements. Analysis adds full measurements and
+   * captured taps. Export gives full measurements and enforces the ceiling.
+   * Inspection is a compatibility alias for analysis. */
   readonly intent?: "preview" | "analysis" | "inspection" | "export";
   readonly seed?: number;
   readonly sampleRate?: 44100 | 48000 | 96000;
@@ -273,19 +278,22 @@ export interface PreparedProjectResult {
 
 function normalizeRenderOptions(options: RenderOptions): Required<RenderOptions> {
   const range = options.range ?? "all";
-  const normalized = {
+  // Canonicalize new requests before hashing. Prior manifests and analysis
+  // queries by immutable render hash keep their original native identity.
+  const intent = options.intent === "inspection" ? "analysis" : options.intent ?? "preview";
+  const quality = options.quality ?? (intent === "export" ? "final" : "preview");
+  if (intent === "export" && quality !== "final") {
+    throw new AudioCodeError("INVALID_RENDER_OPTIONS", "export intent requires final quality");
+  }
+  return {
     range,
-    quality: options.quality ?? (options.intent === "export" ? "final" : "preview"),
-    intent: options.intent ?? "preview",
+    quality,
+    intent,
     seed: options.seed ?? 0,
     sampleRate: options.sampleRate ?? 48000,
     encoding: options.encoding ?? "wav-f32",
     tail: options.tail ?? (range === "all" ? "auto" : "truncate"),
-  } as Required<RenderOptions>;
-  if (normalized.intent === "export" && normalized.quality === "preview") {
-    throw new AudioCodeError("INVALID_RENDER_OPTIONS", "export intent requires final quality");
-  }
-  return normalized;
+  };
 }
 
 function renderTargetName(target: string | { readonly explicitId?: string }): string {
@@ -327,16 +335,13 @@ export async function writePreparedRenderOptions(
   return optionsPath;
 }
 
-async function writeRenderOptions(
-  artifact: Awaited<ReturnType<typeof materializeIr>>,
-  options: RenderOptions,
-): Promise<string> {
-  return writePreparedRenderOptions({
+function preparedInput(artifact: Omit<Materialized, "ir">): PreparedProject {
+  return {
     projectHash: artifact.projectHash,
     irPath: artifact.irPath,
     projectRoot: artifact.ctx.projectRoot,
     artifactRoot: artifact.ctx.artifactRoot,
-  }, options);
+  };
 }
 
 function context(project: AudioProject): Required<ProjectExecutionContext> {
@@ -572,17 +577,7 @@ export async function sliceToTransients(projectOrCompiled: AudioProject | Compil
 
 export async function render(projectOrCompiled: AudioProject | CompiledProject, target: string | { readonly explicitId?: string }, options: RenderOptions = {}): Promise<RenderResult> {
   const project = projectOrCompiled instanceof CompiledProject ? projectOrCompiled.project : projectOrCompiled;
-  const artifact = await materializeIr(project);
-  const targetName = renderTargetName(target);
-  const optionsPath = await writeRenderOptions(artifact, options);
-  const native = await invoke(["render", "--ir", artifact.irPath, "--target", targetName, "--project-root", artifact.ctx.projectRoot, "--artifact-root", artifact.ctx.artifactRoot, "--options", optionsPath]) as Omit<RenderResult, "analysisTaps"> & { readonly analysisTaps: readonly NativeAnalysisTap[] };
-  return {
-    ...native,
-    analysisTaps: native.analysisTaps.map(({ measurementsJson, ...tap }) => ({
-      ...tap,
-      measurements: JSON.parse(measurementsJson) as FullMeasurements,
-    })),
-  };
+  return renderPrepared(preparedInput(await materializeIr(project)), target, options);
 }
 
 export async function estimate(
@@ -593,7 +588,7 @@ export async function estimate(
   const project = projectOrCompiled instanceof CompiledProject ? projectOrCompiled.project : projectOrCompiled;
   const artifact = await materializeIr(project);
   const targetName = renderTargetName(target);
-  const optionsPath = await writeRenderOptions(artifact, options);
+  const optionsPath = await writePreparedRenderOptions(preparedInput(artifact), options);
   const native = await invoke([
     "estimate",
     "--ir", artifact.irPath,
@@ -610,34 +605,6 @@ export async function estimate(
     estimatedWallClockMs,
     ...(preroll ? { preroll } : {}),
     ...(inspectionFiles !== undefined ? { inspectionFiles } : {}),
-  };
-}
-
-export async function devRenderPlan(
-  projectOrCompiled: AudioProject | CompiledProject,
-  target: string | { readonly explicitId?: string } = "master",
-  sampleRate: 44100 | 48000 | 96000 = 48000,
-): Promise<DevRenderPlan> {
-  const project = projectOrCompiled instanceof CompiledProject ? projectOrCompiled.project : projectOrCompiled;
-  const artifact = await materializeIr(project);
-  const targetName = renderTargetName(target);
-  const optionsPath = await writeRenderOptions(artifact, { sampleRate, range: "all", tail: "truncate" });
-  const native = await invoke([
-    "estimate",
-    "--ir", artifact.irPath,
-    "--target", targetName,
-    "--project-root", artifact.ctx.projectRoot,
-    "--artifact-root", artifact.ctx.artifactRoot,
-    "--options", optionsPath,
-  ]) as NativeRenderEstimate;
-  return {
-    projectHash: artifact.projectHash,
-    target: targetName,
-    sampleRate,
-    channels: 2,
-    sourceDurationFrames: native.sourceDurationFrames,
-    sourceDurationSeconds: native.sourceDurationSeconds,
-    targetLatencyFrames: native.targetLatencyFrames,
   };
 }
 
@@ -708,12 +675,7 @@ export async function prepareProject(project: AudioProject, onPublished?: Publis
 }
 
 async function prepareMaterialized(artifact: Omit<Materialized,"ir">, onPublished?: Published): Promise<PreparedProjectResult> {
-  const prepared: PreparedProject = {
-    projectHash: artifact.projectHash,
-    irPath: artifact.irPath,
-    projectRoot: artifact.ctx.projectRoot,
-    artifactRoot: artifact.ctx.artifactRoot,
-  };
+  const prepared = preparedInput(artifact);
   // Native candidate preparation can run concurrently with validation.
   // The coordinator cannot publish or commit an unvalidated project.
   onPublished?.(prepared);
@@ -738,7 +700,7 @@ async function prepareMaterialized(artifact: Omit<Materialized,"ir">, onPublishe
 
 export async function renderPrepared(
   prepared: PreparedProject,
-  target: string,
+  target: string | { readonly explicitId?: string },
   options: RenderOptions = {},
   signal?: AbortSignal,
 ): Promise<RenderResult> {

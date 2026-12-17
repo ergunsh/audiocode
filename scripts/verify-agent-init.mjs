@@ -99,12 +99,16 @@ try {
  assert.match(panels.content,/audiocode\.watch/);
  mark('starter-links-advanced-guides-after-first-preview-without-toolchain-setup');
  report.project=target; report.identities={build:ready.buildIdentity,docs:ready.docIdentity};
- for(const script of ['check','build','export','docs']) await run('npm',['run',script],target);
- const render=async(extra={})=>JSON.parse(await run(process.execPath,[projectCli,'render','master','audiocode.project.ts','--intent','export','--quality','final','--encoding','wav-pcm24','--json'],target,0,extra));
- const audio=await render(),decoded=decodeWav(await readFile(audio.path));
+ for(const script of ['check','build','docs']) await run('npm',['run',script],target);
+ const audio=JSON.parse(await run('npm',['run','--silent','export'],target));
+ const render=async(extra={})=>JSON.parse(await run(process.execPath,[projectCli,'render','master','audiocode.project.ts','--intent','export','--encoding','wav-pcm24','--json'],target,0,extra));
+ const decoded=decodeWav(await readFile(audio.path));
  assert.equal(decoded.frames,362400); verifyBasicMeasurements(decoded,audio.measurements); assert.equal(audio.measurements.clipping.samples,0);
  assert(decoded.pcm.some(c=>c.some(x=>Math.abs(x)>1e-5)));
- const warm=await render(); for(const field of ['renderHash','nativePcmHash','encodedFileHash']) assert.equal(warm[field],audio[field]);
+ const warm=await render();
+ assert.equal(warm.cached,true);
+ for(const field of ['renderHash','nativePcmHash','encodedFileHash','manifestPath']) assert.equal(warm[field],audio[field]);
+ mark('generated-export-matches-derived-final-quality');
  // Compare the same two bars across a source edit. A pure gain change should
  // disappear in the listening copy, while the actual project stays quieter.
  const audition = async (args, expected = 0) => JSON.parse(await run('npm',

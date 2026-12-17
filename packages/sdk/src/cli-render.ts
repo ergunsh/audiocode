@@ -1,7 +1,8 @@
 import type { RenderOptions } from "./runtime.js";
 import { AudioCodeError, ms, sec } from "./units.js";
 
-export const renderUsage = "audiocode render <target> [project.ts] [--intent preview|analysis|inspection|export] [--quality preview|final] [--encoding wav-f32|wav-pcm24] [--sample-rate 44100|48000|96000] [--range all|seconds:start..end] [--tail auto|truncate|ms:duration] [--seed integer] [--summary] [--json]";
+export const renderUsage = "audiocode render <target> [project.ts] [--intent preview|analysis|export] [--encoding wav-f32|wav-pcm24] [--sample-rate 44100|48000|96000] [--range all|seconds:start..end] [--tail auto|truncate|ms:duration] [--seed integer] [--summary] [--json]";
+export const renderGuidance = "Preview gives basic measurements by default. Analysis records full measurements and taps. Export enforces the ceiling and gives full measurements. Choose --encoding wav-pcm24 for a 24-bit WAV. The CLI accepts --intent inspection as an alias for analysis. Omit --quality preview|final to select final for export and preview otherwise.";
 
 function choice<const T extends string>(flag: string, value: string, choices: readonly T[]): T {
   const match = choices.find(option => option === value);

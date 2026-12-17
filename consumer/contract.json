@@ -1,5 +1,5 @@
 {
   "schemaVersion": 1,
-  "exportDeclarations": "sha256:64bbfb8da6064e5258397e9831d929f93e65b1d124dd9599dbb7942ecc35d634",
-  "review": "SampleRegistry.import retains the ignored characterize option as deprecated and directs callers to render measurements. Experimental defineEffect belongs to the dsp topic. AuditionCanvas remains in foundations. Its optional HTML panel and bound views of existing score keys are documented in the experimental panels topic."
+  "exportDeclarations": "sha256:e5f85cf032f608f43c899719d42f26968ade5dc8ea829489e5e2f2fdd1583d32",
+  "review": "RenderOptions documents the inspection alias and intent-based quality defaults without changing accepted types. SampleRegistry.import retains the ignored characterize option as deprecated and directs callers to render measurements. Experimental defineEffect belongs to the dsp topic. AuditionCanvas remains in foundations. Its optional HTML panel and bound views of existing score keys are documented in the experimental panels topic."
 }

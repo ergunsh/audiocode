@@ -12,7 +12,7 @@ import { build, manageCache, render } from "./runtime.js";
 import { addStock, stockLibrary } from "./stock.js";
 import { registry } from "./registry.js";
 import { buildDsp } from "./dsp-build.js";
-import { parseRenderArguments, renderUsage } from "./cli-render.js";
+import { parseRenderArguments, renderGuidance, renderUsage } from "./cli-render.js";
 import { AudioCodeError } from "./units.js";
 
 let activeDevServer: WorkspaceServer | undefined;
@@ -56,7 +56,7 @@ function help(command?: string): unknown {
       experimental: true,
       guidance: "Experimental custom audio processors. Run audiocode docs dsp --json for source requirements, setup and playable examples.",
     } : {
-      guidance: "Use audiocode docs --json for installed topics and recipes. Help never evaluates a project, starts a server or creates files.",
+      guidance: command === "render" ? renderGuidance : "Use audiocode docs --json for installed topics and recipes. Help never evaluates a project, starts a server or creates files.",
     }),
   };
 }

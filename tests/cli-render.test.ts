@@ -71,4 +71,14 @@ test("the render CLI rejects invalid requests before executing the project and h
   const wav = inspectWav(await readFile(result.path));
   assert.equal(wav.sampleRate, 44100);
   assert.equal(wav.frames, 1764);
+
+  const alias = run(["--intent", "inspection"], 0);
+  const analysis = run(["--intent", "analysis"], 0);
+  assert.equal(analysis.cached, true);
+  assert.equal(alias.renderHash, analysis.renderHash);
+  assert.equal(alias.manifestPath, analysis.manifestPath);
+  assert.equal(JSON.parse(await readFile(alias.manifestPath, "utf8")).intent, "analysis");
+  assert.equal(alias.measurements.detail, "full");
+  assert.equal(alias.analysisTaps.length, 1);
+  assert.deepEqual(alias.analysisTaps, analysis.analysisTaps);
 });

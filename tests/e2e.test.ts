@@ -2,7 +2,7 @@ import {assetObjectHash} from "../packages/sdk/src/ir.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,10 +11,11 @@ import test from "node:test";
 import {
   AudioCodeError, build, cents, contributors, convolve, dB, dbfs, dc, delay, delayFx, distortion, dynamics, env, estimate, hat, hz, impulse, kick808, kick909, mix, ms, noise, norm, occupancy, pan, perc, registry, render, sample,
   saturate, sec, sine, snare909, spectralOverlap, phaseCorrelation, standalone, subBass, subtractive, svf12, q, clip, saw, square, transients, tri, bipolar, note, notes, beats, dbtp, s, bpm, degrees, degreePitch, key, instrument,
-  arrange, audioClip, bank, bars, bus, compressor, control, eq, freeze, lfo, limiter, master, octaves, project, ratio, reverb, section, send, seq,
+  arrange, audioClip, bank, bars, bus, compile, compressor, control, eq, freeze, lfo, limiter, master, octaves, project, ratio, reverb, section, send, seq,
 } from "../packages/sdk/src/index.js";
 import type { Beats, EqBand, FrequencyBand, Hz, Ms } from "../packages/sdk/src/index.js";
 import { canonicalStringify } from "../packages/sdk/src/canonical.js";
+import { nativeEnginePath, prepareProject } from "../packages/sdk/src/runtime.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -287,14 +288,66 @@ test("full render intents measure every current full group over emitted PCM", as
   assert.deepEqual(exported.analysisTaps, []);
 });
 
+test("inspection aliases analysis for new requests and preserves previous render hashes for queries", async t => {
+  const projectRoot = await mkdtemp(resolve(tmpdir(), "audiocode-e2e-intent-alias-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const part = note("A3", { duration: beats(2) })
+    .sound(instrument(voice => sine(voice.note).gain(dB(-12))).id("synth")).id("lead");
+  const arrangement = arrange(section("verse", { length: beats(2), layers: [part] }));
+  const authored = project({
+    arrangement, master: master({ input: bus({ id: "main", input: part }) }),
+    executionContext: { projectRoot },
+  });
+  const { prepared } = await prepareProject(authored);
+  const range = sec(0.1, 0.6);
+  // Bypass SDK normalization to write the same native request as a pinned
+  // pre-alias package. The resulting immutable manifest must remain usable.
+  const optionsPath = resolve(projectRoot, "legacy.json");
+  await writeFile(optionsPath, JSON.stringify({
+    range, intent: "inspection", quality: "preview", sampleRate: 48000, encoding: "wav-f32", seed: 0, tail: "truncate",
+  }));
+  const { stdout } = await execFileAsync(nativeEnginePath(), [
+    "render", "--ir", prepared.irPath, "--target", "main", "--project-root", prepared.projectRoot,
+    "--artifact-root", prepared.artifactRoot, "--options", optionsPath,
+  ]);
+  const legacy = JSON.parse(stdout);
+  const original = await readFile(legacy.manifestPath, "utf8");
+  assert.equal(JSON.parse(original).intent, "inspection");
+
+  const compiled = await compile(authored);
+  const alias = await compiled.render("main", { range, intent: "inspection" });
+  assert.notEqual(alias.renderHash, legacy.renderHash);
+  assert.equal(alias.nativePcmHash, legacy.nativePcmHash);
+  const canonical = await render(authored, "main", { range, intent: "analysis" });
+  assert.equal(canonical.cached, true);
+  assert.equal(canonical.renderHash, alias.renderHash);
+  assert.equal(canonical.manifestPath, alias.manifestPath);
+  assert.deepEqual(canonical.analysisTaps, alias.analysisTaps);
+  const manifest = JSON.parse(await readFile(alias.manifestPath, "utf8"));
+  assert.equal(manifest.intent, "analysis");
+  assert.equal(manifest.quality, "preview");
+  assert.equal(manifest.target, "main");
+  const plan = await compiled.estimate("main", { range, intent: "inspection" });
+  assert.deepEqual(plan, await estimate(authored, "main", { range, intent: "analysis" }));
+  assert.equal(plan.cacheMisses, 0);
+  assert.equal(plan.inspectionFiles, canonical.analysisTaps.length);
+  assert.ok(canonical.analysisTaps.length > 0);
+
+  const query = (renderHash: string) => contributors(authored, { renderHash, summingPoint: "main", band: hz(100, 1000) });
+  const previous = await query(legacy.renderHash);
+  assert.equal(previous.status, "ok", JSON.stringify(previous));
+  assert.deepEqual(previous.value, (await query(canonical.renderHash)).value);
+  assert.equal(await readFile(legacy.manifestPath, "utf8"), original);
+});
+
 test("concurrent analysis publishers converge on render and target-tap objects", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-e2e-cache-race-"));
   const project = standalone(
     delay(sine(hz(220)).gain(dB(-12)), { time: ms(7), feedback: norm(0.2) }),
     { duration: sec(0.15), executionContext: { projectRoot: root } },
   );
-  const results = await Promise.all(Array.from({ length: 4 }, () => render(project, "master", {
-    intent: "analysis",
+  const results = await Promise.all(Array.from({ length: 4 }, (_, index) => render(project, "master", {
+    intent: index % 2 === 0 ? "analysis" : "inspection",
   })));
   assert.equal(results.filter((result) => !result.cached).length, 1);
   assert.equal(results.filter((result) => result.cached).length, 3);
@@ -6360,6 +6413,12 @@ test("layer gain scales a layer and the ceiling fails an export instead of limit
   assert.equal(preview.diagnostics.length, 1);
   assert.equal((preview.diagnostics[0] as { code: string }).code, "MASTER_CONSTRAINT_VIOLATION");
   assert.equal((preview.diagnostics[0] as { severity: string }).severity, "warning");
+
+  const diagnostic = await render(hot, "master", { intent: "inspection" });
+  assert.equal(diagnostic.measurements.detail, "full");
+  assert.equal(diagnostic.nativePcmHash, preview.nativePcmHash);
+  assert.equal(diagnostic.diagnostics[0]?.code, "MASTER_CONSTRAINT_VIOLATION");
+  assert.equal(diagnostic.diagnostics[0]?.severity, "warning");
 
   // The same project fails outright when exported.
   await assert.rejects(
