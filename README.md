@@ -35,7 +35,7 @@ song keeps its own pinned version and bundled guide.
 
 ## Start a project
 
-[AudioCode 0.1.3](https://www.npmjs.com/package/audiocode/v/0.1.3) is an
+[AudioCode on npm](https://www.npmjs.com/package/audiocode) is an
 early preview. Use Node.js 24+ and npm on macOS (Intel or Apple silicon)
 or Linux (x64 or arm64, glibc 2.35+ with libstdc++6). The package includes
 the native engine and listening companion.
@@ -44,7 +44,7 @@ For manual setup, replace `night-ferry` with an unused folder name
 based on your song title.
 
 ```sh
-npx --yes audiocode@0.1.3 init night-ferry --json
+npx --yes audiocode@latest init night-ferry --json
 cd night-ferry
 npm run dev
 ```
