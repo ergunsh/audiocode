@@ -10,8 +10,15 @@ const idle=()=>()=>{};
 // only an explicit navigation action changes the bar being inspected.
 export function useInspection(model:Arrangement|undefined,passage:LoopRange|null,transport:Transport){
   const rate=model?.sampleRate??48000;
-  const duration=model?.durationFrames??0;
-  const bars=model?.grid?.status==='ready'?model.grid.value.bars:undefined;
+  // Match the section ruler. A release can extend the rendered grid past the song.
+  const {duration,bars}=useMemo(()=>{
+    const rendered=model?.durationFrames??0;
+    const end=model?.spans.reduce((last,span)=>
+      span.kind==='section'&&span.endFrame>span.startFrame?Math.max(last,span.endFrame):last,0);
+    const duration=end?Math.min(end,rendered):rendered;
+    const grid=model?.grid?.status==='ready'?model.grid.value.bars:undefined;
+    return {duration,bars:grid?.filter(bar=>bar.startFrame<duration)};
+  },[model]);
   const count=bars?.length??Math.ceil(duration/(3*rate));
   const indexAt=useMemo(()=> (seconds:number)=>{
     const frame=Math.round(seconds*rate);
