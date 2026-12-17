@@ -13,7 +13,7 @@ const start = "<!-- audiocode:guidance ";
 const end = "<!-- /audiocode:guidance -->";
 const journalName = ".audiocode/guidance-transaction.json";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-export const guidanceTemplateVersion = 16;
+export const guidanceTemplateVersion = 17;
 export interface GuidanceIdentity { packageVersion: string; buildIdentity: string; docIdentity: string; nativeIdentity: string; templateVersion: number }
 interface Metadata extends GuidanceIdentity { schemaVersion: 1; bodyHash: string }
 interface Transaction { schemaVersion: 1; planId: string; root: string; before: string | null; after: string; identity: GuidanceIdentity; skill: unknown; state: "pending" | "applied" | "rolled-back" }
@@ -55,7 +55,10 @@ export const firstPreview = {
 } as const;
 
 export function guidanceBody(): string {
+  const composing = readFileSync(new URL("./agent-docs/composing.md", import.meta.url), "utf8");
   return `## Installed AudioCode guidance
+
+${composing.trimEnd()}
 
 Only run trusted projects. A local score and its imports run with the
 user’s permissions. Review unfamiliar code and scripts before running them.
@@ -70,69 +73,60 @@ for these bars. Never present unchanged example music.
 
 ${firstPreview.steps.map((step, i) => `${i + 1}. ${step}`).join("\n")}
 
-Avoid consuming the link in a headless check. For permission failures use the
-host's permission request and retry. If blocked, explain why and give a fresh
-link from \`dev-attach <entry> --json\`. Never stop a borrowed server or close
-the human's tab. The listener presses Play. Mix and solo controls are temporary.
+Never consume the link headlessly. Request permissions and retry if needed.
+If blocked, explain why and share a fresh \`dev-attach <entry> --json\` link.
+Never stop a borrowed server or close the listener's tab. They press Play.
+Mix and solo are temporary.
 
 ### Keep the listener informed
 
-Immediately after opening the preview, run
+On opening the preview, run
 \`npx --no-install audiocode progress "Adding a lower pulse under the drums"\`
-with your own one-line description of the next musical change. Repeat
-at meaningful milestones between saves, including on later requests.
-Updates expire after two minutes. Use musical language, no technical logs.
-With each audible revision, set \`export const takeNote\` to what changed
-and where to listen. Once the final revision is playable and checked, run
-\`npx --no-install audiocode progress --done\`. Keep composing if progress
-is unavailable. Never delay opening the preview to send progress.
+with your own one-line musical update. Repeat at milestones between saves, including
+later requests. Updates expire after two minutes. Keep writing if unavailable.
+For each audible revision, set \`export const takeNote\` to what changed and
+where to listen. After checking the final playable take, run
+\`npx --no-install audiocode progress --done\`.
 
 ### Develop the track in the open preview
 
-Use this project's installed CLI. Run \`npx --no-install audiocode docs --json\`
-and look up only the topics or symbols you need. For a new track, read
-\`npx --no-install audiocode docs sound-design --json\`. Choose the part
-someone would recognize and decide how it should feel from the brief.
-Build a voice for it with synthesis or shape sampled layers into a new
-sound. Give it a distinct attack, body or movement. Compare it with the
-sketch over the same bars, then refine it in the mix. Keep stock sounds
-that fit. Find ingredients with \`npx --no-install audiocode samples stock\`
-and import them with \`samples add\`. Respect requested sounds and samples.
-Name the parts the listener can point to. Save playable revisions, check
-and build again, and verify the same preview updates.
+Use \`npx --no-install audiocode docs --json\` for lookups. For a new track,
+read \`npx --no-install audiocode docs sound-design --json\`. Pick the part
+someone would recognize. Shape its attack, body or movement to fit the brief
+using synthesis or sampled layers. Compare the same bars and refine in the mix.
+Keep stock sounds that fit. Find ingredients with
+\`npx --no-install audiocode samples stock\` and import with \`samples add\`.
+Honor requested sounds and samples. Name audible parts. Check and build
+each playable revision and verify the same preview updates.
 
-Start with built-in effects. If they cannot produce the requested sound,
-look up experimental custom DSP with \`npx --no-install audiocode docs dsp --json\`.
+If built-in effects fall short, see experimental custom DSP in
+\`npx --no-install audiocode docs dsp --json\`.
 
 Listen to a representative passage in stereo with \`npm run audition -- 1 2\`.
 For faster auditions run \`node node_modules/audiocode/dist/agent-docs/recipes/passage.mjs audiocode.project.ts 1 2\` and pass the returned \`wav\` to your audio tool in the same call.
-When the listener provides a local reference, compare a similar section at
-matched loudness with \`--reference "track.wav" --at 30\` (seconds).
-Use \`--inspect\` to investigate balance and timing, then try one change and
-run the returned compare command. Keep what works. Choose by ear and offer
-the short comparison when taste matters. Say what you heard or measured.
+For a local reference, compare a similar passage at matched loudness with
+\`--reference "track.wav" --at 30\` (seconds). Use \`--inspect\` for balance and
+timing. Try one change and run the returned compare command. Choose by ear,
+offer the pair when taste matters and report what you heard or measured.
 
 ### Revise with the listener
 
-Make a specific requested edit directly. For an open-ended revision or a
-request for options, read \`npx --no-install audiocode docs foundations --json\`.
-Update \`auditionCanvas\` in the same song and preview. Focus on one musical
-question. Offer two or three named starting points over the same bars.
-Let the listener combine them. Use knobs for amounts, a pad for two related
-parameters or steps for rhythm. Pair controls with a useful view, such as
-a waveform for hat accents, an envelope for echoes or Arrangement for form.
-For a custom gesture over existing controls, see the experimental Canvas
-panels in \`npx --no-install audiocode docs panels --json\`.
-Keep accepted decisions fixed and leave open questions adjustable.
-Retire unrelated controls and old presets.
+Make specific edits directly. For open-ended revisions or options, read
+\`npx --no-install audiocode docs foundations --json\`. Update \`auditionCanvas\`
+in the same song and preview. Focus on one musical question. Offer two or
+three named starting points over the same bars. Let the listener combine them.
+Use knobs for amounts, a pad for two related parameters or steps for rhythm.
+Show a waveform for hat accents, an envelope for echoes or Arrangement for form.
+For a custom gesture over existing controls, see experimental Canvas panels in
+\`npx --no-install audiocode docs panels --json\`. Keep accepted choices fixed
+and open questions adjustable. Retire unrelated controls and old presets.
 
 Let the listener play and **Save variation**. Only when asked to keep it, read
-\`npx --no-install audiocode canvas <file> --json\`. Check the project, source
-hash, passage and chosen values before acknowledging and applying the receipt.
+\`npx --no-install audiocode canvas <file> --json\`. Verify project, source hash,
+passage and values before acknowledging and applying the receipt.
 
-Save requested changes in source and check the same preview updates.
-For a requested export, run \`npm run export -- --summary\` and report the WAV
-and measurements.
+Save edits in source and verify the same preview updates. For requested exports,
+run \`npm run export -- --summary\` and report the WAV and measurements.
 
 To refresh these instructions, review \`guidance plan . --json\` before using
 \`guidance apply . --expect <planId> --json\`. Preserve custom instructions,
