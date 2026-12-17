@@ -9,7 +9,7 @@ import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
 import {useSignals,type Signal} from './signals';
 import {WaveformLoop,loopHint,type WaveformControl} from './WaveformLoop';
-import {LoopSurface,visibleLoop} from '../transport/LoopSelection';
+import {LoopSurface,loopTime,visibleLoop} from '../transport/LoopSelection';
 import './visuals.css';
 
 function noteLane(model:Arrangement,id:string) {
@@ -40,7 +40,7 @@ type Inputs={
   notes:LanePreviewState;ready:boolean;domains:Domains;waveform:WaveformControl;
 };
 const Context=createContext<(Inputs & {
-  signals:ReturnType<typeof useSignals>;start:number;end:number;stop:number;bar?:number;
+  signals:ReturnType<typeof useSignals>;start:number;end:number;stop:number;bar?:GridBar;
 })|null>(null);
 
 export function VisualProvider(props:Inputs & {children:ReactNode;signals?:ReturnType<typeof useSignals>}){
@@ -63,7 +63,7 @@ export function VisualProvider(props:Inputs & {children:ReactNode;signals?:Retur
     return ()=>canvasOverview.set(false);
   },[canvasOverview,hasNotes]);
   const signals=useSignals(base,model,layout,start,stop,ready&&!props.signals);
-  return <Context.Provider value={{...props,signals:props.signals??signals,start,end,stop,bar:bar&&bar.bar+1}}>{children}</Context.Provider>;
+  return <Context.Provider value={{...props,signals:props.signals??signals,start,end,stop,bar}}>{children}</Context.Provider>;
 }
 
 const length=(n:number)=>Number(n.toFixed(2))+' s';
@@ -151,7 +151,7 @@ function Sections({model,transport,ready,title}:Inputs & {title:string}){
         exitLoop();
       }
     }}>
-      <LoopSurface className="visual-sections" transport={transport} data-grid={!!bars.length} showFullLoop
+      <LoopSurface className="visual-sections" transport={transport} data-grid={!!bars.length}
         revision={model.revision} from={0} to={end} rate={rate} disabled={!ready}>
         {sections.map(s=>{
           const start=s.startFrame/rate,stop=Math.min(duration,s.endFrame/rate);
@@ -179,7 +179,7 @@ function Sections({model,transport,ready,title}:Inputs & {title:string}){
       </LoopSurface>
       <div className="section-info">
         <div role="status">{loop
-          ? <><Repeat2/>Loop · {Number(loop.start.toFixed(2))}–{length(loop.end)}</>
+          ? <><Repeat2/>Loop · {loop.start===0&&Math.round(loop.end*rate)>=end?'Whole song':loopTime(loop)}</>
           : 'Whole song · '+length(end/rate)}</div>
         {loop&&<button type="button" aria-keyshortcuts="Escape" disabled={!ready} onClick={exitLoop}>
           <X/>Exit loop<kbd aria-hidden="true">Esc</kbd>
@@ -255,28 +255,38 @@ function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
   const data=model&&signals?.get(source);
   // Keep the last shape in its own slot during a revision. The old reading
   // is never exposed as a current measurement or used to draw a playhead.
-  const detail=model?songName(source)+' · '+(bar?'Bar '+bar:length(start/model.sampleRate)):undefined;
-  const duration=model?length((stop-start)/model.sampleRate):'';
-  const [last,setLast]=useState<{data:Signal;detail?:string;duration:string}>();
+  const detail=model?songName(source)+' · '+(bar?'Bar '+(bar.bar+1):length(start/model.sampleRate)):undefined;
+  const left=model?length(start/model.sampleRate):undefined;
+  const right=model?length(stop/model.sampleRate):undefined;
+  const [last,setLast]=useState<{data:Signal;detail?:string;left?:string;right?:string}>();
   useLayoutEffect(()=>{
-    if(data!==undefined)setLast(typeof data==='string'?undefined:{data,detail,duration});
-  },[data,detail,duration]);
+    if(data!==undefined)setLast(typeof data==='string'?undefined:{data,detail,left,right});
+  },[data,detail,left,right]);
   const pending=data===undefined;
   const shape=pending?last?.data:data;
   const spectrum=type==='Spectrum';
   const peak=data&&typeof data!=='string'?maximum(data,type):null;
   const level=peak===null?'':peak===0?'Silent':(20*Math.log10(peak)).toFixed(1)+' dBFS '+(type==='Envelope'?'RMS':'peak');
   const interactive=!spectrum&&ready&&model&&stop>start&&peak!==null;
-  const selection=!spectrum&&model&&visibleLoop(waveform.selection,start,stop,model.sampleRate)?waveform.selection:undefined;
-  const whole=!!(model&&selection&&Math.round(selection.start*model.sampleRate)===start
-    &&Math.round(selection.end*model.sampleRate)===stop);
+  const {loop,selection,passage}=waveform;
+  const whole=!!(model&&loop&&Math.round(loop.start*model.sampleRate)===start
+    &&Math.round(loop.end*model.sampleRate)===stop);
+  const partial=!whole&&model&&visibleLoop(selection,start,stop,model.sampleRate,Math.round(waveform.songDuration*model.sampleRate));
+  const fullBar=bar?.startFrame===start&&bar.endFrame===stop;
+  const restore=selection&&passage;
+  const exitLabel=restore?'Restore previous passage':'Exit loop';
+  const exitText=restore?'Restore':'Exit loop';
+  const exit=selection?waveform.restore:()=>transport.setLoop(null);
+  const expandLabel=fullBar?'Full bar':'Full plot';
   const action=!spectrum&&<button type="button" className="wave-loop" disabled={!interactive}
-    aria-label={'Loop '+title} aria-pressed={whole} title={whole?'Restore previous passage':'Loop the full plot in the mix'}
+    aria-label={whole?exitLabel+' for '+title:partial?expandLabel+' for '+title:'Loop '+title}
+    aria-pressed={whole} data-partial={!!partial}
+    title={whole?exitLabel:'Loop the full plot in the mix'}
     onClick={()=>{
       if(!interactive)return;
-      if(whole)waveform.restore();
+      if(whole)exit();
       else waveform.select({start:start/model.sampleRate,end:stop/model.sampleRate});
-    }}><Repeat2/>Loop</button>;
+    }}><Repeat2/>{whole?exitText:partial?expandLabel:'Loop'}</button>;
   return <Frame title={title} detail={detail??last?.detail} busy={pending} action={action}>
     <div className="visual-plot" aria-hidden={pending}>
       {!shape?<p>Loading {type.toLowerCase()}…</p>:typeof shape==='string'?<p>{shape}</p>:<SignalPlot type={type} data={shape}/>}
@@ -285,11 +295,14 @@ function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
       {!spectrum&&model&&data&&typeof data!=='string'&&<Cursor transport={transport} from={start} to={stop} rate={model.sampleRate}/>}
     </div>
     <div className="visual-scale">{spectrum?<><span>20 Hz</span><span>200</span><span>2k</span><span>20 kHz</span></>:<>
-      <span>0 s</span>
-      {selection&&!whole?<button type="button" className="wave-restore" title="Restore previous passage"
-        disabled={!interactive} aria-label={'Restore previous passage for '+title} onClick={waveform.restore}>
-        {length(selection.end-selection.start)} loop ×</button>:<span>{level}</span>}
-      <span>{duration||last?.duration}</span>
+      <span>{left??last?.left}</span>
+      {selection&&partial?<div className="wave-status">
+        Loop · {loopTime(selection)}
+        <button type="button" className="wave-restore" title={exitLabel}
+          disabled={!interactive} aria-label={exitLabel+' for '+title} onClick={exit}>
+          <X/>{exitText}</button>
+      </div>:<span>{level}</span>}
+      <span>{right??last?.right}</span>
     </>}</div>
   </Frame>;
 }

@@ -71,13 +71,25 @@ export function useLoopDrag({from,to,gutter=0,enabled=true,revision,snap,onStart
   return {preview,handlers,cancel,isDragging:()=>pointer.current!==null};
 }
 
-export function visibleLoop(loop:LoopRange|null|undefined,from:number,to:number,rate:number) {
-  if(!loop)return null;
-  const start=Math.max(from,Math.round(loop.start*rate)),end=Math.min(to,Math.round(loop.end*rate));
-  return end>start ? {start,end} : null;
+export function loopTime({start,end}:LoopRange) {
+  const digits=end-start<.01?3:2;
+  return Number(start.toFixed(digits))+'–'+Number(end.toFixed(digits))+' s';
 }
 
-function RangeTint({range,from,to,gutter=0}:{range:FrameRange;from:number;to:number;gutter?:number}) {
+// A loop covering the entire song needs no overlay. A single plotted bar
+// can still be the exact loop within a longer song.
+export function visibleLoop(loop:LoopRange|null|undefined,from:number,to:number,rate:number,songEnd?:number) {
+  if(!loop)return null;
+  const start=Math.round(loop.start*rate),end=Math.round(loop.end*rate);
+  if(start<=from&&end>=to){
+    const exactPlot=songEnd!==undefined&&start===from&&end===to&&(from>0||to<songEnd);
+    if(!exactPlot)return null;
+  }
+  const left=Math.max(from,start),right=Math.min(to,end);
+  return right>left ? {start:left,end:right} : null;
+}
+
+export function RangeTint({range,from,to,gutter=0}:{range:FrameRange;from:number;to:number;gutter?:number}) {
   const left=(range.start-from)/(to-from),width=(range.end-range.start)/(to-from);
   return <div className="loop-overlay" aria-hidden style={{left:gutter}}>
     <span className="loop-tint" style={{left:left*100+'%',width:width*100+'%'}}/>
@@ -101,8 +113,8 @@ export function useLoopState(transport:Transport,revision:string) {
 }
 
 // Wrap time plots without replacing lane selection, note inspection or section buttons.
-export function LoopSurface({transport,revision,from,to,rate,gutter=0,disabled=false,showFullLoop=false,children,className,...props}:
-  ComponentProps<'div'> & {transport:Transport;revision:string;from:number;to:number;rate:number;gutter?:number;disabled?:boolean;showFullLoop?:boolean}) {
+export function LoopSurface({transport,revision,from,to,rate,gutter=0,disabled=false,children,className,...props}:
+  ComponentProps<'div'> & {transport:Transport;revision:string;from:number;to:number;rate:number;gutter?:number;disabled?:boolean}) {
   const {ready,loop}=useLoopState(transport,revision);
   const enabled=ready&&!disabled;
   const {preview,handlers}=useLoopDrag({from,to,gutter,enabled,revision,
@@ -111,8 +123,7 @@ export function LoopSurface({transport,revision,from,to,rate,gutter=0,disabled=f
   return <div {...props} className={className+' loop-surface'} {...handlers} data-loopable={enabled}
     title={enabled?'Drag to loop this part of the song':undefined}>
     {children}
-    {enabled&&range&&(preview||showFullLoop||range.start>from||range.end<to)&&
-      <RangeTint range={range} from={from} to={to} gutter={gutter}/>}
+    {enabled&&range&&<RangeTint range={range} from={from} to={to} gutter={gutter}/>}
   </div>;
 }
 
@@ -130,8 +141,7 @@ export function PositionSlider({transport,state,end,label,loopLabel,children,cla
     onTap:frame=>void transport.seek(frame/rate)});
   useEffect(()=>setKeyboard(null),[revision,to,enabled]);
   const draft=drag.preview??(keyboard&&interval(keyboard.anchor,keyboard.cursor));
-  const active=visibleLoop(loop,0,to,rate);
-  const range=draft??(active&&(active.start>0||active.end<to)?active:null);
+  const range=draft??visibleLoop(loop,0,to,rate);
   const cursor=keyboard?.cursor??Math.min(to,Math.round(position*rate));
   function cancel(){
     drag.cancel();
@@ -167,7 +177,7 @@ export function PositionSlider({transport,state,end,label,loopLabel,children,cla
     {range&&<RangeTint range={range} from={0} to={to}/>}
     {range&&(draft||loopLabel)&&<span className={draft?'loop-duration':'loop-caption'} aria-hidden
       style={{left:'clamp(60px, '+(range.start+range.end)*50/to+'%, 100% - 60px)'}}>
-      {draft?((draft.end-draft.start)/rate).toFixed(2)+' s':loopLabel}
+      {draft?loopTime({start:draft.start/rate,end:draft.end/rate}):loopLabel}
     </span>}
   </div>;
 }

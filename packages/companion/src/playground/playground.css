@@ -101,3 +101,53 @@
   .pg .pg-card>header,.pg-inspector {padding:14px}
   .pg .canvas-page .ac .surface .slot {padding:18px 16px}
 }
+
+/* The comparison shares a clock, but the views keep their normal time scales. */
+.pg-content[data-loops] {max-width:1220px;padding-block:24px}
+.pg-content[data-loops] .pg-header {margin-bottom:20px}
+.pg-loop-presets {display:flex;flex-wrap:wrap;gap:4px;margin-bottom:16px}
+.pg-loop-presets button {
+  padding:6px 12px;border-radius:7px;font-size:13px;font-weight:500;
+  color:var(--muted-foreground);border:1px solid transparent;
+}
+.pg-loop-presets button:hover {background:var(--secondary);color:var(--foreground)}
+.pg-loop-presets button[aria-pressed=true] {
+  background:var(--accent);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 25%,transparent);
+}
+.pg .pg-loops .canvas-page {border:1px solid var(--border);border-radius:14px}
+.pg-loop-grid {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;
+  background:var(--border);
+}
+.pg-loop-grid .visual {background:var(--paper);padding:16px 21px}
+.pg-loop-grid .visual-plot {height:clamp(94px,21cqw,136px)}
+.pg-timeline {overflow:hidden;border:1px solid var(--edge);border-radius:8px}
+.pg-timeline .musical-ruler strong {font:11px var(--mono);letter-spacing:normal}
+.pg-tracks {position:relative;overflow:hidden}
+.pg-tracks canvas {display:block;width:100%;height:88px}
+.pg-tracks .visual-cursor {border-color:var(--signal)}
+.pg-editors>div {display:grid;grid-template-columns:66px minmax(0,1fr);align-items:center;gap:6px;margin-block:14px}
+.pg-editors>div>span {font-size:12px;color:var(--dim)}
+.pg-editors .step-ruler>i {font-size:10px}
+.pg-loops .song-player {z-index:auto}
+.pg-loops .song-player .deck {padding:0 21px;height:76px;display:flex}
+.pg-loops .deck strong {font-size:16px;letter-spacing:-.03em;font-weight:560}
+.pg-loops .deck .scrubber {margin:0 0 0 6px}
+.pg-loops .scrubber>span {font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (max-height:800px) {
+  .pg-content[data-loops] {padding-block:14px}
+  .pg-content[data-loops] .pg-header,.pg-loop-presets {margin-bottom:10px}
+  .pg-loop-grid .visual {padding-block:10px}
+  .pg-loop-grid .visual-plot {height:94px}
+  .pg-loops .song-player .deck {height:64px}
+}
+@container gallery (max-width:720px) {
+  .pg-loop-grid {grid-template-columns:minmax(0,1fr)}
+  .pg-loop-grid .visual {padding:15px}
+  .pg-loops .song-player .deck {padding:0 14px}
+  .pg-loop-presets button {padding:5px 8px}
+}
+@container gallery (max-width:450px) {
+  .pg-editors>div {grid-template-columns:minmax(0,1fr);margin-block:10px}
+  .pg-loops .deck strong {display:none}
+}

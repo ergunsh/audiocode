@@ -107,7 +107,6 @@ body{font-family:ACGeist,sans-serif}
 .arrangement-ruler,.interactive-ruler{height:30px}
 .musical-ruler strong,.musical-ruler .beat-label strong{font:11px var(--mono)}
 .musical-ruler>span:first-child{padding-left:4px}
-.timeline-loop{border-inline:1px solid var(--primary);background:var(--accent)}
 .arrangement-panel{min-height:300px}
 .arrangement-viewport{overflow-anchor:none;background:var(--timeline);flex-basis:108px;flex-shrink:0}
 .lane-label{

@@ -1,7 +1,7 @@
 import {memo, useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import type {NoteView} from '@/data/notes';
 import {noteActivity,useAudioPeaks} from './songPeaks';
-import {PositionSlider} from '../transport/LoopSelection';
+import {loopTime,PositionSlider} from '../transport/LoopSelection';
 import type {Transport} from '@/transport/scheduler.js';
 
 const Wave = memo(function Wave({peaks,score}:{peaks:Float32Array;score:boolean}) {
@@ -21,12 +21,11 @@ const Wave = memo(function Wave({peaks,score}:{peaks:Float32Array;score:boolean}
 type MeterProps = {
   transport: Transport;
   end: number;
-  loopLabel?: string;
   views: readonly NoteView[];
   lanes: readonly string[] | null;
 };
 
-export function Meter({transport,end,views,lanes,loopLabel}:MeterProps) {
+export function Meter({transport,end,views,lanes}:MeterProps) {
   const state=useSyncExternalStore(transport.subscribe,transport.getSnapshot);
   const {playing,revision,position}=state;
   const meter = useRef<HTMLDivElement>(null);
@@ -73,7 +72,7 @@ export function Meter({transport,end,views,lanes,loopLabel}:MeterProps) {
     return ()=>cancelAnimationFrame(frame);
   },[transport,playing,end,playing?null:position,width]);
   return <PositionSlider className="meter" ref={meter} state={state} transport={transport} end={end}
-    label="Song position" loopLabel={loopLabel}>
+    label="Song position" loopLabel={state.loop?loopTime(state.loop):undefined}>
     <Wave peaks={score??shape} score={!!score}/>
     <div className="meter-played" ref={played}><Wave peaks={score??shape} score={!!score}/></div>
     <span className="needle" ref={needle}/>

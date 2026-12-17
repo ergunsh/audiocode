@@ -403,7 +403,6 @@
 .meter>svg,.meter .meter-played,.meter .meter-played svg { position:absolute; inset:0; width:100%; height:100% }
 .meter .meter-played { color:var(--ink); clip-path:inset(0 100% 0 0) }
 .meter .loop-overlay { inset-block:-3px }
-.meter .loop-tint { background:color-mix(in srgb,var(--signal) 20%,transparent) }
 .meter .needle { position:absolute; inset:-3px auto -3px 0; width:2px; pointer-events:none; background:var(--signal) }
 .deck .metadata { display:flex; align-items:center; gap:16px; flex:none; font-size:12px }
 .deck .metadata span+span { border-left:1px solid var(--edge); padding-left:16px }
@@ -467,7 +466,7 @@
 @container page (max-width:1000px) {
   .ac .slot { padding-inline:36px }
   .song-identity { gap:8px }
-  .deck .metadata span:last-child:not(:only-child),.song-player .loop-caption { display:none }
+  .deck .metadata span:last-child:not(:only-child) { display:none }
   .song-player .scrubber { margin-inline:6px; gap:12px }
   .song-header nav { gap:12px }
 }
@@ -476,6 +475,7 @@
   .song-identity:has(.progress-toggle) .take {display:none}
 }
 @container page (max-width:760px) {
+  .song-player .loop-caption { display:none }
   .song-header { position:relative; height:auto; padding:0 18px; grid-template-columns:minmax(0,1fr) auto; gap:0 12px }
   .song-header .progress-toggle {position:absolute; right:16px; bottom:9px}
   .song-identity,.song-tools { height:54px }

@@ -1,12 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
 import {
   ArrowLeft, ChevronLeft, ChevronRight, CodeXml, Grid2X2, LayoutGrid, PanelsTopLeft, Menu, MessageSquare,
-  Moon, Pause, Play, RotateCcw, Rows2, Search, Smartphone, Sun, X,
+  Moon, Pause, Play, Repeat2, RotateCcw, Rows2, Search, Smartphone, Sun, X,
 } from 'lucide-react';
 import type {CanvasSpec} from '../../../sdk/src/canvas';
 import {elements, elementsIn, examples, groups, samples, type Example} from './catalog';
 import {Inspector, NotesDialog, type Notes} from './Inspector';
 import {Preview} from './Preview';
+import {LoopIndicators} from './LoopIndicators';
 
 const storageKey = 'audiocode.playground.notes.v1';
 function readNotes():Notes {
@@ -63,6 +64,7 @@ function Card({example,visible,focused,animate,noted,openNotes}:{
 export function Playground() {
   const [hash,setHash] = useState(location.hash);
   const focus = examples.find(e => e.id===hash.slice(1));
+  const loops = hash==='#loops';
   const layouts = hash==='#layouts' || focus?.group==='Sample layouts';
   const collection = layouts ? samples : elements;
   const home = layouts ? '#layouts' : '#all';
@@ -106,7 +108,7 @@ export function Playground() {
   },[dialog]);
   function filter(value:string) {
     setSearch(value);
-    if (focus) {
+    if (focus || loops) {
       history.replaceState(null,'',home);
       setHash(home);
     }
@@ -137,8 +139,9 @@ export function Playground() {
       <nav aria-label="Canvas elements" onClick={e => {
         if ((e.target as Element).closest('a')) {setMenu(false);setSearch('');}
       }}>
-        <a href="#all" aria-current={!layouts&&!focus&&!query?'page':undefined}><LayoutGrid/>All elements<small>{elements.length}</small></a>
+        <a href="#all" aria-current={!layouts&&!focus&&!loops&&!query?'page':undefined}><LayoutGrid/>All elements<small>{elements.length}</small></a>
         <a href="#layouts" aria-current={layouts&&!focus&&!query?'page':undefined}><PanelsTopLeft/>Sample layouts<small>{samples.length}</small></a>
+        <a href="#loops" aria-current={loops?'page':undefined}><Repeat2/>Loop indicators</a>
         {(layouts ? ['Sample layouts'] : groups).map(group => <section key={group}>
           <h2>{layouts ? 'Examples' : group}</h2>
           {matches.filter(e => e.group===group).map(({icon:Icon,name,id}) =>
@@ -150,12 +153,13 @@ export function Playground() {
       </nav>
     </aside>
     <main ref={main}>
-      <div className="pg-content">
+      <div className="pg-content" data-loops={loops || undefined}>
         <header className="pg-header">
           <button className="pg-icon pg-menu" aria-label="Browse elements" aria-expanded={menu} onClick={() => setMenu(true)}><Menu/></button>
           <div>
-            <h1>Companion playground</h1>
-            <p>{layouts ? 'Explore complete Canvas layouts with simulated data.' : 'Try the Canvas elements agents can use.'} Previews run without audio.</p>
+            <h1>{loops ? 'Loop indicators' : 'Companion playground'}</h1>
+            <p>{loops ? 'Drag a range or pick a preset. All views share one silent, four-bar song.' :
+              (layouts ? 'Explore complete Canvas layouts with simulated data.' : 'Try the Canvas elements agents can use.')+' Previews run without audio.'}</p>
           </div>
           <div className="pg-tools">
             <button className="pg-action" aria-pressed={animate} onClick={() => setAnimate(!animate)}
@@ -167,6 +171,7 @@ export function Playground() {
               onClick={() => setDark(!dark)}>{dark ? <Sun/> : <Moon/>}</button>
           </div>
         </header>
+        {loops && <LoopIndicators animate={animate} dark={dark}/>}
         {focus ? <div className="pg-toolbar">
           <a href={home}><ArrowLeft/>{layouts ? 'Sample layouts' : 'All elements'}</a>
           <span>{index+1} / {collection.length}</span>
@@ -181,7 +186,7 @@ export function Playground() {
           <button className="pg-action" onClick={() => filter('')}>Clear search</button>
         </div>}
         {[...groups,'Sample layouts'].map(group => {
-          const visible = focus ? [focus].filter(e => e.group===group) : matches.filter(e => e.group===group);
+          const visible = loops ? [] : focus ? [focus].filter(e => e.group===group) : matches.filter(e => e.group===group);
           return <section className="pg-group" key={group} hidden={!visible.length}>
             {!focus && <header>
               <h2>{group}</h2><small>{visible.length}</small>

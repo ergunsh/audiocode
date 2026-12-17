@@ -18,9 +18,9 @@
 .canvas-page .slot .visual button.wave-loop {
   height:29px; padding:0 8px; gap:5px; font-size:12px; color:var(--dim); box-shadow:inset 0 0 0 1px var(--edge);
 }
-.canvas-page .slot .visual button.wave-loop:enabled:hover {color:var(--ink);background:var(--hover)}
-.canvas-page .slot .visual button.wave-loop[aria-pressed=true] {
-  color:var(--active); background:var(--wash); box-shadow:inset 0 0 0 1px var(--signal);
+.canvas-page .slot .visual button.wave-loop:where(:enabled:hover) {color:var(--ink);background:var(--hover)}
+.canvas-page .slot .visual button.wave-loop:is([aria-pressed=true],[data-partial=true]) {
+  color:var(--active); background:var(--wash); box-shadow:none;
 }
 .visual .wave-loop svg {width:14px;height:14px}
 .visual strong {font-size:16px;letter-spacing:-.03em;font-weight:560}
@@ -52,12 +52,8 @@
   user-select:none; -webkit-user-select:none;
 }
 .wave-selector:focus-visible {outline:2px solid var(--signal);outline-offset:-2px;border-radius:inherit}
-.wave-range,.wave-caret {position:absolute;inset-block:0;pointer-events:none}
-.wave-range {
-  background:color-mix(in srgb,var(--signal) 12%,transparent);
-  box-shadow:inset 1px 0 var(--signal),inset -1px 0 var(--signal),0 0 0 100vw color-mix(in srgb,var(--paper) 60%,transparent);
-}
-.wave-caret {display:none;border-left:1px dashed var(--active)}
+.wave-selector .loop-overlay {z-index:auto}
+.wave-caret {position:absolute;inset-block:0;pointer-events:none;display:none;border-left:1px dashed var(--active)}
 .wave-selector:focus-visible .wave-caret {display:block}
 .wave-hint {
   display:none; position:absolute; top:6px; left:50%; transform:translateX(-50%);
@@ -66,9 +62,15 @@
 }
 @media (hover:hover) { .wave-selector:hover .wave-hint {display:block} }
 .wave-selector:focus-visible .wave-hint,.wave-selector:active .wave-hint {display:block}
+.wave-status {display:flex;align-items:center;gap:6px;white-space:nowrap}
 .canvas-page .slot .visual-scale button.wave-restore {
-  font:inherit; letter-spacing:inherit; padding:4px 8px; margin:-4px 0; height:auto;
+  font:inherit; letter-spacing:inherit; padding:4px 6px; margin:-4px 0; height:auto; gap:4px;
   color:var(--active); white-space:nowrap; background:transparent; box-shadow:none;
+}
+.visual-scale .wave-restore svg {width:13px;height:13px}
+@container plot (max-width:320px) {
+  .visual-scale:has(.wave-restore) span {display:none}
+  .visual-scale:has(.wave-restore) {justify-content:center}
 }
 .canvas-page .slot .visual-scale button.wave-restore:hover {background:var(--wash)}
 .visual .visual-cursor {position:absolute;inset:0;border-left:1px solid var(--ink);pointer-events:none}
@@ -131,10 +133,6 @@
   border:5px solid transparent;border-top:7px solid var(--ink);
 }
 .visual-sections .loop-overlay {top:calc(var(--clip-height) + 4px);height:10px}
-.visual-sections .loop-tint {
-  box-shadow:inset 1px 0 var(--signal),inset -1px 0 var(--signal);
-  background:color-mix(in srgb,var(--signal) 10%,transparent);
-}
 .section-info,.section-info [role=status] {display:flex;align-items:center;gap:6px}
 .section-info {
   flex-wrap:wrap;justify-content:space-between;margin-top:6px;min-height:30px;
@@ -187,7 +185,6 @@
 .step-ruler>i:nth-child(4n) {border-color:var(--edge)}
 .step-ruler>i[data-now] {color:var(--active);background:var(--wash);box-shadow:inset 0 -2px var(--signal)}
 /* Keep the selection inside the ruler and its hint above the numbered cells. */
-.step-ruler .wave-range {box-shadow:inset 1px 0 var(--signal),inset -1px 0 var(--signal)}
 .step-ruler .wave-hint {
   top:auto;bottom:calc(100% + 6px);z-index:1;
   color:var(--paper);background:var(--ink);box-shadow:none;

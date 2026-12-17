@@ -97,7 +97,7 @@ test('dragging selects the visible bar in song time, keeps the plot, and restore
   expect(screen.getAllByRole('slider')).toHaveLength(2);
   fireEvent.pointerDown(slider,point(350));
   fireEvent.pointerMove(slider,point(150));
-  expect(container.querySelector('.wave-range')).toHaveStyle({left:'25%',width:'50%'});
+  expect(container.querySelector('.loop-tint')).toHaveStyle({left:'25%',width:'50%'});
   expect(setLoop).not.toHaveBeenCalled();
   fireEvent.pointerUp(slider,point(150));
   expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:8.5,end:9.5},{playFromStart:true});
@@ -108,7 +108,7 @@ test('dragging selects the visible bar in song time, keeps the plot, and restore
   expect(setLoop).toHaveBeenLastCalledWith({start:9,end:10},{playFromStart:true});
   fireEvent.click(screen.getByRole('button',{name:'Restore previous passage for Waveform'}));
   expect(setLoop).toHaveBeenLastCalledWith(passage);
-  expect(container.querySelector('.wave-range')).toBeNull();
+  expect(container.querySelector('.loop-tint')).toBeNull();
 });
 
 test('Loop plays the full plotted bar, expands a partial selection and restores the longer passage',()=>{
@@ -138,7 +138,7 @@ test('taps, cancelled drags and stale audio never start a loop',()=>{
   fireEvent.pointerMove(slider,point(330));
   fireEvent.pointerCancel(slider,point(330));
   fireEvent.pointerUp(slider,point(330));
-  expect(container.querySelector('.wave-range')).toBeNull();
+  expect(container.querySelector('.loop-tint')).toBeNull();
   fireEvent.pointerDown(slider,point(110));
   vi.mocked(useSignals).mockReturnValue(undefined);
   rerender(<TestViews player={player}/>);
@@ -169,7 +169,7 @@ test('the envelope shares the waveform selection, while frequency has no time se
   expect(screen.queryByRole('slider',{name:'Spectrum loop'})).toBeNull();
   dragOn(screen.getByRole('slider',{name:'Envelope loop'}));
   expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:8.5,end:9.5},{playFromStart:true});
-  expect(slider.querySelector('.wave-range')).toHaveStyle({left:'25%',width:'50%'});
+  expect(slider.querySelector('.loop-tint')).toHaveStyle({left:'25%',width:'50%'});
 });
 
 test('the read-only piano roll loops over the whole passage, beyond the first plotted bar',()=>{

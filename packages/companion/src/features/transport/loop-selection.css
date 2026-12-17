@@ -3,8 +3,9 @@
 .loop-overlay,.loop-tint {position:absolute;inset-block:0;pointer-events:none}
 .loop-overlay {right:0;z-index:1}
 .loop-tint {
-  background:color-mix(in srgb,var(--signal,var(--primary)) 15%,transparent);
-  box-shadow:inset 2px 0 var(--signal,var(--primary)),inset -2px 0 var(--signal,var(--primary));
+  --loop-color:light-dark(#0070f3,#52a8ff);
+  background:color-mix(in srgb,var(--loop-color) 10%,transparent);
+  box-shadow:inset 1px 0 var(--loop-color),inset -1px 0 var(--loop-color);
 }
 .loop-duration,.loop-caption {
   position:absolute;bottom:calc(100% + 3px);transform:translateX(-50%);

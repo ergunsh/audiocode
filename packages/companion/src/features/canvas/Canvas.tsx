@@ -137,13 +137,13 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
   const inHistory=browsing||!!source.comparing;
   const closeHistory=()=>{setBrowsing(false);historyButton.current?.focus();};
   const player=useEditorState(transport);
-  const waveform=useWaveformLoop(transport,player.loop);
   const mix=useSyncExternalStore(domains.mixView.subscribe,domains.mixView.getSnapshot);
   const notes=useSyncExternalStore(domains.notePreviews.subscribe,domains.notePreviews.getSnapshot);
   const model=useSyncExternalStore(domains.arrangement.subscribe,domains.arrangement.getSnapshot);
   const [clock,setClock]=useState(()=>model.status==='ready'&&model.value.revision===player.revision?readClock(domains):null);
   useEffect(()=>{if(model.status==='ready'&&model.value.revision===player.revision)setClock(readClock(domains));},[domains,model,player.revision]);
   const end=Math.min(clock?.end || player.duration,player.duration)||source.durationSeconds;
+  const waveform=useWaveformLoop(transport,player.loop,end);
   const active=player.revision===source.revision;
   const interactive=player.mode==='interactive'&&player.requestedMode==='interactive'&&!player.liveLimit;
   const edit=useAudition(base,source,interactive && active && mix.status!=='pending' && mix.status!=='loading');
@@ -339,7 +339,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
           title={loop?'Exit loop':'Loop song'} disabled={!player.ready} onClick={()=>transport.setLoop(loop?null:{start:0,end})}><Repeat2/></button>
         <div className="scrubber">
           <Elapsed transport={transport}/>
-          <Meter loopLabel={loopLabel} transport={transport} end={total} views={notes.views} lanes={map?null:overviewLanes}/>
+          <Meter transport={transport} end={total} views={notes.views} lanes={map?null:overviewLanes}/>
           <span>{time(Math.round(total))}</span>
         </div>
         <div className="metadata">

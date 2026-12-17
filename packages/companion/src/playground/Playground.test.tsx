@@ -55,6 +55,70 @@ test('sample layouts validate as complete SDK specs and cover the entire element
   expect(new Set(samples.flatMap(sample => elementsIn(sample.spec)))).toEqual(new Set(elements));
 });
 
+test('Loop indicators shares the preview clock across the rulers, plots, tracks and player', () => {
+  vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
+  const request = vi.spyOn(globalThis,'fetch');
+  history.replaceState(null,'','#loops');
+  const {container} = render(<Playground/>);
+  const button = (name:string) => screen.getByRole('button',{name});
+  const slider = (name:string) => screen.getByRole('slider',{name});
+  const highlight = (parent:string) => container.querySelector(parent+' .loop-tint');
+  expect(screen.getByRole('link',{name:'Loop indicators'})).toHaveAttribute('aria-current','page');
+  expect(button('Partial bar')).toHaveAttribute('aria-pressed','true');
+  expect(button('Full bar for Waveform')).toHaveTextContent('Full bar');
+  expect(button('Exit loop for Envelope')).toHaveTextContent('Exit loop');
+  expect(container.querySelector('.meter .loop-caption')).toHaveTextContent('0.5–1.5 s');
+  for (const parent of ['.visual-sections','.interactive-ruler','.pg-tracks','.meter']) {
+    expect(highlight(parent)).toHaveStyle({left:'6.25%',width:'12.5%'});
+  }
+  for (const name of ['Steps editor','Curve editor','Piano roll editor','Waveform','Envelope']) {
+    expect(slider(name+' loop').querySelector('.loop-tint')).toHaveStyle({left:'25%',width:'50%'});
+  }
+  expect(slider('Piano roll loop').querySelector('.loop-tint')).toHaveStyle({left:'6.25%',width:'12.5%'});
+  fireEvent.click(button('Full bar for Waveform'));
+  expect(button('One bar')).toHaveAttribute('aria-pressed','true');
+  expect(slider('Envelope loop').querySelector('.loop-tint')).toHaveStyle({left:'0%',width:'100%'});
+  fireEvent.click(button('Exit loop for Envelope'));
+  expect(button('Off')).toHaveAttribute('aria-pressed','true');
+  fireEvent.click(button('Whole song'));
+  expect(container.querySelector('.loop-tint')).toBeNull();
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · Whole song');
+  expect(button('Exit playback loop')).toHaveAttribute('aria-pressed','true');
+  fireEvent.click(button('Two bars'));
+  expect(highlight('.pg-tracks')).toHaveStyle({left:'25%',width:'50%'});
+  expect(slider('Waveform loop')).toHaveAttribute('aria-valuemin','2');
+  expect(slider('Waveform loop')).toHaveAttribute('aria-valuemax','4');
+  fireEvent.click(button('One bar'));
+  expect(button('Exit loop for Waveform')).toHaveAttribute('aria-pressed','true');
+  fireEvent.click(button('Off'));
+  expect(container.querySelector('.loop-tint')).toBeNull();
+  fireEvent.click(button('Loop Chorus at 4 s'));
+  expect(highlight('.meter')).toHaveStyle({left:'50%',width:'25%'});
+  const player = slider('Song position');
+  vi.spyOn(player,'getBoundingClientRect').mockReturnValue({left:0,width:400} as DOMRect);
+  fireEvent.pointerDown(player,{pointerId:1,button:0,clientX:100});
+  fireEvent.pointerUp(player,{pointerId:1,button:0,clientX:300});
+  expect(button('Two bars')).toHaveAttribute('aria-pressed','true');
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · 2–6 s');
+  fireEvent.click(button('Partial bar'));
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · 0.5–1.5 s');
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('selecting the whole song on a plot leaves only the repeat controls active', () => {
+  vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
+  history.replaceState(null,'','#loops');
+  const {container} = render(<Playground/>);
+  const roll = screen.getByRole('slider',{name:'Piano roll loop'});
+  fireEvent.keyDown(roll,{key:'Home'});
+  fireEvent.keyDown(roll,{key:'End',shiftKey:true});
+  expect(roll.querySelector('.loop-tint')).toHaveStyle({width:'100%'});
+  fireEvent.keyDown(roll,{key:'Enter'});
+  expect(container.querySelector('.loop-tint')).toBeNull();
+  expect(screen.getByRole('button',{name:'Whole song'})).toHaveAttribute('aria-pressed','true');
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · Whole song');
+});
+
 test('Arrangement renders the bar ruler and section lengths without any audio', () => {
   history.replaceState(null,'','#ArrangementView');
   render(<Playground/>);
@@ -101,8 +165,8 @@ test('Arrangement uses one range highlight for clicks, drag previews and complet
   expect(screen.getByRole('status')).toHaveTextContent('Loop · 12–20 s');
   fireEvent.pointerDown(plot,point(0));
   fireEvent.pointerUp(plot,point(240));
-  expect(range()).toHaveStyle({left:'0%',width:'100%'});
-  expect(screen.getByRole('status')).toHaveTextContent('Loop · 0–24 s');
+  expect(plot.querySelector('.loop-tint')).toBeNull();
+  expect(screen.getByRole('status')).toHaveTextContent('Loop · Whole song');
 });
 
 test('Arrangement exits section and dragged loops without rewinding the playhead', () => {
