@@ -6,9 +6,9 @@ import {promisify} from 'node:util';
 import {mkdir,readFile,rm,stat,symlink,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
-const input=JSON.parse(await readFile(resolve('.audio/verification/agent-experience/init.json')));assert(input.pass);
+const starter=process.argv[2];assert(starter,'Pass the current initialized project or run npm run test:package');
 await using sandbox=await scratchDirectory(join(tmpdir(),'audiocode-skill-acceptance-'));
-const root=sandbox.path,cli=join(input.project,'node_modules/audiocode/dist/cli.js'),run=promisify(execFile);
+const root=sandbox.path,cli=join(starter,'node_modules/audiocode/dist/cli.js'),run=promisify(execFile);
 const report={suite:'agent-skills',pass:false,root,cases:[],companionFinalGate:'deterministic lifecycle only; fresh-agent and Codex in-app evidence is recorded separately'};
 const env={...process.env,npm_config_cache:join(root,'cache')};delete env.AUDIOCODE_ENGINE;
 async function call(args,expected=0,cwd=root,selectedCli=cli){let result;try{result=await run(process.execPath,[selectedCli,...args],{cwd,env,timeout:180000,maxBuffer:16*1024*1024});assert.equal(expected,0);}catch(error){if(expected===0||error.code!==expected)throw error;result=error;}return JSON.parse(result.stdout);}
@@ -46,8 +46,8 @@ try{
  mark('customization-extra-files-stale-invalid-record-collision-and-symlink-refusals');
  await writeFile(recordPath,JSON.stringify({...record,state:'installing'}));await rm(join(destination,'references/codex.md'));
  assert.equal((await call(['skill','check',destination],1)).error.code,'SKILL_CONFLICT');assert.equal((await call(['skill','install',destination])).action,'installed');assert.equal((await call(['skill','check',destination])).action,'checked');mark('interrupted-install-resumes-only-missing-owned-files');
- const bootstrap=await call(['init',join(root,'skill-created'),'--offline','--package',join(input.project,'.audiocode/audiocode.tgz'),'--json'],0,root,record.cliPath);assert.equal(bootstrap.state,'ready');
- const manual=await call(['init',join(root,'manual-created'),'--offline','--package',join(input.project,'.audiocode/audiocode.tgz'),'--json']);assert.equal(manual.state,'ready');
+ const bootstrap=await call(['init',join(root,'skill-created'),'--offline','--package',join(starter,'.audiocode/audiocode.tgz'),'--json'],0,root,record.cliPath);assert.equal(bootstrap.state,'ready');
+ const manual=await call(['init',join(root,'manual-created'),'--offline','--package',join(starter,'.audiocode/audiocode.tgz'),'--json']);assert.equal(manual.state,'ready');
  assert.equal(await readFile(join(bootstrap.projectRoot,'audiocode.project.ts'),'utf8'),await readFile(join(manual.projectRoot,'audiocode.project.ts'),'utf8'));
  const audio=[];
  for(const project of [bootstrap.projectRoot,manual.projectRoot]){

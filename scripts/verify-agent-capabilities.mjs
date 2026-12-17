@@ -24,14 +24,14 @@ async function run(command,args,cwd=root,expected=0,environment=env) {
 }
 const mark = name => report.cases.push(name);
 try {
- const packed = JSON.parse(await run('npm',['pack','--json','--pack-destination',root],repository))[0];
+ const archivePath = process.argv[2] ?? join(root, JSON.parse(await run('npm',['pack','--json','--pack-destination',root],repository))[0].filename);
  await writeFile(join(root,'package.json'),JSON.stringify({private:true,type:'module'})+'\n');
  const toolballs = [];
  for (const dependency of ['typescript','@types/node','undici-types']) {
   const tool = JSON.parse(await run('npm',['pack','--json','--ignore-scripts','--pack-destination',root],join(repository,'node_modules',dependency)))[0];
   toolballs.push(join(root,tool.filename));
  }
- await run('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund',join(root,packed.filename),...toolballs]);
+ await run('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund',archivePath,...toolballs]);
  const installed=join(root,'node_modules/audiocode'), cli=join(installed,'dist/cli.js'), docs=join(installed,'dist/agent-docs');
  report.installed=installed;
  const call = async(args,expected=0,cwd=root)=>JSON.parse(await run(process.execPath,[cli,...args],cwd,expected));

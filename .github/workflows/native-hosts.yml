@@ -47,7 +47,7 @@ jobs:
       - run: npm run check:package
       - run: node scripts/verify-agent-capabilities.mjs
       - run: node scripts/verify-agent-init.mjs
-      - run: node --test --test-name-pattern='packed audiocode executable' dist-tests/tests/dev.test.js
+      - run: node --test dist-tests/tests/packed-player.test.js
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-${{ matrix.target }}

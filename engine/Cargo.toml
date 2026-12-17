@@ -21,3 +21,8 @@ audiocode-stretch = { path = "crates/stretch" }
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# DSP tests process complete buffers. Small optimizations shorten the suite
+# while retaining debug assertions, overflow checks and debuginfo.
+[profile.test]
+opt-level = 1

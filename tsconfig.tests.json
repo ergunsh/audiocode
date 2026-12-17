@@ -4,7 +4,9 @@
     "rootDir": ".",
     "outDir": "dist-tests",
     "sourceMap": true,
+    "incremental": true,
+    "tsBuildInfoFile": "dist-tests/tests.tsbuildinfo",
+    "noEmitOnError": true,
     "declaration": false
-  },
-  "include": ["tests/**/*.ts", "packages/**/*.ts"]
+  }
 }

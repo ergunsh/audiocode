@@ -17,9 +17,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-const dist = resolve(import.meta.dirname, "../dist");
-const A = await import(`${dist}/index.js`);
-const { compileProjectIr } = await import(`${dist}/ir.js`);
+import * as A from "../dist-tests/packages/sdk/src/index.js";
+import { compileProjectIr } from "../dist-tests/packages/sdk/src/ir.js";
 const {
   arrange, audioClip, bank, bars, beats, bipolar, bpm, bus, compressor, convolve, dB, dbfs, dbtp, dc, delay, delayFx, distortion, env, eq, freeze, gain, hat, hz, impulse, instrument, kick808, limiter, master, mix, ms, noise, norm, notes,
   pitch, project, q, ratio, reverb, s, sample, saw, sec, section, send, seq, sine, standalone, subtractive, svf12,

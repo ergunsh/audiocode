@@ -155,18 +155,23 @@ The default copyable prompt always uses the public GitHub skill.
   Try each Canvas element or browse [sample layouts](http://127.0.0.1:5173/playground.html#layouts)
   with silent sample data, edit the JSON, and copy review notes saved in your
   browser. No song or native engine is required.
-- `npm test` builds the project and runs the SDK, native audio smoke and
-  companion unit tests.
-- `npm run check` checks guide links, types, generated fixtures and Rust.
+- `npm run check` verifies guides, SDK and Companion types, canonical fixtures
+  and Rust targets. No prior build is required.
+- `npm test` runs SDK, scheduler, Companion, verification helper and agent
+  harness tests, renders native audio and checks live playback through edits.
+- `npm run test:focus -- tests/dev-player.test.ts` runs a single test file.
+  Add `-t "seek"` to filter by name. An empty match fails the command.
+- `npm run test:full` includes both verification levels, all root integration
+  tests and both Rust crates. See [the contributor guide](AGENTS.md).
 - `npm run test:package` exercises package contents, installed CLI capabilities,
-  project initialization and skill management after the build.
+  project initialization and skill management from one freshly built archive.
 - `npm run eval:agents -- list` shows the [agent guidance scenarios](verification/agent-evals/README.md).
   Compare fresh runs against a frozen package and review the listening results.
 - `npm run test:dsp` checks processor builds, native audio and both Canvas
   examples. It requires the Rust Wasm target, agent-browser and Chromium.
 - `npm run test:launch` requires the Rust Wasm target, agent-browser and Chromium.
 - `npm run test:engine` and `npm run test:e2e` cover additional engine and
-  interaction cases. Run `npm run test:compile` before the latter.
+  interaction cases independently. Both prepare their own inputs.
 
 Interactive preview has a 16 MiB session-state limit. Large scores may be
 refused or encounter playback gaps. Two fast-preview cases differ from

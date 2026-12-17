@@ -4,6 +4,7 @@
     "module": "ESNext", "moduleResolution": "Bundler", "allowImportingTsExtensions": true, "jsx": "react-jsx",
     "strict": true, "noUncheckedIndexedAccess": true, "verbatimModuleSyntax": true,
     "skipLibCheck": true, "noEmit": true,
+    "incremental": true, "tsBuildInfoFile": "../../dist-tests/companion.tsbuildinfo",
     "baseUrl": ".", "paths": {"@/*": ["./src/*"]}
   },
   "include": ["src", "vite.config.ts"]

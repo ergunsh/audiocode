@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
+import { startDev, stopDev } from "./support/dev-process.js";
 import { NativeDevSession } from "../packages/sdk/src/dev/native-session.js";
 import { startDevServer } from "../packages/sdk/src/dev/server.js";
 import {
@@ -29,62 +30,6 @@ function adjacentFloat(value: number, direction: -1 | 1): number {
   const bits = view.getBigUint64(0);
   view.setBigUint64(0, direction < 0 ? bits - 1n : bits + 1n);
   return view.getFloat64(0);
-}
-
-interface StartedDev {
-  readonly child: ChildProcessWithoutNullStreams;
-  readonly startup: { ok: true; url: string; projectPath: string; pid: number };
-  readonly stdoutLines: string[];
-  readonly stderrLines: string[];
-}
-
-async function startDev(
-  projectPath: string,
-  port?: number,
-  cliPath = resolve("tests/support/dev-server.mjs"),
-  environment: NodeJS.ProcessEnv = {},
-): Promise<StartedDev> {
-  const args = [cliPath, "dev", projectPath, "--no-open", "--json"];
-  if (port !== undefined) args.push("--port", String(port));
-  const child = spawn(process.execPath, args, {
-    stdio: "pipe",
-    env: { ...process.env, ...environment },
-  });
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  const stdoutLines: string[] = [];
-  const stderrLines: string[] = [];
-  child.stderr.on("data", (chunk: string) => stderrLines.push(...chunk.split("\n").filter(Boolean)));
-  const startup = await new Promise<StartedDev["startup"]>((resolveStartup, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`dev startup timed out: ${stderrLines.join("\n")}`)), 10_000);
-    let pending = "";
-    child.stdout.on("data", (chunk: string) => {
-      pending += chunk;
-      const lines = pending.split("\n");
-      pending = lines.pop() ?? "";
-      for (const line of lines.filter(Boolean)) {
-        stdoutLines.push(line);
-        const value = JSON.parse(line) as StartedDev["startup"] | { ok: false; error: { message: string } };
-        clearTimeout(timeout);
-        if (!value.ok) reject(new Error(value.error.message));
-        else resolveStartup(value);
-      }
-    });
-    child.once("exit", (code) => {
-      clearTimeout(timeout);
-      reject(new Error(`dev exited before startup with ${code}: ${stderrLines.join("\n")}`));
-    });
-  });
-  return { child, startup, stdoutLines, stderrLines };
-}
-
-async function stopDev(started: StartedDev): Promise<void> {
-  const exited = new Promise<void>((resolveExit, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`dev did not stop: ${started.stderrLines.join("\n")}`)), 5_000);
-    started.child.once("exit", () => { clearTimeout(timeout); resolveExit(); });
-  });
-  started.child.kill("SIGINT");
-  await exited;
 }
 
 function rawStatus(port: number, host: string, path: string): Promise<number> {
@@ -3659,37 +3604,6 @@ test("one hundred edits and bounded sequential seeks retain only declared sessio
     });
     const evicted = await fetch(`${origin}/api/audio/${firstHandle}`, { headers });
     assert.equal(evicted.status, 404, "oldest owned excerpt handle is reclaimed at the count cap");
-  } finally {
-    await stopDev(started);
-  }
-});
-
-test("the packed audiocode executable serves its bundled player outside the checkout", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-packed-"));
-  const packed = resolve(root, "packed");
-  const consumer = resolve(root, "consumer");
-  const npmEnv = { ...process.env, npm_config_cache: resolve(root, "npm-cache") };
-  await Promise.all([mkdir(packed), mkdir(consumer)]);
-  const { stdout } = await execFileAsync("npm", ["pack", "--json", "--pack-destination", packed], {
-    encoding: "utf8",
-    env: npmEnv,
-  });
-  const packResult = JSON.parse(stdout) as [{ filename: string; files: { path: string }[] }];
-  assert(packResult[0]!.files.some((entry) => entry.path === "dist/dev/companion/index.html"));
-  const tarball = resolve(packed, packResult[0]!.filename);
-  await writeFile(resolve(consumer, "package.json"), `${JSON.stringify({ private: true, type: "module" }, null, 2)}\n`);
-  await execFileAsync("npm", ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock", tarball], {
-    cwd: consumer,
-    encoding: "utf8",
-    env: npmEnv,
-  });
-  const projectPath = resolve(consumer, "song.js");
-  await writeFile(projectPath, "import { standalone, sine, hz, sec } from 'audiocode';\nexport default standalone(sine(hz(220)).id('packed-tone'), { duration: sec(0.02) });\n");
-  const started = await startDev(projectPath, undefined, resolve(consumer, "node_modules/.bin/audiocode"));
-  try {
-    const page = await fetch(new URL(started.startup.url).origin);
-    assert.equal(page.status, 200);
-    assert.match(await page.text(), /AudioCode companion/);
   } finally {
     await stopDev(started);
   }

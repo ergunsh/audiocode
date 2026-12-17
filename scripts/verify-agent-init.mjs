@@ -35,14 +35,14 @@ function decodeWav(bytes) {
 }
 const mark=name=>report.cases.push(name);
 try {
- const archive=JSON.parse(await run('npm',['pack','--json','--ignore-scripts','--pack-destination',root],repository))[0];
+ const archivePath = process.argv[2] ?? join(root, JSON.parse(await run('npm',['pack','--json','--ignore-scripts','--pack-destination',root],repository))[0].filename);
  const bootstrap=join(root,'bootstrap'); await mkdir(bootstrap); await writeFile(join(bootstrap,'package.json'),'{"private":true,"type":"module"}\n');
- await run('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund',join(root,archive.filename)],bootstrap);
+ await run('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund',archivePath],bootstrap);
  // The shipped toolchain must initialize from the archive with an empty cache.
  const installed=join(bootstrap,'node_modules/audiocode'),cli=join(bootstrap,'node_modules/.bin/audiocode');
  const call=async(args,expected=0,extra={})=>JSON.parse(await run(process.execPath,[cli,...args],root,expected,extra));
  const target=join(root,'My müzik');
- const init=await call(['init',target,'--package',join(root,archive.filename),'--no-install','--json']);
+ const init=await call(['init',target,'--package',archivePath,'--no-install','--json']);
  assert.equal(init.firstPreview,undefined);
  assert.equal(init.state,'pending-install'); assert.equal(init.createdPaths.length,8); assert.equal(init.commandDirectory,target);
  assert((await readFile(join(target,'AGENTS.md'),'utf8')).length<=6000); assert.match(await readFile(join(target,'AGENTS.md'),'utf8'),/no-install audiocode docs/);
@@ -217,10 +217,10 @@ try {
  const existing=join(root,'existing'); await mkdir(existing); await writeFile(join(existing,'AGENTS.md'),'Keep me.');
  assert.equal((await call(['init',existing],1)).error.code,'INIT_COLLISION'); assert.equal(await readFile(join(existing,'AGENTS.md'),'utf8'),'Keep me.');
  const empty=join(root,'empty'); await mkdir(empty);
- const fresh=await call(['init',empty,'--offline','--package',join(root,archive.filename)]);
+ const fresh=await call(['init',empty,'--offline','--package',archivePath]);
  assert.equal(fresh.state,'ready');
  assert.deepEqual(fresh.firstPreview,ready.firstPreview);
- const sharedCache=join(root,'shared-cache-project');assert.equal((await call(['init',sharedCache,'--offline','--package',join(root,archive.filename)])).state,'ready');assert((await stat(join(sharedCache,'.audio/npm-cache'))).isDirectory());
+ const sharedCache=join(root,'shared-cache-project');assert.equal((await call(['init',sharedCache,'--offline','--package',archivePath])).state,'ready');assert((await stat(join(sharedCache,'.audio/npm-cache'))).isDirectory());
  mark('repeated-init-authored-and-agents-collisions-preserved-empty-folder-isolated-offline-cache');
  const link=join(root,'linked'); await symlink(target,link); assert.equal((await call(['init',join(link,'nested'),'--no-install'],1)).error.code,'INIT_PATH');
  const dangling=join(root,'dangling'); await symlink(join(root,'absent'),dangling); assert.equal((await call(['init',dangling,'--no-install'],1)).error.code,'INIT_PATH');
@@ -243,7 +243,7 @@ try {
  await writeFile(badArchive,'changed');assert.equal((await call(['init',empty,'--resume'],1)).error.code,'INIT_CONFLICT');await writeFile(badArchive,archiveBytes);
  mark('missing-npm-and-corrupt-metadata-package-archive-refusals');
  const pending=join(root,'failed-check');
- await call(['init',pending,'--no-install','--package',join(root,archive.filename)]);
+ await call(['init',pending,'--no-install','--package',archivePath]);
  const pendingSource=join(pending,'audiocode.project.ts'),validSource=await readFile(pendingSource,'utf8');
  await writeFile(pendingSource,validSource+'\nconst broken: number = "wrong";\n');
  const failure=await call(['init',pending,'--resume','--offline'],1);assert.equal(failure.error.code,'INIT_SETUP_FAILED');
@@ -255,7 +255,7 @@ try {
  const fakeBin=join(root,'delayed-bin'); await mkdir(fakeBin);
  const actualNpm=(await run('which',['npm'])).trim();
  await writeFile(join(fakeBin,'npm'),`#!/usr/bin/env node\nconst {spawnSync}=require('node:child_process');\nif(['install','ci'].includes(process.argv[2])) { require('node:fs').writeFileSync(${JSON.stringify(join(root,'install-started'))},'yes'); setInterval(()=>{},1000); } else {const p=spawnSync(${JSON.stringify(actualNpm)},process.argv.slice(2),{stdio:'inherit'});process.exit(p.status??1);}\n`,{mode:0o755});
- const cancelled=join(root,'cancelled'); await call(['init',cancelled,'--package',join(root,archive.filename),'--no-install']);
+ const cancelled=join(root,'cancelled'); await call(['init',cancelled,'--package',archivePath,'--no-install']);
  const child=spawn(process.execPath,[cli,'init',cancelled,'--resume','--offline','--json'],{cwd:root,env:{...env,PATH:`${fakeBin}:${env.PATH}`},stdio:['ignore','pipe','pipe']});
  let output='';child.stdout.on('data',x=>output+=x); let stderr='';child.stderr.on('data',x=>stderr+=x);
  const exit=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',code=>resolve(code));});
@@ -268,7 +268,12 @@ try {
  await writeFile(join(cancelled,'.audiocode/init.lock'),'2147483647');
  assert.equal((await call(['init',cancelled,'--resume','--offline'])).state,'ready'); mark('live-setup-lock-refusal-and-dead-owner-recovery');
  assert.equal((await call(['init',join(root,'flags'),'--unknown','x'],1)).error.code,'INVALID_COMMAND');
- // Publish just the starter used by the browser and skill jobs. Neither the
+ // Run against this invocation's actual project before publishing the receipt.
+ if (process.argv[3] === '--skills') {
+   const result = await run(process.execPath, ['scripts/verify-agent-skills.mjs',target], repository);
+   process.stdout.write(result);
+ }
+ // Publish just the starter used by the browser job. Neither the
  // collision fixtures nor the npm install cache belongs in the receipt.
  await using stage=await scratchDirectory(join(reportRoot,'stage-'));
  const starter=join(reportRoot,'starter'), marker='AudioCode agent-init fixture v1\n';
