@@ -35,7 +35,10 @@ Diagnostic -> recovery:
 - DOCS_MISSING / DOCS_INVALID / DOCS_MISMATCH: reinstall the exact complete package;
   do not fall back to unrelated latest website docs. Keep authored music intact.
 
-The current CLI may ignore unsupported flags. Use only the enumerated flags in
-execution/dev. Registry characterize is ignored and must not be treated as
-working. Typecheck ordinary source and execute real native output before claiming
-an audible feature. Listening feedback remains separate from numerical checks.
+Run `audiocode render --help` for supported flags. Unknown or repeated render
+flags fail before the project loads. Other commands may ignore unsupported
+flags, so check each command's help. The registry's `characterize` import
+option is deprecated and ignored. Use `render(...).measurements` with analysis
+or export intent. Typecheck ordinary source and execute real native output
+before claiming an audible feature. Listening feedback remains separate from
+numerical checks.

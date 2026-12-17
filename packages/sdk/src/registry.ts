@@ -21,7 +21,11 @@ export class SampleRegistry {
     this.artifactRoot = resolve(this.projectRoot, ".audio");
     this.manifestPath = resolve(this.artifactRoot, "manifest.lock");
   }
-  async import(path: string, options: { as: string; characterize?: boolean }): Promise<SampleEntry> {
+  async import(path: string, options: {
+    as: string;
+    /** @deprecated Ignored. Use render(...).measurements with analysis or export intent. */
+    characterize?: boolean;
+  }): Promise<SampleEntry> {
     try {
       const result = await execFileAsync(resolveNativeEngine(), ["import", "--source", resolve(path), "--as", options.as, "--project-root", this.projectRoot, "--artifact-root", this.artifactRoot], { encoding: "utf8" });
       return JSON.parse(result.stdout) as SampleEntry;

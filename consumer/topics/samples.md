@@ -48,9 +48,9 @@ Bind executionContext: projectContext(import.meta.url). The installed project
 constructor has no assetRegistry option; sample lookup uses that context's
 .audio/manifest.lock. Programmatic import uses registry(context.projectRoot).
 Use sample("drums/kick"), never an absolute asset path in music source.
-SampleRegistry.list/exists/entries are asynchronous. characterize is NOT
-implemented; the import characterize option is currently ignored. Obtain
-measurements through a normal render with intent: analysis or export instead.
+SampleRegistry.list/exists/entries are asynchronous. The `characterize` import
+option is deprecated and ignored. Read `render(...).measurements` with
+analysis or export intent.
 
 Buffer trim defaults threshold -60 dBFS, head/tail true; reverse/slice/fade are
 immutable. Buffer has no synchronous decoded hash/duration; await

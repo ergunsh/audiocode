@@ -47,6 +47,16 @@ try {
  assert.equal((await call(['help','nonexistent'],1)).error.code,'INVALID_COMMAND');
  assert.deepEqual((await readdir(root)).sort(),beforeHelp,'help must not create project or runtime state');
  mark('cli-help-no-project-evaluation-or-side-effects');
+ for (const [args,code] of [
+   [['--stem','bass'],'INVALID_COMMAND'],
+   [['--intent','preview','--intent','export'],'INVALID_COMMAND'],
+   [['--sample-rate','0'],'INVALID_RENDER_OPTIONS'],
+ ]) {
+   const result=await call(['render','master',...args,'--json'],1);
+   assert.equal(result.error.code,code);
+ }
+ assert.deepEqual((await readdir(root)).sort(),beforeHelp,'invalid renders must leave no artifacts');
+ mark('render-rejects-invalid-options-before-evaluating-project');
 
  const index=await call(['docs','--json']); assert.equal(index.ok,true); assert(JSON.stringify(index.index).length<=12000);
  report.identities={build:index.buildIdentity,docs:index.docIdentity};
@@ -106,6 +116,7 @@ try {
  assert.match(focus.content,/one musical question[\s\S]*Keep open decisions adjustable[\s\S]*History/);
  const limits=(await call(['docs','limitations'])).content;
  assert.match(limits,/characterize/);
+ assert.match((await call(['docs','SampleRegistry'])).signature,/@deprecated[^\n]*measurements[\s\S]*characterize\?/);
  assert.match(limits,/audiocode dev-attach/);
  assert.doesNotMatch(limits,/fresh attachment is not implemented/);
  assert((await call(['docs','--search','bass'])).matches.some(x=>x.name==='subBass'));

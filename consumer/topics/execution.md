@@ -12,9 +12,12 @@ intent/quality is preview, not a final export. Encoding defaults wav-f32;
 --encoding wav-pcm24 chooses 24-bit. Rates: 44100/48000/96000. Default seed 0.
 Current CLI render flags: --range all|seconds:start..end, --sample-rate,
 --quality, --intent, --seed, --encoding, --tail auto|truncate|ms:duration, --summary, --json.
-There are no measure/estimate/explain/sweep/daemon CLI commands. --stem,
---state-accuracy and --preroll CLI flags are not implemented; never rely on
-ignored flags. SDK options are separately discoverable via docs RenderOptions.
+Use each flag once. Unknown flags (including --stem, --state-accuracy and
+--preroll), duplicate flags and invalid option values fail before the project
+loads. Use a safe integer seed, nonnegative second bounds in ascending order,
+and a tail of at most 3600000 ms. For a bus render, supply its name as the
+target in place of master. There are no measure/estimate/explain/sweep/daemon
+CLI commands. Discover SDK options via `audiocode docs RenderOptions`.
 
 Direct SDK: await build(project), compile(project), render(project,"master",opts).
 CompiledProject has render and estimate; inspect its current declaration.

@@ -7,7 +7,7 @@ export const suites = {
     'mininotation', 'pattern', 'pattern-control', 'pattern-property',
     'sample-player', 'sdk', 'stochastic-control'],
   scheduler: ['dev-player', 'dev-watch', 'dev-attachment', 'companion-parts'],
-  smoke: ['audio-smoke', 'companion-revisions'],
+  smoke: ['audio-smoke', 'cli-render', 'companion-revisions'],
   native: ['companion-metadata', 'companion-mix', 'companion-provenance',
     'dev-native-preparation', 'harmony-render', 'section-transition-combinations',
     'section-transition-routing', 'section-transitions', 'voice-expression'],

@@ -3,8 +3,8 @@
 **Progress · 17 December 2026**
 
 The [contributor guide](../../AGENTS.md) lists the available commands. The
-[runner](../../scripts/verify.mjs) checks all 33 root suites against
-[source assignments](../../scripts/test-suites.mjs). The default runs 18 of
+[runner](../../scripts/verify.mjs) checks all 34 root suites against
+[source assignments](../../scripts/test-suites.mjs). The default runs 19 of
 them plus verification helpers, agent harness and Companion tests. The full
 suite includes every root test. Run [the command regression checks](../../verification/check-commands.mjs)
 with `node verification/check-commands.mjs` to test edits and failure paths

@@ -14,7 +14,8 @@ import { build, manageCache, render } from "./runtime.js";
 import { addStock, stockLibrary } from "./stock.js";
 import { registry } from "./registry.js";
 import { buildDsp } from "./dsp-build.js";
-import { AudioCodeError, ms, sec } from "./units.js";
+import { parseRenderArguments, renderUsage } from "./cli-render.js";
+import { AudioCodeError } from "./units.js";
 
 let activeDevServer: WorkspaceServer | undefined;
 
@@ -32,39 +33,6 @@ function splitArguments(argv: string[]): { positionals: string[]; flags: Map<str
   return { positionals, flags };
 }
 
-function renderOptions(flags: Map<string, string[]>): Parameters<typeof render>[2] {
-  const rangeText = flags.get("--range")?.[0];
-  let range: ReturnType<typeof sec> | "all" | undefined;
-  if (rangeText !== undefined) {
-    if (rangeText === "all") range = "all";
-    else {
-      const match = /^seconds:([-+]?\d+(?:\.\d+)?)\.\.([-+]?\d+(?:\.\d+)?)$/.exec(rangeText);
-      if (!match) throw new AudioCodeError("INVALID_TIME_RANGE", "v0.1 CLI ranges use all or seconds:<start>..<end>");
-      range = sec(Number(match[1]), Number(match[2]));
-    }
-  }
-  const sampleRate = flags.get("--sample-rate")?.[0] === undefined ? undefined : Number(flags.get("--sample-rate")![0]);
-  const tailText = flags.get("--tail")?.[0];
-  let tail: "truncate" | "auto" | ReturnType<typeof ms> | undefined;
-  if (tailText !== undefined) {
-    if (tailText === "truncate" || tailText === "auto") tail = tailText;
-    else {
-      const match = /^ms:([-+]?\d+(?:\.\d+)?)$/.exec(tailText);
-      if (!match) throw new AudioCodeError("INVALID_RENDER_OPTIONS", "v0.3 CLI tails use truncate, auto, or ms:<duration>");
-      tail = ms(Number(match[1]));
-    }
-  }
-  return {
-    ...(range ? { range } : {}),
-    ...(flags.get("--quality")?.[0] ? { quality: flags.get("--quality")![0] as "preview" | "final" } : {}),
-    ...(flags.get("--intent")?.[0] ? { intent: flags.get("--intent")![0] as "preview" | "analysis" | "inspection" | "export" } : {}),
-    ...(flags.get("--seed")?.[0] ? { seed: Number(flags.get("--seed")![0]) } : {}),
-    ...(sampleRate ? { sampleRate: sampleRate as 44100 | 48000 | 96000 } : {}),
-    ...(flags.get("--encoding")?.[0] ? { encoding: flags.get("--encoding")![0] as "wav-f32" | "wav-pcm24" } : {}),
-    ...(tail ? { tail } : {}),
-  };
-}
-
 const commandUsage: Readonly<Record<string, string>> = {
   init: "audiocode init <folder> [--no-install] [--resume] [--offline] [--package tarball] [--yes] [--json]",
   docs: "audiocode docs [topic-or-export] [--json] | audiocode docs --search <text> [--json]",
@@ -74,7 +42,7 @@ const commandUsage: Readonly<Record<string, string>> = {
   check: "audiocode check [tsconfig.json] [--json]",
   dsp: "audiocode dsp <source> --params key[,key...] [--pages number] [--json]",
   build: "audiocode build [project.ts] [--json]",
-  render: "audiocode render <target> [project.ts] [--intent preview|analysis|inspection|export] [--quality preview|final] [--encoding wav-f32|wav-pcm24] [--sample-rate 44100|48000|96000] [--range all|seconds:start..end] [--tail auto|truncate|ms:duration] [--seed integer] [--summary] [--json]",
+  render: renderUsage,
   dev: "audiocode dev [file-or-directory] [--reuse] [--no-open] [--port number] [--watch path ...] [--json]",
   progress: 'audiocode progress ["short musical update" | --done] [--project project.ts] [--json]',
   canvas: "audiocode canvas [project.ts] [--session uuid] [--wait seconds] [--finished] [--ack] [--json]",
@@ -118,7 +86,13 @@ async function main(): Promise<unknown> {
     return help(topics[0]);
   }
   if (args.includes("--help") || args.includes("-h")) return help(command);
-  const { positionals, flags } = splitArguments(process.argv.slice(3));
+  if (command === "render") {
+    const { target, projectPath, options, summary } = parseRenderArguments(args);
+    const { project } = await resolveProject(projectPath);
+    const result = await render(project, target, options);
+    return summary ? renderSummary(result) : result;
+  }
+  const { positionals, flags } = splitArguments(args);
   if (command === "dsp") {
     if (positionals.length !== 1 || !flags.has("--params") || [...flags.keys()].some(k => !["--params","--pages","--json"].includes(k))
       || [...flags.values()].some(v => v.length > 1)) throw new AudioCodeError("INVALID_COMMAND", commandUsage.dsp!);
@@ -160,13 +134,6 @@ async function main(): Promise<unknown> {
     return checkProject(positionals[0]);
   }
   if (command === "build") return build((await resolveProject(positionals[0])).project);
-  if (command === "render") {
-    const target = positionals[0];
-    if (!target) throw new AudioCodeError("INVALID_COMMAND", "audiocode render requires a target");
-    const { project } = await resolveProject(positionals[1]);
-    const result = await render(project, target, renderOptions(flags));
-    return flags.has("--summary") ? renderSummary(result) : result;
-  }
   if (command === "progress") {
     const file = flags.get("--project")?.[0];
     const message = positionals[0];
