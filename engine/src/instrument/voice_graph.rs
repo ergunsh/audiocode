@@ -39,6 +39,7 @@ pub(super) struct State {
     noise: Vec<NoiseState>,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Checkpoint {
@@ -66,6 +67,7 @@ impl State {
             + self.filters.capacity() * std::mem::size_of::<[f32; 4]>()
             + self.noise.capacity() * std::mem::size_of::<NoiseState>()
     }
+    #[cfg(test)]
     pub(super) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             filters: self.filters.iter().map(|v| v.map(f32::to_bits)).collect(),
@@ -76,6 +78,7 @@ impl State {
                 .collect(),
         }
     }
+    #[cfg(test)]
     pub(super) fn restore(&mut self, state: Checkpoint, plan: &Plan) -> Result<()> {
         if state.filters.len() != self.filters.len() || state.noise.len() != self.noise.len() {
             return Err(EngineError::new(

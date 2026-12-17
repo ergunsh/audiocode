@@ -152,6 +152,7 @@ impl RouteFader {
         self.transition = transition;
     }
 
+    #[cfg(test)]
     /// Project controls use absolute time. Workers own independent recurrence
     /// caches and evaluate identical streams before the ordered chain consumes them.
     pub(crate) fn process_prepared(
@@ -170,6 +171,7 @@ impl RouteFader {
         self.process_prepared_with_workers(audio, absolute_origin, latency, cancelled, available)
     }
 
+    #[cfg(test)]
     fn process_prepared_with_workers(
         &self,
         audio: &mut DecodedAudio,

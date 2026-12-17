@@ -20,7 +20,9 @@ use crate::dsp::stochastic_control as stochastic;
 use crate::error::{EngineError, Result};
 use crate::ir::types::ControlIr;
 use crate::render::audit;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::f32::consts::TAU;
@@ -136,6 +138,7 @@ impl PitchEnvelope {
         }
     }
 
+    #[cfg(test)]
     fn component_bits(self) -> Option<[[u64; 2]; 3]> {
         self.components
             .map(|terms| terms.map(|term| term.map(f64::to_bits)))
@@ -379,6 +382,7 @@ impl SubtractiveSpec {
         }
     }
 
+    #[cfg(test)]
     /// Fixed per-slot checkpoint reservation, available before allocating the
     /// voice pool. Event bindings and program alignment are added by the owner.
     pub(crate) fn voice_state_bytes_bound(&self) -> Result<usize> {
@@ -775,6 +779,7 @@ struct Voice {
     output: Option<VoiceOutput>,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BindingCheckpoint {
@@ -782,6 +787,7 @@ struct BindingCheckpoint {
     value_bits: u64,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EnvelopeCheckpoint {
@@ -789,6 +795,7 @@ struct EnvelopeCheckpoint {
     release_seconds_bits: u64,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PitchEnvelopeCheckpoint {
@@ -798,6 +805,7 @@ struct PitchEnvelopeCheckpoint {
     components_bits: Option<[[u64; 2]; 3]>,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OscillatorCheckpoint {
@@ -808,6 +816,7 @@ struct OscillatorCheckpoint {
     pitch_envelope: Option<PitchEnvelopeCheckpoint>,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VoiceCheckpoint {
@@ -838,6 +847,7 @@ struct VoiceCheckpoint {
     saturation_bits: Option<u32>,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InstrumentCheckpoint {
@@ -852,6 +862,7 @@ struct InstrumentCheckpoint {
     alignment_right: String,
 }
 
+#[cfg(test)]
 fn checkpoint_f32(bits: u32, what: &str) -> Result<f32> {
     let value = f32::from_bits(bits);
     if value.is_finite() {
@@ -864,6 +875,7 @@ fn checkpoint_f32(bits: u32, what: &str) -> Result<f32> {
     }
 }
 
+#[cfg(test)]
 fn checkpoint_f64(bits: u64, what: &str) -> Result<f64> {
     let value = f64::from_bits(bits);
     if value.is_finite() {
@@ -1465,6 +1477,7 @@ impl InstrumentProgram {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn checkpoint_state_bytes_bound(&self, binding_bytes: usize) -> Result<usize> {
         let per_voice = self
             .spec
@@ -1953,26 +1966,7 @@ impl InstrumentProgram {
             .map(|voice| voice.binding.note_id.as_ref())
     }
 
-    pub(crate) fn slot_binding(&self, slot: usize) -> Option<&NoteBinding> {
-        self.voices
-            .get(slot)
-            .filter(|voice| voice.active)
-            .map(|voice| &voice.binding)
-    }
-
-    pub(crate) fn slot_start_frame(&self, slot: usize) -> Option<u64> {
-        self.voices
-            .get(slot)
-            .filter(|voice| voice.active)
-            .map(|voice| voice.start_frame)
-    }
-
-    pub(crate) fn slot_is_released(&self, slot: usize) -> bool {
-        self.voices
-            .get(slot)
-            .is_some_and(|voice| voice.active && voice.release_frame.is_some())
-    }
-
+    #[cfg(test)]
     pub(crate) fn checkpoint(&self) -> Result<Value> {
         let voices = self
             .voices
@@ -2071,6 +2065,7 @@ impl InstrumentProgram {
         })?)
     }
 
+    #[cfg(test)]
     pub(crate) fn restore_checkpoint(&mut self, value: &Value, frame: usize) -> Result<()> {
         let state: InstrumentCheckpoint = serde_json::from_value(value.clone()).map_err(|_| {
             EngineError::new(

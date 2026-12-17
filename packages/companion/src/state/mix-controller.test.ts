@@ -1,11 +1,11 @@
 import {afterEach,expect,test,vi} from 'vitest';
 import {createDomains} from './domains';
 import {startMixController} from './mix-controller';
-import {validateState} from '../data/contract';
+import {playbackProfiles,validateState} from '../data/contract';
 import type {MixAdjustment,MixReply} from '../data/mix';
 import type {Transport} from '../transport/scheduler.js';
 const hash='sha256:'+'a'.repeat(64);
-const source=validateState({protocol:'excerpt-player-v22',projectPath:'/song.ts',projectHash:hash,revision:'revision-1',generation:1,durationSeconds:12,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',buildStatus:'ready',renderStatus:'idle',semanticNoop:false,buildError:null});
+const source=validateState({protocol:'excerpt-player-v23',projectPath:'/song.ts',projectHash:hash,revision:'revision-1',generation:1,durationSeconds:12,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',playbackProfiles,buildStatus:'ready',renderStatus:'idle',semanticNoop:false,buildError:null});
 const reply=(generation=0,adjustments:readonly MixAdjustment[]=[]):MixReply=>({revision:source.revision,projectHash:hash,takeId:hash,mixState:{generation,hash,graphIdentity:null,adjustments},removedMixTargets:[],applied:null});
 const target={kind:'bus' as const,id:'main'};
 function fixture(firstReadError?:Error){

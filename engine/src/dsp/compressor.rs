@@ -7,8 +7,11 @@ use crate::error::{EngineError, Result};
 use crate::ir::effect_control::{EffectParameter, EffectUnit};
 use crate::ir::types::EffectIr;
 use crate::value::round_ties_even;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::collections::VecDeque;
 
 struct Config {
@@ -143,6 +146,7 @@ pub(crate) struct CompressorState {
     envelope: f64,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CompressorCheckpoint {
@@ -152,6 +156,7 @@ struct CompressorCheckpoint {
     program: Vec<[String; 2]>,
 }
 
+#[cfg(test)]
 fn parse_f32_bits(value: &str, message: &'static str) -> Result<f32> {
     let bits = value
         .parse::<u32>()
@@ -166,6 +171,7 @@ fn parse_f32_bits(value: &str, message: &'static str) -> Result<f32> {
     Ok(value)
 }
 
+#[cfg(test)]
 fn parse_f64_bits(value: &str, message: &'static str) -> Result<f64> {
     let bits = value
         .parse::<u64>()
@@ -216,6 +222,7 @@ impl CompressorState {
         self.program.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn checkpoint(&self) -> Value {
         super::prepared_control::checkpoint(
             json!({
@@ -234,6 +241,7 @@ impl CompressorState {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn restore_checkpoint(&mut self, value: &Value) -> Result<()> {
         let value = super::prepared_control::restore(
             value,

@@ -2,7 +2,7 @@ import {afterEach,expect,test,vi} from 'vitest';
 import {useAudition,useVariations} from './audition';
 import {act,renderHook} from '@testing-library/react';
 import {songName} from '@/data/song';
-import type {DevState} from '@/data/contract';
+import {playbackProfiles,type DevState} from '@/data/contract';
 
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 
@@ -13,8 +13,8 @@ function previewSession(){
     pending.push({body:JSON.parse(String(options.body)),finish:resolve});
   })));
   const state=(generation:number,feel:number):DevState=>({generation,buildStatus:'ready',
-    protocol:'excerpt-player-v22',projectPath:'/song.ts',projectHash:'hash',revision:'r'+generation,
-    durationSeconds:20,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',
+    protocol:'excerpt-player-v23',projectPath:'/song.ts',projectHash:'hash',revision:'r'+generation,
+    durationSeconds:20,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',playbackProfiles,
     renderStatus:'idle',semanticNoop:false,buildError:null,canvas:{
     session:'session',sourceHash:'identity',kept:{},initial:{feel:0},values:{feel},
     controls:[{id:'mood',label:'Mood',title:'Mood',type:'Choice',key:'feel',options:['Air','Ground','Fire']}],

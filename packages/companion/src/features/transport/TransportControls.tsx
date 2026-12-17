@@ -34,8 +34,8 @@ export function TransportControls({transport,domains,children,fixedMode=false}: 
 }
 
 export function ListeningNotice({state,transport}:{state:Pick<TransportSnapshot,'revision'|'requestedRevision'|'mode'|'requestedMode'|'liveLimit'|'buildStatus'|'status'>;transport:Transport}) {
-  const rendered=state.mode==='exact';
-  const pending=state.requestedMode==='exact' && (!rendered || state.revision!==state.requestedRevision);
+  const rendered=state.mode==='offline';
+  const pending=state.requestedMode==='offline' && (!rendered || state.revision!==state.requestedRevision);
   if(!rendered&&!state.liveLimit&&!pending)return null;
   const failed=state.status.kind==='error';
   return <div role="status" className="listening-notice">

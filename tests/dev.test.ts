@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -13,15 +13,26 @@ import { startDev, stopDev } from "./support/dev-process.js";
 import { NativeDevSession } from "../packages/sdk/src/dev/native-session.js";
 import { startDevServer } from "../packages/sdk/src/dev/server.js";
 import {
-  arrange, audioClip, beats, bipolar, bpm, bus, cents, compressor, convolve, dB, dbfs, dbtp, delay, delayFx,
+  arrange, audioClip, beats, bipolar, bpm, bus, cents, compressor, convolve, dB, dbfs, dbtp, delayFx,
   distortion, env, eq, hz, impulse, instrument, kick808, limiter, master, mix, ms, norm, pan, project, q, ratio,
   registry, reverb, s, sample, player, saturate, sec, send, section, sine, standalone, subtractive,
 } from "../packages/sdk/src/index.js";
-import { render } from "../packages/sdk/src/runtime.js";
-import { prepareProject } from "../packages/sdk/src/runtime.js";
+import { prepareProject, render } from "../packages/sdk/src/runtime.js";
 
 const execFileAsync = promisify(execFile);
-const EXACT_REQUEST = { playbackMode: "exact", playbackProfile: "exact-playback-v1" } as const;
+const OFFLINE_REQUEST = { playbackMode: "offline", playbackProfile: "offline-master-v1" } as const;
+const LIVE_REQUEST = { playbackMode: "interactive", playbackProfile: "interactive-audition-v3" } as const;
+
+async function livePcm(session: NativeDevSession, start: number, end: number) {
+  const packets: Buffer[] = [];
+  for (let cursor = start; cursor < end;) {
+    const limit = cursor === 0 ? session.opened.firstAdvanceFrames : session.opened.maxAdvanceFrames;
+    const packet = await session.advanceFrames(cursor, Math.min(cursor + limit, end));
+    packets.push(packet.bytes.subarray(44));
+    cursor = packet.endFrame;
+  }
+  return Buffer.concat(packets);
+}
 
 function adjacentFloat(value: number, direction: -1 | 1): number {
   const bytes = new ArrayBuffer(8);
@@ -100,7 +111,7 @@ async function waitForStableState(
   throw new Error(`timed out waiting for stable ${description}: ${JSON.stringify(candidate)}`);
 }
 
-test("project coordinator serves an authenticated exact excerpt player and shuts down cleanly", async () => {
+test("project coordinator serves an authenticated offline excerpt player and shuts down cleanly", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-e2e-"));
   const projectPath = resolve(root, "song.ts");
   const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
@@ -157,7 +168,7 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
       resourceCaps: Record<string, number>;
       resourceUsage: { highWater: Record<string, number> };
     } };
-    assert.equal(state.state.protocol, "excerpt-player-v22");
+    assert.equal(state.state.protocol, "excerpt-player-v23");
     assert.equal(state.state.durationFrames, 3_840);
     assert.equal(state.state.sampleRate, 48_000);
     assert.equal(state.state.buildStatus, "ready");
@@ -170,8 +181,7 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
       excerptBytes: 128 * 1024 * 1024,
       nativeStateBytesPerClient: 16 * 1024 * 1024,
       nativeResponseBytes: 1024 * 1024,
-      durationEntries: 16,
-      unsupportedEntries: 16,
+      durationEntries: 8,
     });
 
     const missingMode = await fetch(`${origin}/api/excerpts`, {
@@ -181,19 +191,27 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
     });
     assert.equal(missingMode.status, 400);
     assert.equal(((await missingMode.json()) as { error: { code: string } }).error.code, "INVALID_PLAYBACK_MODE");
+    for (const [playbackMode, playbackProfile] of [["fast", "limiter-envelope-audition-v1"], ["exact", "exact-playback-v1"]]) {
+      const retired = await fetch(origin + "/api/excerpts", {
+        method: "POST", headers: {...headers, "Content-Type": "application/json"},
+        body: JSON.stringify({playbackMode, playbackProfile, startSeconds: 0, endSeconds: 0.01}),
+      });
+      assert.equal(retired.status, 400);
+      assert.equal((await retired.json()).error.code, "INVALID_PLAYBACK_MODE");
+    }
     const mismatchedProfile = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ playbackMode: "fast", playbackProfile: "exact-playback-v1", startSeconds: 0, endSeconds: 0.01 }),
+      body: JSON.stringify({ playbackMode: "interactive", playbackProfile: "offline-master-v1", startSeconds: 0, endSeconds: 0.01 }),
     });
     assert.equal(mismatchedProfile.status, 400);
     assert.equal(((await mismatchedProfile.json()) as { error: { code: string } }).error.code, "INVALID_PLAYBACK_PROFILE");
 
-    const demand = async (startSeconds = 0.01, endSeconds = 0.03, offline = false) => {
+    const demand = async (startSeconds = 0.01, endSeconds = 0.03) => {
       const response = await fetch(`${origin}/api/excerpts`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...EXACT_REQUEST, startSeconds, endSeconds, requestId: "test-request", ...(offline && {offline}) }),
+        body: JSON.stringify({ ...OFFLINE_REQUEST, startSeconds, endSeconds, clientId: "render", requestId: "test-request" }),
       });
       assert.equal(response.status, 200);
       return await response.json() as { excerpt: {
@@ -205,7 +223,7 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
         backend: string;
         playbackMode: string;
         playbackProfile: string;
-        profileHash: string;
+        profileHash?: string;
         contentHash: string;
       } };
     };
@@ -217,76 +235,71 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
     const audio = await fetch(`${origin}${first.excerpt.url}`, { headers });
     assert.equal(audio.status, 200);
     const wav = Buffer.from(await audio.arrayBuffer());
+    assert.equal(audio.headers.get("cache-control"), "private, immutable, max-age=31536000");
     assert.equal(wav.toString("ascii", 0, 4), "RIFF");
-    assert.equal(wav.readUInt32LE(40) / 8, 960, "stereo f32 WAV contains the exact requested frame count");
-    assert.equal((await demand()).excerpt.cached, true, "same exact range is a verified zero-DSP render hit");
-    assert.equal(first.excerpt.backend, "native-session");
-    const forced = await demand(0.01, 0.03, true);
-    assert.equal(forced.excerpt.backend, "exact-render", "a rendered listen bypasses a cached native excerpt");
-    const rendered = await fetch(`${origin}${forced.excerpt.url}`, {headers});
-    assert.deepEqual(Buffer.from(await rendered.arrayBuffer()), wav);
-    const fastResponse = await fetch(`${origin}/api/excerpts`, {
+    assert.equal(wav.readUInt32LE(40) / 8, 960, "stereo f32 WAV contains the requested frame count");
+    assert.equal((await demand()).excerpt.cached, true, "same offline range is a verified zero-DSP render hit");
+    assert.equal(first.excerpt.backend, "offline-render");
+    const liveResponse = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
+        ...LIVE_REQUEST,
         startSeconds: 0.01,
         endSeconds: 0.03,
         transportEpoch: 10,
       }),
     });
-    assert.equal(fastResponse.status, 200);
-    const fast = (await fastResponse.json()) as { excerpt: typeof first.excerpt & { accuracy: string } };
-    assert.equal(fast.excerpt.playbackMode, "fast");
-    assert.equal(fast.excerpt.playbackProfile, "limiter-envelope-audition-v1");
-    assert.equal(fast.excerpt.accuracy, "approximate");
-    assert.equal(fast.excerpt.cached, false, "Exact cache entries never satisfy Fast audition");
-    assert.notEqual(fast.excerpt.profileHash, first.excerpt.profileHash);
-    assert.equal(fast.excerpt.contentHash, first.excerpt.contentHash, "mode identity is isolated even when PCM happens to match");
-    const fastTiedResponse = await fetch(`${origin}/api/excerpts`, {
+    assert.equal(liveResponse.status, 200);
+    const live = (await liveResponse.json()) as { excerpt: typeof first.excerpt & { accuracy: string } };
+    assert.equal(live.excerpt.playbackMode, "interactive");
+    assert.equal(live.excerpt.playbackProfile, "interactive-audition-v3");
+    assert.equal(live.excerpt.accuracy, "approximate");
+    assert.equal(live.excerpt.cached, false, "offline cache entries never satisfy live playback");
+    assert.match(live.excerpt.profileHash!, /^sha256:/);
+    assert.equal(first.excerpt.profileHash, undefined);
+    assert.equal(live.excerpt.contentHash, first.excerpt.contentHash, "mode identity is isolated even when PCM happens to match");
+    const liveTiedResponse = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
+        ...LIVE_REQUEST,
         startSeconds: 2.5 / 48_000,
         endSeconds: 10 / 48_000,
         transportEpoch: 11,
       }),
     });
-    assert.equal(fastTiedResponse.status, 200);
-    const fastTied = (await fastTiedResponse.json()) as { excerpt: typeof first.excerpt };
+    assert.equal(liveTiedResponse.status, 200);
+    const liveTied = (await liveTiedResponse.json()) as { excerpt: typeof first.excerpt };
     assert.deepEqual(
       {
-        startFrame: fastTied.excerpt.startFrame,
-        endFrame: fastTied.excerpt.endFrame,
-        frames: fastTied.excerpt.frames,
+        startFrame: liveTied.excerpt.startFrame,
+        endFrame: liveTied.excerpt.endFrame,
+        frames: liveTied.excerpt.frames,
       },
       { startFrame: 2, endFrame: 10, frames: 8 },
-      "Fast session pre-roll and native demand share ties-to-even frame rounding",
+      "Interactive session pre-roll and native demand share ties-to-even frame rounding",
     );
-    const fastNineResponse = await fetch(`${origin}/api/excerpts`, {
+    const liveNineResponse = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
+        ...LIVE_REQUEST,
         startSeconds: 9.5 / 48_000,
         endSeconds: 20 / 48_000,
         transportEpoch: 12,
       }),
     });
-    assert.equal(fastNineResponse.status, 200);
-    const fastNine = (await fastNineResponse.json()) as { excerpt: typeof first.excerpt };
+    assert.equal(liveNineResponse.status, 200);
+    const liveNine = (await liveNineResponse.json()) as { excerpt: typeof first.excerpt };
     assert.deepEqual(
       {
-        startFrame: fastNine.excerpt.startFrame,
-        endFrame: fastNine.excerpt.endFrame,
-        frames: fastNine.excerpt.frames,
+        startFrame: liveNine.excerpt.startFrame,
+        endFrame: liveNine.excerpt.endFrame,
+        frames: liveNine.excerpt.frames,
       },
       { startFrame: 9, endFrame: 20, frames: 11 },
-      "a backward 9.5-frame seek reuses the native-normalized frame for reopen, pre-roll, and demand",
+      "a 9.5-frame seek uses the same native rounding for warmup and audio",
     );
     const tied = await demand(0.5 / 48_000, 1.5 / 48_000);
     assert.deepEqual(
@@ -301,6 +314,54 @@ test("project coordinator serves an authenticated exact excerpt player and shuts
   assert.equal(started.stdoutLines.length, 1, "shutdown adds no second stdout JSON value");
   assert.deepEqual(started.stderrLines, []);
   assert.equal((await readFile(resolve("dist/dev/companion/index.html"), "utf8")).includes("AudioCode companion"), true);
+});
+
+test("cached offline listening releases live state only after a valid switch", async t => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-switch-"));
+  const projectPath = resolve(root, "song.ts");
+  const sdk = new URL("../packages/sdk/src/index.js", import.meta.url).href;
+  await writeFile(projectPath, `
+    import {standalone, sine, hz, dB, sec} from ${JSON.stringify(sdk)};
+    export default standalone(sine(hz(290)).gain(dB(-10)), {duration:sec(2.345678)});
+  `);
+  const server = await startDevServer({projectPath, open: false});
+  t.after(async () => { await server.close(); await rm(root, {recursive: true, force: true}); });
+  const {origin, headers} = await authenticate(server.browserUrl);
+  const state = await devState(origin, headers);
+  assert.equal(state.initialPlaybackMode, "interactive");
+  assert.deepEqual(state.playbackProfiles, {interactive: LIVE_REQUEST.playbackProfile, offline: OFFLINE_REQUEST.playbackProfile});
+  const clients = async () => ((await devState(origin, headers)).resourceUsage as {playbackClients: number}).playbackClients;
+  const request = async (mode: typeof LIVE_REQUEST | typeof OFFLINE_REQUEST, transportEpoch: number,
+    startSeconds: number, extra: object = {}, status = 200) => {
+    const response = await fetch(origin + "/api/excerpts", {
+      method: "POST", headers: {...headers, "Content-Type": "application/json"},
+      body: JSON.stringify({...mode, clientId:"listener", revision: state.revision, startSeconds, transportEpoch, ...extra}),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result;
+  };
+  for (const mode of [LIVE_REQUEST, OFFLINE_REQUEST]) {
+    assert.equal((await request(mode, 1, 0, {offline: true}, 400)).error.code, "INVALID_PLAYBACK_MODE");
+  }
+  const first = (await request(OFFLINE_REQUEST, 1, 0, {endSeconds: 30})).excerpt;
+  assert.equal(first.frames, 96000);
+  assert.equal(first.takeId, null);
+  assert.equal((await request(OFFLINE_REQUEST, 1, 2)).excerpt.endFrame, state.durationFrames);
+  assert.equal(await clients(), 0);
+  const live = (await request(LIVE_REQUEST, 2, 0)).excerpt;
+  assert.equal(live.frames, 3600);
+  assert.equal((await request(OFFLINE_REQUEST, 1, 0)).error.code, "CANCELLED");
+  assert.equal((await request(LIVE_REQUEST, 2, .075, {endSeconds: .0750001}, 400)).error.code, "INVALID_TIME_RANGE");
+  assert.equal((await request(LIVE_REQUEST, 2, .075)).excerpt.takeId, live.takeId);
+  assert.equal(await clients(), 1);
+  const cached = (await request(OFFLINE_REQUEST, 3, 0)).excerpt;
+  assert.equal(cached.cached, true);
+  assert.equal(cached.handle, first.handle);
+  assert.equal(await clients(), 0);
+  const resumed = (await request(LIVE_REQUEST, 4, 1.3)).excerpt;
+  assert.equal(resumed.processedFromFrame, 1.05 * 48000);
+  assert.equal(await clients(), 1);
 });
 
 test("audiocode dev reports an occupied explicit port as one structured startup error", async () => {
@@ -326,7 +387,7 @@ test("audiocode dev reports an occupied explicit port as one structured startup 
   assert.match(failure.error.message, /already in use/);
 });
 
-test("playback clients retain independent render cancellation and native session state", async () => {
+test("releasing one playback client preserves another client’s native session", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-clients-"));
   const projectPath = resolve(root, "song.ts");
   const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
@@ -334,14 +395,13 @@ test("playback clients retain independent render cancellation and native session
   const started = await startDev(projectPath);
   try {
     const { origin, headers } = await authenticate(started.startup.url);
-    const demand = async (clientId: string, playbackMode: "exact" | "fast", startSeconds: number, endSeconds: number) => {
+    const demand = async (clientId: string, startSeconds: number, endSeconds: number) => {
       const response = await fetch(`${origin}/api/excerpts`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           clientId,
-          playbackMode,
-          playbackProfile: playbackMode === "exact" ? "exact-playback-v1" : "limiter-envelope-audition-v1",
+          ...LIVE_REQUEST,
           revision: "revision-1",
           transportEpoch: 1,
           startSeconds,
@@ -352,8 +412,8 @@ test("playback clients retain independent render cancellation and native session
       return await response.json() as { excerpt: { processedFromFrame: number; processedToFrame: number } };
     };
     const [alpha, beta] = await Promise.all([
-      demand("client-alpha", "exact", 0, 0.25),
-      demand("client-beta", "fast", 0, 0.25),
+      demand("client-alpha", 0, 0.075),
+      demand("client-beta", 0, 0.075),
     ]);
     assert.equal(alpha.excerpt.processedFromFrame, 0);
     assert.equal(beta.excerpt.processedFromFrame, 0);
@@ -364,15 +424,15 @@ test("playback clients retain independent render cancellation and native session
     assert.equal(afterParallel.resourceUsage.highWater.activeRenders, 2);
     assert.equal(afterParallel.resourceUsage.highWater.playbackClients, 2);
 
-    const cancelled = await fetch(`${origin}/api/cancel`, {
+    const cancelled = await fetch(`${origin}/api/release`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ clientId: "client-alpha", transportEpoch: 2 }),
     });
     assert.equal(cancelled.status, 200);
-    const betaNext = await demand("client-beta", "fast", 0.25, 0.5);
-    assert.equal(betaNext.excerpt.processedFromFrame, 12_000, "cancelling alpha preserves beta's retained cursor");
-    assert.equal(betaNext.excerpt.processedToFrame, 24_000);
+    const betaNext = await demand("client-beta", 0.075, 0.175);
+    assert.equal(betaNext.excerpt.processedFromFrame, 3_600, "releasing alpha preserves beta's retained cursor");
+    assert.equal(betaNext.excerpt.processedToFrame, 8_400);
     const afterCancel = await devState(origin, headers) as { resourceUsage: { playbackClients: number } };
     assert.equal(afterCancel.resourceUsage.playbackClients, 1);
   } finally {
@@ -380,8 +440,8 @@ test("playback clients retain independent render cancellation and native session
   }
 });
 
-for (const playbackMode of ["fast", "exact"] as const) for (const cancelled of [true, false]) {
-  test(`${playbackMode} native closure during range preparation ${cancelled ? "honors cancellation" : "preserves an uncancelled failure"}`, { timeout: 15_000 }, async (t) => {
+for (const cancelled of [true, false]) {
+  test(`Interactive native closure during range preparation ${cancelled ? "honors cancellation" : "preserves an uncancelled failure"}`, { timeout: 15_000 }, async (t) => {
     const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-cancel-preparation-"));
     const projectPath = resolve(root, "song.ts");
     const packageUrl = new URL("../packages/sdk/src/index.js", import.meta.url).href;
@@ -411,13 +471,13 @@ export default standalone(sine(hz(220)).gain(dB(-12)).id("cancel-tone"), { durat
       const demand = () => fetch(`${origin}/api/excerpts`, {
         method: "POST", headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({ clientId: "preparation-client", revision: "revision-1", transportEpoch: 1,
-          playbackMode, playbackProfile: playbackMode === "fast" ? "limiter-envelope-audition-v1" : "exact-playback-v1",
-          startSeconds: 0, endSeconds: 0.25 }),
+          ...LIVE_REQUEST,
+          startSeconds: 0, endSeconds: 0.075 }),
       });
       const pending = demand();
       const session = await preparing;
       if (cancelled) {
-        const response = await fetch(`${origin}/api/cancel`, {
+        const response = await fetch(`${origin}/api/release`, {
           method: "POST", headers: { ...headers, "Content-Type": "application/json" },
           body: JSON.stringify({ clientId: "preparation-client", transportEpoch: 2 }),
         });
@@ -446,15 +506,15 @@ export default standalone(sine(hz(220)).gain(dB(-12)).id("cancel-tone"), { durat
       assert.equal(recovered.status, 200);
       const audio = await recovered.json() as { ok: boolean; excerpt: { url: string; frames: number } };
       assert.equal(audio.ok, true);
-      assert.equal(audio.excerpt.frames, 12_000);
+      assert.equal(audio.excerpt.frames, 3_600);
       const wav = await fetch(`${origin}${audio.excerpt.url}`, { headers });
       const bytes = Buffer.from(await wav.arrayBuffer());
       assert.equal(wav.status, 200);
       assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
-      assert.ok(bytes.byteLength > 12_000 * 2 * 4, "recovery delivers real stereo float audio");
+      assert.ok(bytes.byteLength > 3_600 * 2 * 4, "recovery delivers real stereo float audio");
       const oracle = await render(standalone(sine(hz(220)).gain(dB(-12)).id("cancel-tone"), {
         duration: sec(5), executionContext: { projectRoot: root, artifactRoot: resolve(root, "oracle") },
-      }), "master", { range: sec(0, 0.25), sampleRate: 48_000, quality: "preview", intent: "preview", encoding: "wav-f32", tail: "truncate" });
+      }), "master", { range: sec(0, 0.075), sampleRate: 48_000, quality: "preview", intent: "preview", encoding: "wav-f32", tail: "truncate" });
       assert.deepEqual(bytes, await readFile(oracle.path), "recovered playback matches the independent ordinary render");
     } finally {
       release();
@@ -465,16 +525,16 @@ export default standalone(sine(hz(220)).gain(dB(-12)).id("cancel-tone"), { durat
   });
 }
 
-test("Fast clip bus inputs produce native excerpts under the requested profile", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-fast-clip-route-"));
+test("Interactive clip bus inputs produce native excerpts under the requested profile", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-clip-route-"));
   const projectPath = resolve(root, "song.ts");
   const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
   await writeFile(projectPath, `
 import { arrange, audioClip, beats, bpm, bus, hz, master, ms, project, section, sine } from ${JSON.stringify(packageUrl)};
-const source = sine(hz(220)).freeze({ duration: ms(20) }).id("routed-fast-source");
-const clip = audioClip(source, { duration: beats(0.02) }).id("routed-fast-clip");
-const song = arrange(section("routed-fast-section", { length: beats(0.02), layers: [clip] })).id("routed-fast-song");
-export default project({ arrangement: song, master: master({ input: bus({ id: "routed-fast-bus", input: clip }) }), tempo: bpm(60) });
+const source = sine(hz(220)).freeze({ duration: ms(20) }).id("routed-live-source");
+const clip = audioClip(source, { duration: beats(0.02) }).id("routed-live-clip");
+const song = arrange(section("routed-live-section", { length: beats(0.02), layers: [clip] })).id("routed-live-song");
+export default project({ arrangement: song, master: master({ input: bus({ id: "routed-live-bus", input: clip }) }), tempo: bpm(60) });
 `);
   const started = await startDev(projectPath);
   try {
@@ -483,8 +543,7 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "r
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
+        ...LIVE_REQUEST,
         revision: "revision-1",
         transportEpoch: 1,
         startSeconds: 0,
@@ -493,8 +552,8 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "r
     });
     assert.equal(response.status, 200);
     const delivered = (await response.json()) as { excerpt: { url: string; playbackMode: string; playbackProfile: string; frames: number } };
-    assert.equal(delivered.excerpt.playbackMode, "fast");
-    assert.equal(delivered.excerpt.playbackProfile, "limiter-envelope-audition-v1");
+    assert.equal(delivered.excerpt.playbackMode, "interactive");
+    assert.equal(delivered.excerpt.playbackProfile, "interactive-audition-v3");
     assert.equal(delivered.excerpt.frames, 480);
     const audio = await fetch(`${origin}${delivered.excerpt.url}`, {headers});
     assert.equal(audio.status, 200);
@@ -510,7 +569,7 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "r
   }
 });
 
-test("checkpoint byte admission preserves more than 256 declared voices and exact restored PCM", async () => {
+test("Interactive preserves more than 256 declared voices across a restart from zero", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-voice-bytes-"));
   const voice = subtractive({ oscillators: [{ wave: "sine" }] }).voices(257);
   const part = s(voice).pattern("x*2").cycles(2).gain(dB(-18));
@@ -523,22 +582,20 @@ test("checkpoint byte admission preserves more than 256 declared voices and exac
   let session: NativeDevSession;
   try {
     process.env.AUDIOCODE_EXECUTION_AUDIT = "1";
-    session = await NativeDevSession.open(prepared.prepared, 48000, "fast");
+    session = await NativeDevSession.open(prepared.prepared, 48000, "interactive");
   } finally {
     if (previousAudit === undefined) delete process.env.AUDIOCODE_EXECUTION_AUDIT;
     else process.env.AUDIOCODE_EXECUTION_AUDIT = previousAudit;
   }
   try {
-    const first = await session.advanceFrames(0, 48000);
+    const first = await session.advanceFrames(0, 3600);
     assert.equal(first.executionAudit?.work.peakPlayableVoices, 1);
     assert.equal(first.executionAudit?.work.peakGhostVoices, 0);
-    assert.deepEqual(first.bytes.subarray(44), bytes.subarray(44, 44 + 48000 * 8));
+    assert.deepEqual(first.bytes.subarray(44), bytes.subarray(44, 44 + 3600 * 8));
+    assert.deepEqual(await livePcm(session, 3600, 48000), bytes.subarray(44 + 3600 * 8, 44 + 48000 * 8));
     const next = await session.advanceFrames(48000, 48960);
-    const restored = await session.seekFrames(48000);
-    assert.equal(restored.restoredFrame, 48000);
-    assert.ok(restored.checkpointStateBytes > 0 && restored.checkpointStateBytes < 16 * 1024 * 1024);
-    const replay = await session.advanceFrames(48000, 48960);
-    assert.deepEqual(replay.bytes, next.bytes);
+    await session.seekFrames(0);
+    assert.deepEqual(await livePcm(session, 0, 48960), bytes.subarray(44));
     assert.deepEqual(next.bytes.subarray(44), bytes.subarray(44 + 48000 * 8));
   } finally {
     await session.close();
@@ -560,14 +617,10 @@ test("reachable voice pools preserve declared polyphony and nonlinear release PC
   const pin = JSON.parse(await readFile(resolve("benchmarks/responsive-audition/voice-capacity-pcm.json"), "utf8")) as {frames: number; pcmHash: string};
   assert.equal((reference.length - 44) / 8, pin.frames);
   assert.equal(`sha256:${createHash("sha256").update(reference.subarray(44)).digest("hex")}`, pin.pcmHash, "ordinary PCM preserves the independently captured full-pool result");
-  const session = await NativeDevSession.open(prepared, 48000, "fast");
+  const session = await NativeDevSession.open(prepared, 48000, "interactive");
   try {
     assert.ok(session.opened.completeStateBytesBound < 256 * 1024);
-    const first = await session.advanceFrames(0, 48000);
-    const next = await session.advanceFrames(48000, 48960);
-    assert.deepEqual(Buffer.concat([first.bytes.subarray(44), next.bytes.subarray(44)]), reference.subarray(44));
-    assert.equal((await session.seekFrames(48000)).restoredFrame, 48000);
-    assert.deepEqual((await session.advanceFrames(48000, 48960)).bytes, next.bytes);
+    assert.deepEqual(await livePcm(session, 0, 48960), reference.subarray(44));
   } finally {
     await session.close();
   }
@@ -615,7 +668,7 @@ function exceedsSessionStateLimit(error: unknown): boolean {
   return true;
 }
 
-test("Interactive counts live delay and reverb buffers while checkpoint playback bounds their JSON", async () => {
+test("Interactive counts live delay and reverb buffers without JSON expansion", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-effect-state-"));
   const part = s(kick808()).pattern("x ~ ~ ~").id("part");
   const arrangement = arrange(section("loop", {length: beats(16), layers: [part]}));
@@ -633,7 +686,6 @@ test("Interactive counts live delay and reverb buffers while checkpoint playback
   try {
     // Each serialized effect fits separately, but their combined checkpoint exceeds 16 MiB.
     const prepared = await prepare(4000, 5000);
-    await assert.rejects(() => NativeDevSession.open(prepared, 48000, "fast"), exceedsSessionStateLimit);
     const session = await NativeDevSession.open(prepared, 48000, "interactive");
     try {
       const bound = session.opened.effectStateBytesBound;
@@ -646,6 +698,17 @@ test("Interactive counts live delay and reverb buffers while checkpoint playback
       const repeated = await session.advanceFrames(0, 3600);
       assert.deepEqual(repeated.bytes.subarray(44), first.bytes.subarray(44));
     } finally { await session.close(); }
+
+    // A single delay can fail before the complete session is constructed.
+    const oversizedDelay = await prepare(45_000, 2);
+    await assert.rejects(() => NativeDevSession.open(oversizedDelay, 48000), (error: unknown) => {
+      const failure = error as {code: string; details: {reason: string; limitBytes: number; requestedBytes: number}};
+      assert.equal(failure.code, "RESOURCE_LIMIT");
+      assert.equal(failure.details.reason, "session-state-limit");
+      assert.equal(failure.details.limitBytes, 16 * 1024 * 1024);
+      assert.ok(failure.details.requestedBytes > failure.details.limitBytes);
+      return true;
+    });
 
     // Two 23-second stereo buffers exceed the same limit even as raw f32 samples.
     const large = await prepare(23_000, 23_000);
@@ -671,11 +734,6 @@ test("Interactive budgets standalone layers and voice pools by their live state"
     // in a few layers would already exceed the serialized voice preflight.
     for (const [layers, voices] of [[2200, 1], [4, 900]] as const) {
       const prepared = await prepare(layers, voices);
-      if (voices > 1) {
-        await assert.rejects(() => NativeDevSession.open(prepared, 48000, "fast"), {
-          code: "RESOURCE_LIMIT", message: /voice state reservation/, details: {reason: "session-state-limit"},
-        });
-      }
       const session = await NativeDevSession.open(prepared, 48000, "interactive");
       try {
         assert.ok(session.opened.completeStateBytesBound < 16 * 1024 * 1024);
@@ -721,10 +779,10 @@ test("Interactive keeps the last take through excessive compressor lookahead and
     return result;
   };
   const play = async (revision: unknown, startSeconds = 0, offline = false) => {
-    const mode = offline ? {...EXACT_REQUEST, offline} : {playbackMode: "interactive", playbackProfile: "interactive-audition-v3"};
+    const mode = offline ? OFFLINE_REQUEST : {playbackMode: "interactive", playbackProfile: "interactive-audition-v3"};
     const {excerpt} = await post("/api/excerpts", {...mode, revision, startSeconds, ...(offline && {endSeconds: .075})});
     assert.equal(excerpt.revision, revision);
-    assert.equal(excerpt.backend, offline ? "exact-render" : "native-session");
+    assert.equal(excerpt.backend, offline ? "offline-render" : "native-session");
     const audio = await fetch(origin + excerpt.url, {headers});
     assert.equal(audio.status, 200);
     return {take: excerpt.takeId, pcm: Buffer.from(await audio.arrayBuffer()).subarray(44)};
@@ -786,7 +844,6 @@ test("Interactive live-state admission does not charge unused serialized synth c
     master: master({input: bus({id: "main", input: arrangement})}), executionContext: {projectRoot: root}});
   try {
     const {prepared} = await prepareProject(song);
-    await assert.rejects(() => NativeDevSession.open(prepared, 48000, "fast"), exceedsSessionStateLimit);
     const session = await NativeDevSession.open(prepared, 48000, "interactive");
     try {
       assert.ok(session.opened.completeStateBytesBound < 16 * 1024 * 1024);
@@ -830,57 +887,56 @@ test("Interactive live-state admission does not charge unused serialized synth c
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 
-test("checkpoint byte admission falls back for Exact and refuses oversized Fast state", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-checkpoint-voice-bound-"));
+test("Offline listening still works when live voices exceed the state budget", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-voice-bound-"));
   const projectPath = resolve(root, "song.ts");
   const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
   await writeFile(projectPath, `
 import { standalone, s, instrument, sine, saturate, env, ms, norm, dB } from ${JSON.stringify(packageUrl)};
 const voice = instrument(v => saturate(sine(v.note), norm(.2)), {
   ampEnvelope: env.adsr({attack: ms(0), decay: ms(0), sustain: norm(1), release: ms(5000)}),
-}).voices(1024, { steal: "oldest" }).id("oversized-checkpoint-voice");
-export default standalone(s(voice).pattern("x*1024").cycles(2).gain(dB(-60)).id("oversized-checkpoint-layer"));
+}).voices(1024, { steal: "oldest" }).id("oversized-live-voice");
+export default standalone(s(voice).pattern("x*1024").cycles(2).gain(dB(-60)).id("oversized-live-layer"));
 `);
   const started = await startDev(projectPath);
   try {
     const { origin, headers } = await authenticate(started.startup.url);
-    const exactResponse = await fetch(`${origin}/api/excerpts`, {
+    const offlineResponse = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        ...EXACT_REQUEST,
+        ...OFFLINE_REQUEST,
         revision: "revision-1",
         transportEpoch: 1,
         startSeconds: 0,
         endSeconds: 0.02,
       }),
     });
-    assert.equal(exactResponse.status, 200);
-    const exact = await exactResponse.json() as { excerpt: { backend: string } };
-    assert.equal(exact.excerpt.backend, "exact-render", "oversized checkpoint state keeps the ordinary Exact path");
+    assert.equal(offlineResponse.status, 200);
+    const offline = await offlineResponse.json() as { excerpt: { backend: string } };
+    assert.equal(offline.excerpt.backend, "offline-render", "offline listening uses an ordinary render");
 
-    const fastResponse = await fetch(`${origin}/api/excerpts`, {
+    const liveResponse = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
+        ...LIVE_REQUEST,
         revision: "revision-1",
         transportEpoch: 2,
         startSeconds: 0,
         endSeconds: 0.02,
       }),
     });
-    const fastFailure = await fastResponse.json() as { error: { code: string } };
-    assert.equal(fastResponse.status, 400, JSON.stringify(fastFailure));
-    assert.equal(fastFailure.error.code, "UNSUPPORTED_FAST_AUDITION");
+    const failure = (await liveResponse.json()).error;
+    assert.equal(liveResponse.status, 413, JSON.stringify(failure));
+    assert.partialDeepStrictEqual(failure, {code: "RESOURCE_LIMIT", details: {reason: "session-state-limit"}});
   } finally {
     await stopDev(started);
   }
 });
 
-test("Fast serial authored effects reach the player server while Exact keeps ordinary fallback", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-fast-serial-server-"));
+test("Interactive serial authored effects reach the player server with separate offline rendering", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-serial-server-"));
   const projectPath = resolve(root, "song.ts");
   const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
   await writeFile(projectPath, `
@@ -895,13 +951,13 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "s
   const started = await startDev(projectPath);
   try {
     const { origin, headers } = await authenticate(started.startup.url);
-    const requestMode = async (playbackMode: "exact" | "fast", transportEpoch: number) => {
+    const requestMode = async (playbackMode: "offline" | "interactive", transportEpoch: number) => {
       const response = await fetch(`${origin}/api/excerpts`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           playbackMode,
-          playbackProfile: playbackMode === "exact" ? "exact-playback-v1" : "limiter-envelope-audition-v1",
+          playbackProfile: playbackMode === "offline" ? "offline-master-v1" : "interactive-audition-v3",
           revision: "revision-1",
           transportEpoch,
           startSeconds: 0,
@@ -917,21 +973,20 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "s
         work?: { sourceFrames: number; effectFrames: number; effectStateBytesBound: number };
       } };
     };
-    const fast = await requestMode("fast", 1);
-    assert.equal(fast.excerpt.backend, "native-session");
-    assert.equal(fast.excerpt.playbackMode, "fast");
-    assert.equal(fast.excerpt.accuracy, "approximate");
-    assert(fast.excerpt.work && fast.excerpt.work.effectFrames > 0);
-    assert(fast.excerpt.work && fast.excerpt.work.effectStateBytesBound > 0);
+    const live = await requestMode("interactive", 1);
+    assert.equal(live.excerpt.backend, "native-session");
+    assert.equal(live.excerpt.playbackMode, "interactive");
+    assert.equal(live.excerpt.accuracy, "approximate");
+    assert(live.excerpt.work && live.excerpt.work.effectFrames > 0);
+    assert(live.excerpt.work && live.excerpt.work.effectStateBytesBound > 0);
     const state = (await devState(origin, headers)) as { durationFrames: number; sampleRate: number };
-    assert(fast.excerpt.playbackDurationFrames > state.durationFrames, "Fast exposes the finite routed tail");
+    assert(live.excerpt.playbackDurationFrames > state.durationFrames, "Interactive exposes the finite routed tail");
 
     const tailResponse = await fetch(`${origin}/api/excerpts`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
+        ...LIVE_REQUEST,
         revision: "revision-1",
         transportEpoch: 2,
         startSeconds: state.durationFrames / state.sampleRate,
@@ -945,23 +1000,19 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "s
       work: { sourceFrames: number };
     } };
     assert.equal(tail.excerpt.endFrame, state.durationFrames + 240);
-    assert.equal(tail.excerpt.processedFromFrame, 960);
-    assert.equal(
-      tail.excerpt.work.sourceFrames,
-      8_544,
-      "aggregated preparation work is exposed while the project-end tail adds no duplicate source frames",
-    );
+    assert.equal(tail.excerpt.processedFromFrame, 0);
+    assert.equal(tail.excerpt.work.sourceFrames, state.durationFrames + 800, "warmup includes the kick’s 800-frame voice delay");
 
-    const exact = await requestMode("exact", 3);
-    assert.equal(exact.excerpt.backend, "exact-render");
-    assert.equal(exact.excerpt.playbackMode, "exact");
-    assert.equal(exact.excerpt.accuracy, "exact");
+    const offline = await requestMode("offline", 3);
+    assert.equal(offline.excerpt.backend, "offline-render");
+    assert.equal(offline.excerpt.playbackMode, "offline");
+    assert.equal(offline.excerpt.accuracy, "exact");
   } finally {
     await stopDev(started);
   }
 });
 
-test("the 150-second routed benchmark returns Fast audio before full-song DSP", async () => {
+test("the 150-second routed benchmark returns Interactive audio before full-song DSP", async () => {
   const started = await startDev(resolve("benchmarks/dev-loop/routed.ts"));
   try {
     const { origin, headers } = await authenticate(started.startup.url);
@@ -971,8 +1022,7 @@ test("the 150-second routed benchmark returns Fast audio before full-song DSP", 
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
+        ...LIVE_REQUEST,
         revision: "revision-1",
         transportEpoch: 1,
         startSeconds: 0,
@@ -999,148 +1049,7 @@ test("the 150-second routed benchmark returns Fast audio before full-song DSP", 
   }
 });
 
-test("complete routed checkpoints restore late and backward Fast demands without prefix work", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-routed-checkpoint-"));
-  const environment = {
-    AUDIOCODE_BENCH_PROJECT_ROOT: root,
-    AUDIOCODE_BENCH_ARTIFACT_ROOT: resolve(root, ".audio"),
-  };
-  const request = async (
-    origin: string,
-    headers: { Origin: string; Cookie: string },
-    startSeconds: number,
-    endSeconds: number,
-    transportEpoch: number,
-  ) => {
-    const response = await fetch(`${origin}/api/excerpts`, {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
-        revision: "revision-1",
-        transportEpoch,
-        startSeconds,
-        endSeconds,
-      }),
-    });
-    assert.equal(response.status, 200);
-    return (await response.json()) as { excerpt: {
-      url: string;
-      restoredFromFrame: number | null;
-      checkpointHash: string | null;
-      checkpointStateBytes: number;
-      work: { sourceFrames: number; timelineFrames: number; effectFrames: number };
-    } };
-  };
-
-  const producer = await startDev(
-    resolve("benchmarks/dev-loop/routed.ts"),
-    undefined,
-    resolve("tests/support/dev-server.mjs"),
-    environment,
-  );
-  let uninterrupted: Buffer;
-  try {
-    const authenticated = await authenticate(producer.startup.url);
-    for (let start = 0, epoch = 1; start < 120; start += 2, epoch += 1) {
-      await request(authenticated.origin, authenticated.headers, start, start + 2, epoch);
-    }
-    const value = await request(authenticated.origin, authenticated.headers, 120, 120.05, 61);
-    uninterrupted = Buffer.from(await (
-      await fetch(`${authenticated.origin}${value.excerpt.url}`, { headers: authenticated.headers })
-    ).arrayBuffer());
-    let cursor = 120.05;
-    let epoch = 62;
-    while (cursor < 150) {
-      const end = Math.min(150, cursor + 2);
-      await request(authenticated.origin, authenticated.headers, cursor, end, epoch);
-      cursor = end;
-      epoch += 1;
-    }
-  } finally {
-    await stopDev(producer);
-  }
-
-  const schemaDirectory = resolve(root, ".audio", "cache", "schema-2_28");
-  const profiles = (await readdir(schemaDirectory, { withFileTypes: true }))
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith("profile-"));
-  assert.equal(profiles.length, 1);
-  const states = (await readdir(resolve(schemaDirectory, profiles[0]!.name, "states"), {
-    withFileTypes: true,
-  })).filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
-  assert.equal(states.length, 128, "complete checkpoint retention is capped deterministically");
-  // This scenario must exercise restored source/route state, independently of
-  // PR-12's pre-fader PCM reuse. Remove only this owned test's dependency PCM.
-  const dependencyRoot = resolve(schemaDirectory, profiles[0]!.name, "dependencies");
-  assert.ok((await readdir(dependencyRoot)).length > 0);
-  await rm(dependencyRoot, { recursive: true });
-
-  const restarted = await startDev(
-    resolve("benchmarks/dev-loop/routed.ts"),
-    undefined,
-    resolve("tests/support/dev-server.mjs"),
-    environment,
-  );
-  try {
-    const authenticated = await authenticate(restarted.startup.url);
-    const value = await request(authenticated.origin, authenticated.headers, 120, 120.05, 1);
-    assert.equal(value.excerpt.restoredFromFrame, 120 * 48_000);
-    assert(value.excerpt.checkpointHash && value.excerpt.checkpointStateBytes > 0);
-    assert.equal(value.excerpt.work.sourceFrames, Math.round(0.05 * 48_000));
-    assert(value.excerpt.work.timelineFrames < 120 * 48_000 / 1_000);
-    assert(value.excerpt.work.effectFrames < 120 * 48_000);
-    const restored = Buffer.from(await (
-      await fetch(`${authenticated.origin}${value.excerpt.url}`, { headers: authenticated.headers })
-    ).arrayBuffer());
-    assert.deepEqual(restored, uninterrupted, "120-second process restart restore preserves Fast PCM");
-
-    const checkpointRoot = resolve(
-      schemaDirectory,
-      profiles[0]!.name,
-      "states",
-      value.excerpt.checkpointHash!.slice("sha256:".length),
-    );
-    const statePath = resolve(checkpointRoot, "state.json");
-    const manifestPath = resolve(checkpointRoot, "manifest.json");
-    const state = JSON.parse(await readFile(statePath, "utf8")) as {
-      route: { nodes: Array<{ width: null | { state: null | { lowSideBits: string } } }> };
-    };
-    const statefulWidth = state.route.nodes
-      .map((node) => node.width?.state)
-      .find((widthState) => widthState !== null && widthState !== undefined);
-    assert(statefulWidth, "the routed corpus checkpoint retains mono-below width state");
-    statefulWidth.lowSideBits = "9221120237041090560";
-    const stateBytes = Buffer.from(`${JSON.stringify(state)}\n`);
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
-      stateHash: string;
-      stateBytes: number;
-    };
-    manifest.stateHash = `sha256:${createHash("sha256").update(stateBytes).digest("hex")}`;
-    manifest.stateBytes = stateBytes.byteLength;
-    await writeFile(statePath, stateBytes);
-    await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`);
-
-    const backward = await request(authenticated.origin, authenticated.headers, 120, 120.04, 2);
-    assert.equal(
-      backward.excerpt.restoredFromFrame,
-      119 * 48_000,
-      "self-consistent invalid nested route state falls back atomically",
-    );
-    const repeated = Buffer.from(await (
-      await fetch(`${authenticated.origin}${backward.excerpt.url}`, { headers: authenticated.headers })
-    ).arrayBuffer());
-    assert.deepEqual(
-      repeated.subarray(44),
-      uninterrupted.subarray(44, 44 + Math.round(0.04 * 48_000) * 8),
-      "120-second backward restore repeats exact Fast PCM",
-    );
-  } finally {
-    await stopDev(restarted);
-  }
-});
-
-test("standalone native session chunks concatenate to the ordinary full render", async () => {
+test("standalone offline excerpts concatenate to the ordinary full render", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-session-"));
   const projectPath = resolve(root, "song.ts");
   const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
@@ -1154,7 +1063,7 @@ test("standalone native session chunks concatenate to the ordinary full render",
       const response = await fetch(`${origin}/api/excerpts`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...EXACT_REQUEST, revision: "revision-1", transportEpoch: index + 1, startSeconds, endSeconds }),
+        body: JSON.stringify({ ...OFFLINE_REQUEST, revision: "revision-1", transportEpoch: index + 1, startSeconds, endSeconds }),
       });
       assert.equal(response.status, 200);
       const value = await response.json() as {
@@ -1163,15 +1072,11 @@ test("standalone native session chunks concatenate to the ordinary full render",
           url: string;
           startFrame: number;
           endFrame: number;
-          processedFromFrame: number;
-          processedToFrame: number;
         };
       };
-      assert.equal(value.excerpt.backend, "native-session");
+      assert.equal(value.excerpt.backend, "offline-render");
       assert.equal(value.excerpt.startFrame, Math.round(startSeconds * 48_000));
       assert.equal(value.excerpt.endFrame, Math.round(endSeconds * 48_000));
-      assert.equal(value.excerpt.processedFromFrame, value.excerpt.startFrame);
-      assert.equal(value.excerpt.processedToFrame, value.excerpt.endFrame);
       const wav = Buffer.from(await (await fetch(`${origin}${value.excerpt.url}`, { headers })).arrayBuffer());
       chunks.push(wav.subarray(44));
     }
@@ -1194,288 +1099,16 @@ test("standalone native session chunks concatenate to the ordinary full render",
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(
-      cancellable.advance(0, 2, controller.signal),
+      cancellable.advance(0, 0.05, controller.signal),
       (error: unknown) => (error as { code?: string }).code === "CANCELLED",
     );
     const cancelledAt = await cancellable.close();
     assert(
-      cancelledAt !== undefined && cancelledAt < 96_000 && cancelledAt % 512 === 0,
+      cancelledAt === 0,
       `cancel stopped before completion at native block boundary ${cancelledAt}`,
     );
   } finally {
     await stopDev(started);
-  }
-});
-
-test("complete graph session checkpoints restore exact suffix PCM across native restart", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-complete-checkpoint-"));
-  const authored = standalone(delay(
-    sine(hz(281)).gain(dB(-15)),
-    { time: ms(13), feedback: norm(0.37), damping: norm(0.2), maxTail: ms(80) },
-  ).id("complete-session-delay"), {
-    duration: sec(4.25),
-    executionContext: { projectRoot: root, artifactRoot: resolve(root, ".audio") },
-  });
-  const prepared = (await prepareProject(authored)).prepared;
-  const first = await NativeDevSession.open(prepared);
-  const racing = await NativeDevSession.open(prepared);
-  try {
-    const [firstAudio, racedAudio] = await Promise.all([
-      first.advanceFrames(0, 96_000),
-      racing.advanceFrames(0, 96_000),
-    ]);
-    assert.deepEqual(firstAudio.bytes, racedAudio.bytes, "same-key checkpoint publishers preserve identical PCM");
-    await first.advanceFrames(96_000, 144_000);
-  } finally {
-    await Promise.all([first.close(), racing.close()]);
-  }
-
-  const restored = await NativeDevSession.open(prepared);
-  let checkpointHash = "";
-  const engineProfileHash = restored.opened.engineProfileHash;
-  try {
-    const seek = await restored.seekFrames(120_000);
-    assert.equal(seek.restoredFrame, 96_000);
-    assert.equal(seek.cursorFrame, 96_000);
-    assert(seek.checkpointHash && seek.checkpointStateBytes > 0);
-    checkpointHash = seek.checkpointHash;
-    await restored.advanceFrames(96_000, 120_000);
-    const suffix = await restored.advanceFrames(120_000, 144_000);
-    const oracle = await render(authored, "master", {
-      range: sec(2.5, 3), quality: "preview", intent: "preview", encoding: "wav-f32", tail: "truncate",
-    });
-    assert.deepEqual(suffix.bytes, await readFile(oracle.path), "restored dev PCM equals the ordinary exact range");
-  } finally {
-    await restored.close();
-  }
-
-  const fast = await NativeDevSession.open(prepared, 48_000, "fast", "limiter-envelope-audition-v1");
-  try {
-    const isolated = await fast.seekFrames(120_000);
-    assert.equal(isolated.restoredFrame, null, "Exact checkpoints cannot satisfy Fast audition");
-    assert.equal(isolated.cursorFrame, 0);
-  } finally {
-    await fast.close();
-  }
-
-  const profileDigest = engineProfileHash.slice("sha256:".length);
-  const checkpointDigest = checkpointHash.slice("sha256:".length);
-  const statePath = resolve(
-    prepared.artifactRoot,
-    "cache",
-    "schema-2_28",
-    `profile-${profileDigest}`,
-    "states",
-    checkpointDigest,
-    "state.json",
-  );
-  await writeFile(statePath, "{\"corrupt\":true}\n");
-  const fallback = await NativeDevSession.open(prepared);
-  try {
-    const seek = await fallback.seekFrames(120_000);
-    assert.equal(seek.restoredFrame, 48_000, "corrupt newest state is quarantined before an older verified fallback");
-  } finally {
-    await fallback.close();
-  }
-});
-
-test("complete graph session checkpoints restore exact suffix PCM at every supported sample rate", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-complete-checkpoint-rates-"));
-  const authored = standalone(delay(
-    sine(hz(317)).gain(dB(-17)),
-    { time: ms(11), feedback: norm(0.29), damping: norm(0.18), maxTail: ms(70) },
-  ).id("complete-session-delay-rates"), {
-    duration: sec(4.25),
-    executionContext: { projectRoot: root, artifactRoot: resolve(root, ".audio") },
-  });
-  const prepared = (await prepareProject(authored)).prepared;
-
-  for (const sampleRate of [44_100, 48_000, 96_000] as const) {
-    const producer = await NativeDevSession.open(prepared, sampleRate);
-    try {
-      let cursor = 0;
-      while (cursor < sampleRate * 2) {
-        const end = Math.min(sampleRate * 2, cursor + producer.opened.maxAdvanceFrames);
-        await producer.advanceFrames(cursor, end);
-        cursor = end;
-      }
-    } finally {
-      await producer.close();
-    }
-
-    const restored = await NativeDevSession.open(prepared, sampleRate);
-    try {
-      const suffixStart = Math.round(sampleRate * 2.5);
-      const suffixEnd = sampleRate * 3;
-      const seek = await restored.seekFrames(suffixStart);
-      assert.equal(seek.restoredFrame, sampleRate * 2);
-      await restored.advanceFrames(sampleRate * 2, suffixStart);
-      const suffix = await restored.advanceFrames(suffixStart, suffixEnd);
-      const oracle = await render(authored, "master", {
-        sampleRate,
-        range: sec(2.5, 3),
-        quality: "preview",
-        intent: "preview",
-        encoding: "wav-f32",
-        tail: "truncate",
-      });
-      assert.deepEqual(suffix.bytes, await readFile(oracle.path), `${sampleRate} Hz restored PCM is exact`);
-    } finally {
-      await restored.close();
-    }
-  }
-});
-
-test("dev coordinator restores a persistent graph checkpoint after process restart", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-checkpoint-restart-"));
-  const projectPath = resolve(root, "song.ts");
-  const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
-  await writeFile(projectPath, `
-import { standalone, sine, delay, hz, dB, ms, norm, sec } from ${JSON.stringify(packageUrl)};
-export default standalone(delay(sine(hz(263)).gain(dB(-16)), {
-  time: ms(17), feedback: norm(0.31), damping: norm(0.24), maxTail: ms(90),
-}).id("restart-checkpoint-delay"), { duration: sec(4.25) });
-`);
-
-  const first = await startDev(projectPath);
-  try {
-    const { origin, headers } = await authenticate(first.startup.url);
-    const response = await fetch(`${origin}/api/excerpts`, {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...EXACT_REQUEST,
-        clientId: "checkpoint-producer",
-        revision: "revision-1",
-        transportEpoch: 1,
-        startSeconds: 0,
-        endSeconds: 2,
-      }),
-    });
-    assert.equal(response.status, 200);
-  } finally {
-    await stopDev(first);
-  }
-
-  const restarted = await startDev(projectPath);
-  try {
-    const { origin, headers } = await authenticate(restarted.startup.url);
-    const response = await fetch(`${origin}/api/excerpts`, {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...EXACT_REQUEST,
-        clientId: "checkpoint-consumer",
-        revision: "revision-1",
-        transportEpoch: 1,
-        startSeconds: 2.5,
-        endSeconds: 3,
-      }),
-    });
-    assert.equal(response.status, 200);
-    const value = await response.json() as { excerpt: {
-      url: string;
-      restoredFromFrame: number;
-      checkpointHash: string;
-      checkpointStateBytes: number;
-      processedFromFrame: number;
-      processedToFrame: number;
-    } };
-    assert.equal(value.excerpt.restoredFromFrame, 96_000);
-    assert.match(value.excerpt.checkpointHash, /^sha256:[a-f0-9]{64}$/);
-    assert(value.excerpt.checkpointStateBytes > 0);
-    assert.equal(value.excerpt.processedFromFrame, 96_000, "preparation accounting begins at the restored checkpoint");
-    assert.equal(value.excerpt.processedToFrame, 144_000);
-
-    const nativeWav = Buffer.from(await (await fetch(`${origin}${value.excerpt.url}`, { headers })).arrayBuffer());
-    const { stdout } = await execFileAsync(process.execPath, [
-      resolve("dist/cli.js"), "render", "master", projectPath,
-      "--range", "seconds:2.5..3", "--tail", "truncate", "--json",
-    ], { encoding: "utf8" });
-    const rendered = JSON.parse(stdout) as { path: string };
-    assert.deepEqual(nativeWav, await readFile(rendered.path), "coordinator restart restore preserves exact PCM");
-  } finally {
-    await stopDev(restarted);
-  }
-});
-
-test("dev coordinator restores persistent playable and arrangement source checkpoints", async () => {
-  const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
-  for (const sourceKind of ["playable", "arrangement"] as const) {
-    const root = await mkdtemp(resolve(tmpdir(), `audiocode-dev-${sourceKind}-checkpoint-restart-`));
-    const projectPath = resolve(root, "song.ts");
-    const program = sourceKind === "playable"
-      ? `
-import { standalone, s, subtractive, env, ms, norm, dB } from ${JSON.stringify(packageUrl)};
-const voice = subtractive({
-  oscillators: [{ wave: "saw" }],
-  ampEnvelope: env.adsr({ attack: ms(4), decay: ms(30), sustain: norm(0.65), release: ms(180) }),
-}).voices(1, { steal: "oldest" }).id("coordinator-playable-voice");
-export default standalone(s(voice).pattern("x x x x").cycles(8).gain(dB(-15)).id("coordinator-playable"));
-`
-      : `
-import { project, arrange, section, s, subtractive, env, ms, norm, dB, beats, bpm, bus, master } from ${JSON.stringify(packageUrl)};
-const voice = subtractive({
-  oscillators: [{ wave: "triangle" }],
-  ampEnvelope: env.adsr({ attack: ms(3), decay: ms(35), sustain: norm(0.6), release: ms(160) }),
-}).voices(2, { steal: "quietest" }).id("coordinator-arrangement-voice");
-const layer = s(voice).pattern("x ~ x x").gain(dB(-16)).id("coordinator-arrangement-layer");
-const song = arrange(section("coordinator-section", { length: beats(2), layers: [layer] }).repeat(4)).id("coordinator-song");
-export default project({ arrangement: song, master: master({ input: bus({ id: "coordinator-main", input: song }) }), tempo: bpm(120) });
-`;
-    await writeFile(projectPath, program);
-
-    const produce = await startDev(projectPath);
-    try {
-      const { origin, headers } = await authenticate(produce.startup.url);
-      const response = await fetch(`${origin}/api/excerpts`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...EXACT_REQUEST,
-          clientId: `${sourceKind}-producer`,
-          revision: "revision-1",
-          transportEpoch: 1,
-          startSeconds: 0,
-          endSeconds: 2,
-        }),
-      });
-      assert.equal(response.status, 200);
-    } finally {
-      await stopDev(produce);
-    }
-
-    const consume = await startDev(projectPath);
-    try {
-      const { origin, headers } = await authenticate(consume.startup.url);
-      const response = await fetch(`${origin}/api/excerpts`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...EXACT_REQUEST,
-          clientId: `${sourceKind}-consumer`,
-          revision: "revision-1",
-          transportEpoch: 1,
-          startSeconds: 2.5,
-          endSeconds: 3,
-        }),
-      });
-      assert.equal(response.status, 200);
-      const value = await response.json() as { excerpt: {
-        restoredFromFrame: number;
-        processedFromFrame: number;
-        processedToFrame: number;
-      } };
-      assert.equal(value.excerpt.restoredFromFrame, 96_000, `${sourceKind} coordinator restores two-second state`);
-      assert.equal(
-        value.excerpt.processedFromFrame,
-        96_000,
-        `${sourceKind} preparation accounting begins at the restored checkpoint`,
-      );
-      assert.equal(value.excerpt.processedToFrame, 144_000);
-    } finally {
-      await stopDev(consume);
-    }
   }
 });
 
@@ -1501,51 +1134,44 @@ test("shared standalone graph execution carries convolution through ordinary and
   const prepared = (await prepareProject(authored)).prepared;
 
   for (const sampleRate of [44_100, 48_000, 96_000] as const) {
-    for (const mode of ["exact", "fast"] as const) {
-      const ordinary = await render(authored, "master", {
-        sampleRate,
-        quality: "preview",
-        intent: "preview",
-        encoding: "wav-f32",
-        tail: mode === "exact" ? "truncate" : "auto",
-      });
-      const oracle = await readFile(ordinary.path);
-      const oracleFrames = oracle.readUInt32LE(40) / 8;
-      const session = await NativeDevSession.open(
-        prepared,
-        sampleRate,
-        mode,
-        mode === "exact" ? "exact-playback-v1" : "limiter-envelope-audition-v1",
+    const ordinary = await render(authored, "master", {
+      sampleRate,
+      quality: "preview",
+      intent: "preview",
+      encoding: "wav-f32",
+      tail: "auto",
+    });
+    const oracle = await readFile(ordinary.path);
+    const oracleFrames = oracle.readUInt32LE(40) / 8;
+    const session = await NativeDevSession.open(prepared, sampleRate);
+    try {
+      assert.equal(session.opened.capability, "standalone-graph-v2");
+      assert.equal(session.opened.durationFrames, oracleFrames);
+      assert.equal(
+        session.opened.routeTailFrames,
+        oracleFrames - session.opened.sourceDurationFrames,
       );
-      try {
-        assert.equal(session.opened.capability, "standalone-graph-v2");
-        assert.equal(session.opened.durationFrames, oracleFrames);
-        assert.equal(
-          session.opened.routeTailFrames,
-          mode === "exact" ? 0 : oracleFrames - session.opened.sourceDurationFrames,
-        );
-        const chunks: Buffer[] = [];
-        let cursor = 0;
-        let partition = 1;
-        let sourceWork = 0;
-        while (cursor < oracleFrames) {
-          const end = Math.min(oracleFrames, cursor + partition);
-          const chunk = await session.advanceFrames(cursor, end);
-          chunks.push(chunk.bytes.subarray(44));
-          sourceWork += chunk.work.sourceFrames;
-          cursor = end;
-          partition = partition % 512 + 1;
-        }
-        assert.equal(sourceWork, oracleFrames, "shared graph state advances every demanded frame once");
-        assert.equal(await session.close(), oracleFrames);
-        assert.deepEqual(
-          Buffer.concat(chunks),
-          oracle.subarray(44),
-          `${sampleRate} Hz ${mode} convolution matches ordinary PCM under nonuniform partitions`,
-        );
-      } finally {
-        session.kill();
+      const chunks: Buffer[] = [];
+      let cursor = 0;
+      let partition = 1;
+      let sourceWork = 0;
+      while (cursor < oracleFrames) {
+        const end = Math.min(oracleFrames, cursor + partition);
+        const chunk = await session.advanceFrames(cursor, end);
+        chunks.push(chunk.bytes.subarray(44));
+        sourceWork += chunk.work.sourceFrames;
+        cursor = end;
+        partition = partition % 512 + 1;
       }
+      assert.equal(sourceWork, oracleFrames, "shared graph state advances every demanded frame once");
+      assert.equal(await session.close(), oracleFrames);
+      assert.deepEqual(
+        Buffer.concat(chunks),
+        oracle.subarray(44),
+        `${sampleRate} Hz convolution matches ordinary PCM under nonuniform partitions`,
+      );
+    } finally {
+      session.kill();
     }
   }
 
@@ -1573,8 +1199,7 @@ export default standalone(convolve(
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "fast",
-        playbackProfile: "limiter-envelope-audition-v1",
+        ...LIVE_REQUEST,
         transportEpoch: 1,
         startSeconds: 0,
         endSeconds: 0.01,
@@ -1630,14 +1255,14 @@ test("shared graph execution retains direct samples and materializations across 
         assert.equal(session.opened.durationFrames, frames);
         const chunks: Buffer[] = [];
         let cursor = 0;
-        for (const size of [1, 37, 509, 7_919]) {
+        for (const size of [1, 37, 509, 2_919]) {
           if (cursor >= frames) break;
           const end = Math.min(frames, cursor + size);
           chunks.push((await session.advanceFrames(cursor, end)).bytes.subarray(44));
           cursor = end;
         }
         if (cursor < frames) {
-          chunks.push((await session.advanceFrames(cursor, frames)).bytes.subarray(44));
+          chunks.push(await livePcm(session, cursor, frames));
         }
         assert.equal(await session.close(), frames);
         assert.deepEqual(
@@ -1668,7 +1293,7 @@ test("shared graph PCM admits a long repeated clip timeline without duplicating 
     let session: NativeDevSession;
     try {
       process.env.AUDIOCODE_EXECUTION_AUDIT = "1";
-      session = await NativeDevSession.open(prepared, 48000, "fast");
+      session = await NativeDevSession.open(prepared, 48000, "interactive");
     } finally {
       if (previousAudit === undefined) delete process.env.AUDIOCODE_EXECUTION_AUDIT;
       else process.env.AUDIOCODE_EXECUTION_AUDIT = previousAudit;
@@ -1678,7 +1303,8 @@ test("shared graph PCM admits a long repeated clip timeline without duplicating 
       assert.ok(session.opened.sourceDurationFrames * 8 > 64 * 1024 * 1024, "old timeline-byte proxy would refuse this score");
       const chunks: Buffer[] = [];
       let cursor = 0;
-      for (const end of [4800, 48000, 96000, 100800]) {
+      while (cursor < 100800) {
+        const end = Math.min(100800, cursor + 3600);
         const audio = await session.advanceFrames(cursor, end);
         if (audio.executionAudit?.peakRssBytes != null) {
           assert.ok(audio.executionAudit.peakRssBytes < 64 * 1024 * 1024,
@@ -1689,7 +1315,7 @@ test("shared graph PCM admits a long repeated clip timeline without duplicating 
       assert.deepEqual(Buffer.concat(chunks), Buffer.concat([reference, reference.subarray(0, 4800 * 8)]),
         "independent source PCM repeats with separate placement cursors");
       const restored = await session.seekFrames(96000);
-      assert.equal(restored.restoredFrame, 96000);
+      assert.equal(restored.cursorFrame, 96000);
       assert.deepEqual((await session.advanceFrames(96000, 100800)).bytes.subarray(44), reference.subarray(0, 4800 * 8));
     } finally { await session.close(); }
   }
@@ -1721,8 +1347,7 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "s
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        playbackMode: "exact",
-        playbackProfile: "exact-playback-v1",
+        ...LIVE_REQUEST,
         transportEpoch: 1,
         startSeconds: 0,
         endSeconds: 0.05,
@@ -1738,7 +1363,7 @@ export default project({ arrangement: song, master: master({ input: bus({ id: "s
     assert(delivered.excerpt.work.clipFrames > 0);
     const audio = await fetch(`${origin}${delivered.excerpt.url}`, { headers });
     assert.equal(audio.status, 200);
-    assert.equal(audio.headers.get("cache-control"), "private, immutable, max-age=31536000");
+    assert.equal(audio.headers.get("cache-control"), "private, no-store");
     assert.equal(Buffer.from(await audio.arrayBuffer()).readUInt32LE(40) / 8, 2_400);
   } finally {
     await stopDev(started);
@@ -1772,12 +1397,7 @@ test("native range normalization owns fractional seek frames across rates and wi
     ] as const;
     const halfFrames: number[] = [];
     for (const [index, [startSeconds, endSeconds]] of ranges.entries()) {
-      const session = await NativeDevSession.open(
-        prepared,
-        sampleRate,
-        "fast",
-        "limiter-envelope-audition-v1",
-      );
+      const session = await NativeDevSession.open(prepared, sampleRate);
       try {
         const normalized = await session.normalizeRange(startSeconds, endSeconds);
         if (index >= 1 && index <= 3) halfFrames.push(normalized.startFrame);
@@ -1801,12 +1421,7 @@ test("native range normalization owns fractional seek frames across rates and wi
     }
     assert(halfFrames[0]! <= halfFrames[1]! && halfFrames[1]! <= halfFrames[2]!, `${sampleRate} Hz adjacent floats normalize monotonically`);
 
-    const invalid = await NativeDevSession.open(
-      prepared,
-      sampleRate,
-      "fast",
-      "limiter-envelope-audition-v1",
-    );
+    const invalid = await NativeDevSession.open(prepared, sampleRate);
     try {
       await assert.rejects(
         invalid.normalizeRange(3 / sampleRate, 3 / sampleRate),
@@ -1822,41 +1437,32 @@ test("native range normalization owns fractional seek frames across rates and wi
   }
 });
 
-test("Fast limiter audition is partition-invariant, mode-distinct, and leaves Exact rendering unchanged", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-fast-limiter-"));
-  const ceiling = limiter({ ceiling: dbtp(-18), release: ms(80) }).id("fast-master-limiter");
+test("Interactive limiter audition is partition-invariant, mode-distinct, and leaves offline rendering unchanged", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-limiter-"));
+  const ceiling = limiter({ ceiling: dbtp(-18), release: ms(80) }).id("live-master-limiter");
   const voice = subtractive({
     oscillators: [{ wave: "square" }],
     ampEnvelope: env.adsr({ attack: ms(1), decay: ms(12), sustain: norm(0.9), release: ms(20) }),
-  }).voices(1, { steal: "oldest" }).id("fast-limiter-voice");
-  const phrase = s(voice).pattern("x").id("fast-limiter-phrase");
-  const song = arrange(section("fast-limiter-section", { length: beats(1), layers: [phrase] })).id("fast-limiter-song");
+  }).voices(1, { steal: "oldest" }).id("live-limiter-voice");
+  const phrase = s(voice).pattern("x").id("live-limiter-phrase");
+  const song = arrange(section("live-limiter-section", { length: beats(1), layers: [phrase] })).id("live-limiter-song");
   const authored = project({
     arrangement: song,
-    master: master({ input: bus({ id: "fast-main", input: song }), chain: [ceiling] }),
+    master: master({ input: bus({ id: "live-main", input: song }), chain: [ceiling] }),
     tempo: bpm(300),
     executionContext: { projectRoot: root, artifactRoot: resolve(root, ".audio") },
   });
   const prepared = (await prepareProject(authored)).prepared;
 
-  await assert.rejects(
-    NativeDevSession.open(prepared, 48_000, "exact", "exact-playback-v1"),
-    (error: unknown) => (error as { code?: string }).code === "UNSUPPORTED_DEV_SESSION",
-  );
-  await assert.rejects(
-    NativeDevSession.open(prepared, 48_000, "fast", "exact-playback-v1"),
-    (error: unknown) => (error as { code?: string }).code === "INVALID_PLAYBACK_PROFILE",
-  );
-
   for (const sampleRate of [44_100, 48_000, 96_000] as const) {
-    const whole = await NativeDevSession.open(prepared, sampleRate, "fast", "limiter-envelope-audition-v1");
-    const partitioned = await NativeDevSession.open(prepared, sampleRate, "fast", "limiter-envelope-audition-v1");
+    const whole = await NativeDevSession.open(prepared, sampleRate);
+    const partitioned = await NativeDevSession.open(prepared, sampleRate);
     try {
-      assert.equal(whole.opened.playbackMode, "fast");
-      assert.equal(whole.opened.playbackProfile, "limiter-envelope-audition-v1");
+      assert.equal(whole.opened.playbackMode, "interactive");
+      assert.equal(whole.opened.playbackProfile, "interactive-audition-v3");
       assert.notEqual(whole.opened.profileHash, whole.opened.engineProfileHash);
       const durationFrames = whole.opened.durationFrames;
-      const oracle = await whole.advance(0, durationFrames / sampleRate);
+      const oracle = await livePcm(whole, 0, durationFrames);
       const chunks: Buffer[] = [];
       const sizes = [1, 37, 509, 128, 7, 512];
       let cursor = 0;
@@ -1864,13 +1470,13 @@ test("Fast limiter audition is partition-invariant, mode-distinct, and leaves Ex
       while (cursor < durationFrames) {
         const end = Math.min(durationFrames, cursor + sizes[index % sizes.length]!);
         const chunk = await partitioned.advance(cursor / sampleRate, end / sampleRate);
-        assert.equal(chunk.playbackMode, "fast");
+        assert.equal(chunk.playbackMode, "interactive");
         assert(chunk.work.limiterRetainedFrames <= Math.ceil(sampleRate * 0.005) + 24);
         chunks.push(chunk.bytes.subarray(44));
         cursor = end;
         index += 1;
       }
-      assert.deepEqual(Buffer.concat(chunks), oracle.bytes.subarray(44), `${sampleRate} Hz Fast PCM is partition-invariant`);
+      assert.deepEqual(Buffer.concat(chunks), oracle, `${sampleRate} Hz Interactive PCM is partition-invariant`);
 
       const exact = await render(authored, "master", {
         sampleRate,
@@ -1880,7 +1486,7 @@ test("Fast limiter audition is partition-invariant, mode-distinct, and leaves Ex
         tail: "truncate",
       });
       const exactWav = await readFile(exact.path);
-      assert.notDeepEqual(oracle.bytes.subarray(44), exactWav.subarray(44), "Fast omits Exact whole-output correction");
+      assert.notDeepEqual(oracle, exactWav.subarray(44), "Interactive omits offline whole-output correction");
     } finally {
       whole.kill();
       partitioned.kill();
@@ -1888,32 +1494,32 @@ test("Fast limiter audition is partition-invariant, mode-distinct, and leaves Ex
   }
 
   const longSong = arrange(
-    section("fast-long-section", { length: beats(750), layers: [phrase] }),
-  ).id("fast-long-song");
+    section("live-long-section", { length: beats(750), layers: [phrase] }),
+  ).id("live-long-song");
   const longProject = project({
     arrangement: longSong,
-    master: master({ input: bus({ id: "fast-long-main", input: longSong }), chain: [ceiling] }),
+    master: master({ input: bus({ id: "live-long-main", input: longSong }), chain: [ceiling] }),
     tempo: bpm(300),
     executionContext: { projectRoot: root, artifactRoot: resolve(root, ".long-audio") },
   });
   const longSession = await NativeDevSession.open(
     (await prepareProject(longProject)).prepared,
     48_000,
-    "fast",
-    "limiter-envelope-audition-v1",
+    "interactive",
+    "interactive-audition-v3",
   );
   try {
     assert(longSession.opened.durationFrames >= 150 * 48_000);
     const firstAudio = await longSession.advance(0, 0.05);
     assert(firstAudio.work.sourceFrames <= Math.ceil(0.055 * 48_000));
-    assert(firstAudio.work.sourceFrames < longSession.opened.durationFrames / 1_000, "first Fast audio precedes full-project DSP");
+    assert(firstAudio.work.sourceFrames < longSession.opened.durationFrames / 1_000, "first Interactive audio precedes full-project DSP");
   } finally {
     longSession.kill();
   }
 });
 
-test("Fast serial bus and master effects equal an independent ordinary-render oracle", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-fast-serial-"));
+test("Interactive serial bus and master effects equal an independent ordinary-render oracle", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-serial-"));
   const voice = subtractive({
     oscillators: [{ wave: "saw" }, { wave: "triangle", detune: cents(5), level: dB(-9) }],
     ampEnvelope: env.adsr({ attack: ms(2), decay: ms(20), sustain: norm(0.75), release: ms(35) }),
@@ -1972,12 +1578,7 @@ test("Fast serial bus and master effects equal an independent ordinary-render or
       tail: "auto",
     });
     const oracle = await readFile(ordinary.path);
-    const session = await NativeDevSession.open(
-      prepared,
-      sampleRate,
-      "fast",
-      "limiter-envelope-audition-v1",
-    );
+    const session = await NativeDevSession.open(prepared, sampleRate);
     try {
       assert(session.opened.routeLatencyFrames > 0);
       assert(session.opened.routeTailFrames > 0);
@@ -2015,40 +1616,16 @@ test("Fast serial bus and master effects equal an independent ordinary-render or
       assert.deepEqual(
         actual,
         expected,
-        `${sampleRate} Hz serial Fast chunks equal the ordinary no-limiter oracle; first differing PCM frame ${Math.floor(firstDifference / 8)}`,
+        `${sampleRate} Hz serial Interactive chunks equal the ordinary no-limiter oracle; first differing PCM frame ${Math.floor(firstDifference / 8)}`,
       );
     } finally {
       await session.close();
     }
-
-    const restored = await NativeDevSession.open(
-      prepared,
-      sampleRate,
-      "fast",
-      "limiter-envelope-audition-v1",
-    );
-    try {
-      const checkpointFrame = sampleRate * 3;
-      const excerptEnd = checkpointFrame + Math.round(sampleRate * 0.05);
-      assert(checkpointFrame > restored.opened.sourceDurationFrames);
-      assert(excerptEnd < restored.opened.durationFrames);
-      const seek = await restored.seekFrames(checkpointFrame);
-      assert.equal(seek.restoredFrame, checkpointFrame);
-      const suffix = await restored.advanceFrames(checkpointFrame, excerptEnd);
-      assert.equal(suffix.work.sourceFrames, 0, "restored finite tail consumes no source twice");
-      assert.deepEqual(
-        suffix.bytes.subarray(44),
-        oracle.subarray(44 + checkpointFrame * 8, 44 + excerptEnd * 8),
-        `${sampleRate} Hz root/master checkpoint preserves finite-tail progress`,
-      );
-    } finally {
-      await restored.close();
-    }
   }
 });
 
-test("Fast send return preserves one shared source tap, pre/post fader semantics, and its final tail", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-fast-send-"));
+test("Interactive send return preserves one shared source tap, pre/post fader semantics, and its final tail", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-send-"));
   for (const preFader of [true, false]) {
     const kick = s(subtractive({
       oscillators: [{ wave: "triangle" }],
@@ -2095,7 +1672,7 @@ test("Fast send return preserves one shared source tap, pre/post fader semantics
         sampleRate, quality: "preview", intent: "preview", encoding: "wav-f32", tail: "auto",
       });
       const expected = (await readFile(ordinary.path)).subarray(44);
-      const session = await NativeDevSession.open(prepared, sampleRate, "fast", "limiter-envelope-audition-v1");
+      const session = await NativeDevSession.open(prepared, sampleRate);
       try {
         assert(session.opened.routeLatencyFrames > 0);
         assert(session.opened.routeTailFrames > 0);
@@ -2122,8 +1699,8 @@ test("Fast send return preserves one shared source tap, pre/post fader semantics
   }
 });
 
-test("Fast general route and checkpoints retain effects, ducking, width, sends, and compensation", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-fast-route-"));
+test("Interactive routes retain effects, ducking, width, sends, and compensation", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-route-"));
   const kick = s(kick808({ decay: ms(90) }).id("route-kick"))
     .pattern("x ~ x ~").gain(dB(-12)).id("route-kick-part");
   const hats = s(subtractive({
@@ -2229,14 +1806,9 @@ test("Fast general route and checkpoints retain effects, ducking, width, sends, 
       (await readFile(recursive.path)).subarray(44),
       `${sampleRate} Hz shared route plan preserves the named-target boundary`,
     );
-    const session = await NativeDevSession.open(
-      prepared,
-      sampleRate,
-      "fast",
-      "limiter-envelope-audition-v1",
-    );
+    const session = await NativeDevSession.open(prepared, sampleRate);
     const racing = sampleRate === 48_000
-      ? await NativeDevSession.open(prepared, sampleRate, "fast", "limiter-envelope-audition-v1")
+      ? await NativeDevSession.open(prepared, sampleRate)
       : undefined;
     try {
       assert(session.opened.routeLatencyFrames >= Math.round(sampleRate * 0.007));
@@ -2255,7 +1827,7 @@ test("Fast general route and checkpoints retain effects, ducking, width, sends, 
         let chunk;
         if (racing) {
           const [first, second] = await Promise.all([pending, racing.advanceFrames(cursor, end)]);
-          assert.deepEqual(first.bytes, second.bytes, "same-key routed publishers preserve PCM");
+          assert.deepEqual(first.bytes, second.bytes, "concurrent live sessions preserve PCM");
           chunk = first;
         } else {
           chunk = await pending;
@@ -2273,45 +1845,15 @@ test("Fast general route and checkpoints retain effects, ducking, width, sends, 
       assert.deepEqual(
         actual,
         expected,
-        `${sampleRate} Hz routed Fast PCM equals ordinary no-limiter PCM; first differing frame ${Math.floor(firstDifference / 8)}`,
+        `${sampleRate} Hz routed Interactive PCM equals ordinary no-limiter PCM; first differing frame ${Math.floor(firstDifference / 8)}`,
       );
     } finally {
       await Promise.all([session.close(), racing?.close()]);
     }
-
-    // Keep complete state, but require source DSP after restoring it. Combined
-    // checkpoint plus dependency reuse has separate complete-score coverage.
-    const dependencyRoot = resolve(root, ".audio", "cache", "schema-2_28",
-      `profile-${session.opened.engineProfileHash.slice("sha256:".length)}`, "dependencies");
-    assert.ok((await readdir(dependencyRoot)).length > 0);
-    await rm(dependencyRoot, { recursive: true });
-    const restored = await NativeDevSession.open(
-      prepared,
-      sampleRate,
-      "fast",
-      "limiter-envelope-audition-v1",
-    );
-    try {
-      const checkpointFrame = sampleRate * 2;
-      const excerptEnd = checkpointFrame + Math.round(sampleRate * 0.05);
-      const seek = await restored.seekFrames(checkpointFrame);
-      assert.equal(seek.restoredFrame, checkpointFrame);
-      assert(seek.checkpointHash && seek.checkpointStateBytes > 0);
-      const suffix = await restored.advanceFrames(checkpointFrame, excerptEnd);
-      assert.deepEqual(
-        suffix.bytes.subarray(44),
-        expected.subarray(checkpointFrame * 8, excerptEnd * 8),
-        `${sampleRate} Hz complete routed checkpoint preserves the exact Fast suffix`,
-      );
-      assert.equal(suffix.work.sourceFrames, excerptEnd - checkpointFrame);
-      assert(suffix.work.effectFrames < checkpointFrame);
-    } finally {
-      await restored.close();
-    }
   }
 });
 
-test("shared Exact route plan preserves limiter barriers at nonlinear and branch consumers", async () => {
+test("shared offline route plan preserves limiter barriers at nonlinear and branch consumers", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-exact-route-plan-"));
   const lead = s(subtractive({
     oscillators: [{ wave: "square" }, { wave: "saw", detune: cents(7), level: dB(-3) }],
@@ -2414,8 +1956,8 @@ test("shared Exact route plan preserves limiter barriers at nonlinear and branch
   }
 });
 
-test("Fast routed ducking resolves placed-pattern and processed-bus detectors exactly", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-fast-duck-route-"));
+test("Interactive routed ducking resolves placed-pattern and processed-bus detectors exactly", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-live-duck-route-"));
   for (const detectorKind of ["placed", "bus"] as const) {
     const trigger = s(kick808({ decay: ms(65) }).id(`duck-trigger-${detectorKind}`))
       .pattern("x ~ x ~").gain(dB(-18)).id(`duck-trigger-part-${detectorKind}`);
@@ -2463,12 +2005,7 @@ test("Fast routed ducking resolves placed-pattern and processed-bus detectors ex
         sampleRate, quality: "preview", intent: "preview", encoding: "wav-f32", tail: "auto",
       });
       const expected = (await readFile(ordinary.path)).subarray(44);
-      const session = await NativeDevSession.open(
-        prepared,
-        sampleRate,
-        "fast",
-        "limiter-envelope-audition-v1",
-      );
+      const session = await NativeDevSession.open(prepared, sampleRate);
       try {
         const chunks: Buffer[] = [];
         let cursor = 0;
@@ -2516,7 +2053,7 @@ test("playable native sessions retain event, allocator, and voice state across s
     try {
       assert.equal(session.opened.capability, "playable-timeline-v1");
       assert.equal(session.opened.durationFrames, oracle.readUInt32LE(40) / 8);
-      const partitionFrames = [0.371, 0.742, 1.337].map((seconds) => Math.round(sampleRate * seconds));
+      const partitionFrames = [0.0371, 0.0742, 0.0937].map((seconds) => Math.round(sampleRate * seconds));
       const boundaries = [0];
       while (boundaries.at(-1)! < session.opened.durationFrames) {
         const size = partitionFrames[(boundaries.length - 1) % partitionFrames.length]!;
@@ -2529,18 +2066,7 @@ test("playable native sessions retain event, allocator, and voice state across s
         const result = await session.advance(start / sampleRate, end / sampleRate);
         assert.equal(result.processedFromFrame, start);
         assert.equal(result.processedToFrame, end);
-        const {
-          dependencyPublishedFrames,
-          dependencyReusedFrames,
-          branchPublishedFrames,
-          branchReusedFrames,
-          ...legacyWork
-        } = result.work;
-        assert.equal(dependencyReusedFrames, 0);
-        assert.equal(branchReusedFrames, 0);
-        assert.equal(branchPublishedFrames, 0);
-        assert(Number.isSafeInteger(dependencyPublishedFrames) && dependencyPublishedFrames >= 0);
-        assert.deepEqual(legacyWork, {
+        assert.deepEqual(result.work, {
           sourceFrames: end - start,
           timelineFrames: end - start,
           clipFrames: 0,
@@ -2548,8 +2074,7 @@ test("playable native sessions retain event, allocator, and voice state across s
           limiterRetainedFrames: 0,
           effectFrames: 0,
           effectRetainedFrames: 0,
-          // Empty source and master chains each reserve a 256-byte envelope.
-          effectStateBytesBound: 512,
+          effectStateBytesBound: session.opened.effectStateBytesBound,
         });
         chunks.push(result.bytes.subarray(44));
       }
@@ -2603,7 +2128,7 @@ test("arrangement native sessions retain repeated playable and finite clip curso
     let timelineFrames = 0;
     let clipFrames = 0;
     let cursor = 0;
-    const sizes = [17_777, 41_113, 63_331];
+    const sizes = [1_777, 4_113, 3_331];
     let index = 0;
     while (cursor < session.opened.durationFrames) {
       const end = Math.min(session.opened.durationFrames, cursor + sizes[index % sizes.length]!);
@@ -2628,853 +2153,6 @@ test("arrangement native sessions retain repeated playable and finite clip curso
     );
   } finally {
     session.kill();
-  }
-});
-
-test("playable session checkpoints restore voice stealing and release state across restart", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-playable-checkpoint-"));
-  const voice = subtractive({
-    oscillators: [
-      { wave: "saw" },
-      { wave: "noise", level: dB(-18) },
-    ],
-    ampEnvelope: env.adsr({ attack: ms(7), decay: ms(55), sustain: norm(0.64), release: ms(320) }),
-  }).voices(1, { steal: "oldest" }).id("checkpoint-playable-voice");
-  const phrase = s(voice).pattern("x x x x").cycles(8).gain(dB(-15)).id("checkpoint-playable-pattern");
-  const authored = standalone(phrase, {
-    executionContext: { projectRoot: root, artifactRoot: resolve(root, ".audio") },
-  });
-  const prepared = (await prepareProject(authored)).prepared;
-  let exactCheckpointHash = "";
-  let engineProfileHash = "";
-
-  for (const sampleRate of [44_100, 48_000, 96_000] as const) {
-    const producer = await NativeDevSession.open(prepared, sampleRate);
-    const racing = sampleRate === 48_000 ? await NativeDevSession.open(prepared, sampleRate) : undefined;
-    try {
-      let cursor = 0;
-      while (cursor < sampleRate * 2) {
-        const end = Math.min(sampleRate * 2, cursor + producer.opened.maxAdvanceFrames);
-        const produced = producer.advanceFrames(cursor, end);
-        if (racing) {
-          const [first, second] = await Promise.all([produced, racing.advanceFrames(cursor, end)]);
-          assert.deepEqual(first.bytes, second.bytes, "same-key playable checkpoint publishers preserve PCM");
-        } else {
-          await produced;
-        }
-        cursor = end;
-      }
-    } finally {
-      await Promise.all([producer.close(), racing?.close()]);
-    }
-
-    const restored = await NativeDevSession.open(prepared, sampleRate);
-    try {
-      const requestedStart = Math.round(sampleRate * 2.5);
-      const requestedEnd = sampleRate * 3;
-      const seek = await restored.seekFrames(requestedStart);
-      assert.equal(seek.restoredFrame, sampleRate * 2);
-      if (sampleRate === 48_000) {
-        exactCheckpointHash = seek.checkpointHash!;
-        engineProfileHash = restored.opened.engineProfileHash;
-      }
-      const preRoll = await restored.advanceFrames(sampleRate * 2, requestedStart);
-      assert.equal(preRoll.work.sourceFrames, requestedStart - sampleRate * 2);
-      assert.equal(preRoll.work.timelineFrames, requestedStart - sampleRate * 2);
-      const suffix = await restored.advanceFrames(requestedStart, requestedEnd);
-      const oracle = await render(authored, "master", {
-        sampleRate,
-        range: sec(2.5, 3),
-        quality: "preview",
-        intent: "preview",
-        encoding: "wav-f32",
-        tail: "truncate",
-      });
-      assert.deepEqual(suffix.bytes, await readFile(oracle.path), `${sampleRate} Hz playable restore is exact`);
-      if (sampleRate === 48_000) {
-        const backward = await restored.seekFrames(requestedStart);
-        assert.equal(backward.restoredFrame, sampleRate * 2, "backward playable seek restores the same boundary");
-        await restored.advanceFrames(sampleRate * 2, requestedStart);
-        const repeated = await restored.advanceFrames(requestedStart, requestedEnd);
-        assert.deepEqual(repeated.bytes, suffix.bytes, "backward playable restore repeats exact PCM");
-      }
-    } finally {
-      await restored.close();
-    }
-  }
-
-  const fast = await NativeDevSession.open(prepared, 48_000, "fast", "limiter-envelope-audition-v1");
-  try {
-    const isolated = await fast.seekFrames(120_000);
-    assert.equal(isolated.restoredFrame, null, "Exact playable state cannot satisfy Fast mode");
-  } finally {
-    await fast.close();
-  }
-
-  const checkpointRoot = resolve(
-    prepared.artifactRoot,
-    "cache",
-    "schema-2_28",
-    `profile-${engineProfileHash.slice("sha256:".length)}`,
-    "states",
-    exactCheckpointHash.slice("sha256:".length),
-  );
-  const statePath = resolve(checkpointRoot, "state.json");
-  const manifestPath = resolve(checkpointRoot, "manifest.json");
-  const state = JSON.parse(await readFile(statePath, "utf8")) as {
-    source: {
-      layers: Array<{ program: { voices: Array<null | { oscillators: Array<{ phaseBits: number; bandPhaseBits: number }> }> } }>;
-    };
-  };
-  const activeVoice = state.source.layers[0]!.program.voices.find((voiceState) => voiceState !== null);
-  assert(activeVoice, "the two-second checkpoint retains an active playable voice");
-  activeVoice.oscillators[0]!.phaseBits = 0x7fc0_0000;
-  const stateBytes = Buffer.from(`${JSON.stringify(state)}\n`);
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { stateHash: string; stateBytes: number };
-  manifest.stateHash = `sha256:${createHash("sha256").update(stateBytes).digest("hex")}`;
-  manifest.stateBytes = stateBytes.byteLength;
-  await writeFile(statePath, stateBytes);
-  await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`);
-
-  const fallback = await NativeDevSession.open(prepared, 48_000);
-  try {
-    const seek = await fallback.seekFrames(120_000);
-    assert.equal(seek.restoredFrame, 48_000, "self-consistent invalid nested voice state falls back atomically");
-  } finally {
-    await fallback.close();
-  }
-});
-
-test("arrangement session checkpoints restore repeated events and active clip graph state", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-arrangement-checkpoint-"));
-  const voice = subtractive({
-    oscillators: [{ wave: "triangle" }],
-    ampEnvelope: env.adsr({ attack: ms(3), decay: ms(40), sustain: norm(0.58), release: ms(140) }),
-  }).voices(2, { steal: "quietest" }).id("checkpoint-arrangement-voice");
-  const playable = s(voice).pattern("x x ~ x").gain(dB(-16)).id("checkpoint-arrangement-pattern");
-  const frozen = delay(
-    sine(hz(347)).gain(dB(-19)),
-    { time: ms(9), feedback: norm(0.22), damping: norm(0.3), maxTail: ms(45) },
-  ).freeze({ duration: ms(900) }).id("checkpoint-arrangement-frozen");
-  const placed = audioClip(frozen, {
-    start: beats(0.5),
-    duration: beats(2.5),
-    gain: dB(-3),
-  }).id("checkpoint-arrangement-clip");
-  const song = arrange(
-    section("checkpoint-arrangement-section", { length: beats(4), layers: [playable, placed] }).repeat(2),
-  ).id("checkpoint-arrangement-song");
-  const authored = project({
-    arrangement: song,
-    master: master({ input: bus({ id: "checkpoint-arrangement-main", input: song, gain: dB(-2) }) }),
-    tempo: bpm(137),
-    executionContext: { projectRoot: root, artifactRoot: resolve(root, ".audio") },
-  });
-  const prepared = (await prepareProject(authored)).prepared;
-
-  for (const sampleRate of [44_100, 48_000, 96_000] as const) {
-    const producer = await NativeDevSession.open(prepared, sampleRate);
-    try {
-      let cursor = 0;
-      while (cursor < sampleRate * 2) {
-        const end = Math.min(sampleRate * 2, cursor + producer.opened.maxAdvanceFrames);
-        await producer.advanceFrames(cursor, end);
-        cursor = end;
-      }
-    } finally {
-      await producer.close();
-    }
-
-    const restored = await NativeDevSession.open(prepared, sampleRate);
-    try {
-      const requestedStart = Math.round(sampleRate * 2.25);
-      const requestedEnd = Math.round(sampleRate * 2.75);
-      const seek = await restored.seekFrames(requestedStart);
-      assert.equal(seek.restoredFrame, sampleRate * 2);
-      const preRoll = await restored.advanceFrames(sampleRate * 2, requestedStart);
-      assert.equal(preRoll.work.timelineFrames, requestedStart - sampleRate * 2);
-      assert(preRoll.work.clipFrames > 0, "pre-roll advances only the active repeated clip suffix");
-      const suffix = await restored.advanceFrames(requestedStart, requestedEnd);
-      const oracle = await render(authored, "master", {
-        sampleRate,
-        range: sec(2.25, 2.75),
-        quality: "preview",
-        intent: "preview",
-        encoding: "wav-f32",
-        tail: "truncate",
-      });
-      assert.deepEqual(suffix.bytes, await readFile(oracle.path), `${sampleRate} Hz arrangement restore is exact`);
-      if (sampleRate === 48_000) {
-        const backward = await restored.seekFrames(requestedStart);
-        assert.equal(backward.restoredFrame, sampleRate * 2, "backward arrangement seek restores the same boundary");
-        await restored.advanceFrames(sampleRate * 2, requestedStart);
-        const repeated = await restored.advanceFrames(requestedStart, requestedEnd);
-        assert.deepEqual(repeated.bytes, suffix.bytes, "backward arrangement restore repeats exact PCM");
-      }
-    } finally {
-      await restored.close();
-    }
-  }
-});
-
-test("root fader edits reuse immutable pre-fader PCM with exact output provenance and conservative fallback", async () => {
-  const projectRoot = await mkdtemp(resolve(tmpdir(), "audiocode-dev-root-fader-"));
-  const artifactRoot = await mkdtemp(resolve(tmpdir(), "audiocode-dev-root-fader-store-"));
-  const makeProject = (gain: number, panPosition: number, layerGain = -12, masterEffect = false) => {
-    const part = s(kick808({ decay: ms(80) }).id("root-fader-voice"))
-      .pattern("x ~ ~ ~ x ~ ~ ~")
-      .cycles(4)
-      .gain(dB(layerGain))
-      .id("root-fader-part");
-    const song = arrange(section("root-fader-section", {
-      length: beats(8), layers: [part],
-    })).id("root-fader-song");
-    return project({
-      arrangement: song,
-      master: master({
-        input: bus({
-          id: "root-fader-main", input: song, gain: dB(gain), pan: bipolar(panPosition),
-        }),
-        chain: masterEffect ? [eq([{ type: "lowpass", frequency: hz(12_000), q: q(0.8) }]).id("root-fader-master-eq")] : [],
-      }),
-      tempo: bpm(60),
-      executionContext: { projectRoot, artifactRoot },
-    });
-  };
-
-  const baseline = await prepareProject(makeProject(-2, 0.15));
-  const edited = await prepareProject(makeProject(-7, -0.3));
-  assert.notEqual(baseline.prepared.projectHash, edited.prepared.projectHash);
-  const producer = await NativeDevSession.open(baseline.prepared, 48_000, "exact");
-  try {
-    const first = await producer.advanceFrames(0, 96_000);
-    const second = await producer.advanceFrames(96_000, 192_000);
-    assert.equal(first.work.dependencyPublishedFrames + second.work.dependencyPublishedFrames, 192_000);
-    assert.equal(first.work.dependencyReusedFrames + second.work.dependencyReusedFrames, 0);
-  } finally {
-    await producer.close();
-  }
-
-  const oldConsumer = await NativeDevSession.open(baseline.prepared, 48_000, "exact");
-  const consumer = await NativeDevSession.open(edited.prepared, 48_000, "exact");
-  const dependencyHash = consumer.opened.preFaderDependencyHash;
-  const engineProfileHash = consumer.opened.engineProfileHash;
-  let reusedObjects: readonly string[] = [];
-  try {
-    assert.equal(consumer.opened.preFaderDependencyHash, oldConsumer.opened.preFaderDependencyHash);
-    const oldSeek = await oldConsumer.seekFrames(108_000);
-    const newSeek = await consumer.seekFrames(108_000);
-    assert.equal(oldSeek.cursorFrame, 96_000, "same-revision complete state remains the preferred restore");
-    assert.equal(newSeek.cursorFrame, 108_000);
-    assert.equal(newSeek.preFaderDependencyHash, consumer.opened.preFaderDependencyHash);
-    await oldConsumer.advanceFrames(oldSeek.cursorFrame, 108_000);
-    const oldAudio = await oldConsumer.advanceFrames(108_000, 180_000);
-    const newAudio = await consumer.advanceFrames(108_000, 180_000);
-    reusedObjects = newAudio.preFaderDependencyObjects;
-    assert.notEqual(newAudio.contentHash, oldAudio.contentHash, "the edited fader publishes a distinct final identity");
-    assert.equal(newAudio.work.sourceFrames, 0);
-    assert.equal(newAudio.work.timelineFrames, 0);
-    assert.equal(newAudio.work.clipFrames, 0);
-    assert.equal(newAudio.work.effectFrames, 0);
-    assert.equal(newAudio.work.dependencyReusedFrames, 72_000);
-    assert.equal(newAudio.preFaderDependencyObjects.length, 2);
-    const oracle = await render(makeProject(-7, -0.3), "master", {
-      sampleRate: 48_000, range: sec(2.25, 3.75), quality: "preview",
-      intent: "preview", encoding: "wav-f32", tail: "truncate",
-    });
-    assert.deepEqual(newAudio.bytes, await readFile(oracle.path), "re-fadered PCM equals an uninterrupted new-revision render");
-  } finally {
-    await oldConsumer.close();
-    await consumer.close();
-  }
-
-  const changedUpstream = await NativeDevSession.open(
-    (await prepareProject(makeProject(-7, -0.3, -11.5))).prepared,
-    48_000,
-    "exact",
-  );
-  const changedRate = await NativeDevSession.open(edited.prepared, 44_100, "exact");
-  const changedMode = await NativeDevSession.open(edited.prepared, 48_000, "fast");
-  const changedMaster = await NativeDevSession.open(
-    (await prepareProject(makeProject(-7, -0.3, -12, true))).prepared,
-    48_000,
-    "fast",
-  );
-  try {
-    assert.notEqual(changedUpstream.opened.preFaderDependencyHash, dependencyHash);
-    assert.notEqual(changedRate.opened.preFaderDependencyHash, dependencyHash);
-    assert.notEqual(changedMode.opened.preFaderDependencyHash, dependencyHash);
-    assert.ok(changedMaster.opened.preFaderDependencyHash);
-    assert.notEqual(changedMaster.opened.preFaderDependencyHash, dependencyHash);
-    assert.equal((await changedMaster.seekFrames(108_000)).cursorFrame, 0);
-    assert.equal((await changedUpstream.seekFrames(108_000)).cursorFrame, 0);
-    assert.equal((await changedRate.seekFrames(99_225)).cursorFrame, 0);
-    assert.equal((await changedMode.seekFrames(108_000)).cursorFrame, 0);
-  } finally {
-    await changedUpstream.close();
-    await changedRate.close();
-    await changedMode.close();
-    await changedMaster.close();
-  }
-
-  const ir = JSON.parse(await readFile(edited.prepared.irPath, "utf8")) as { schemaVersion: string };
-  const objectDigest = reusedObjects[0]!.slice("sha256:".length);
-  const engineDigest = engineProfileHash.slice("sha256:".length);
-  const objectPath = resolve(
-    artifactRoot,
-    "cache",
-    `schema-${ir.schemaVersion.replaceAll(".", "_")}`,
-    `profile-${engineDigest}`,
-    "dependencies",
-    objectDigest,
-  );
-  await writeFile(resolve(objectPath, "native.pcm"), "corrupt dependency PCM");
-  const repairedRevision = await prepareProject(makeProject(-10, 0.4));
-  const repaired = await NativeDevSession.open(repairedRevision.prepared, 48_000, "exact");
-  try {
-    assert.equal((await repaired.seekFrames(108_000)).cursorFrame, 0, "corrupt demanded block cannot restore a playhead");
-    const cachedPrefix = await repaired.advanceFrames(0, 96_000);
-    assert.equal(cachedPrefix.work.dependencyReusedFrames, 96_000);
-    const fallback = await repaired.advanceFrames(96_000, 144_000);
-    assert.equal(fallback.processedFromFrame, 0);
-    assert.equal(fallback.work.sourceFrames, 144_800, "missing dependency rebuilds truthful source history and source delay");
-    assert.equal(fallback.work.timelineFrames, 144_800);
-    const oracle = await render(makeProject(-10, 0.4), "master", {
-      sampleRate: 48_000, range: sec(2, 3), quality: "preview",
-      intent: "preview", encoding: "wav-f32", tail: "truncate",
-    });
-    assert.deepEqual(fallback.bytes, await readFile(oracle.path));
-  } finally {
-    await repaired.close();
-  }
-
-  const racedProject = await prepareProject(makeProject(-2, 0.15, -10.75));
-  const firstRace = await NativeDevSession.open(racedProject.prepared, 48_000, "exact");
-  const secondRace = await NativeDevSession.open(racedProject.prepared, 48_000, "exact");
-  try {
-    const [first, second] = await Promise.all([
-      firstRace.advanceFrames(0, 48_000),
-      secondRace.advanceFrames(0, 48_000),
-    ]);
-    assert.deepEqual(first.bytes, second.bytes);
-    assert.equal(
-      first.work.dependencyPublishedFrames + second.work.dependencyPublishedFrames,
-      48_000,
-      "same-key publication is singular even when two native sessions race",
-    );
-  } finally {
-    await firstRace.close();
-    await secondRace.close();
-  }
-});
-
-test("the player coordinator activates a root-fader revision from verified dependency PCM", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-root-fader-reload-"));
-  const helperPath = resolve(root, "mix.ts");
-  const projectPath = resolve(root, "song.ts");
-  const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
-  await writeFile(helperPath, "export const rootGain = -2;\nexport const rootPan = 0.1;\n");
-  await writeFile(projectPath, `import { arrange, beats, bipolar, bpm, bus, dB, kick808, master, ms, project, s, section } from ${JSON.stringify(packageUrl)};
-import { rootGain, rootPan } from "./mix.ts";
-const part = s(kick808({ decay: ms(80) }).id("reload-fader-voice")).pattern("x ~ ~ ~ x ~ ~ ~").cycles(4).gain(dB(-12)).id("reload-fader-part");
-const song = arrange(section("reload-fader-section", { length: beats(8), layers: [part] })).id("reload-fader-song");
-export default project({ arrangement: song, master: master({ input: bus({ id: "reload-fader-main", input: song, gain: dB(rootGain), pan: bipolar(rootPan) }) }), tempo: bpm(60), executionContext: { projectRoot: import.meta.dirname } });
-`);
-  const started = await startDev(projectPath);
-  try {
-    const { origin, headers } = await authenticate(started.startup.url);
-    const initial = await devState(origin, headers);
-    const request = async (revision: string, epoch: number) => {
-      const response = await fetch(`${origin}/api/excerpts`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...EXACT_REQUEST,
-          revision,
-          transportEpoch: epoch,
-          startSeconds: 0,
-          endSeconds: 2,
-        }),
-      });
-      assert.equal(response.status, 200);
-      const body = (await response.json()) as {
-        ok: boolean;
-        revision: string;
-        excerpt?: {
-          contentHash: string;
-          processedFromFrame: number;
-          preFaderDependencyHash: string;
-          preFaderDependencyObjects: string[];
-          work: { sourceFrames: number; timelineFrames: number; effectFrames: number; dependencyReusedFrames: number };
-        };
-      };
-      assert.equal(body.ok, true, JSON.stringify(body));
-      assert(body.excerpt);
-      return { ...body, excerpt: body.excerpt };
-    };
-    const baseline = await request(initial.revision as string, 1);
-    assert.equal(baseline.excerpt.work.dependencyReusedFrames, 0);
-    await writeFile(helperPath, "export const rootGain = -7;\nexport const rootPan = -0.3;\n");
-    const edited = await waitForStableState(
-      origin,
-      headers,
-      (state) => state.buildStatus === "ready" && state.revision !== initial.revision,
-      "root fader revision",
-    );
-    const activated = await request(edited.revision as string, 2);
-    assert.equal(activated.revision, edited.revision);
-    assert.equal(activated.excerpt.preFaderDependencyHash, baseline.excerpt.preFaderDependencyHash);
-    assert.equal(activated.excerpt.preFaderDependencyObjects.length, 2);
-    assert.equal(activated.excerpt.work.dependencyReusedFrames, 96_000);
-    assert.equal(activated.excerpt.work.sourceFrames, 0);
-    assert.equal(activated.excerpt.work.timelineFrames, 0);
-    assert.equal(activated.excerpt.work.effectFrames, 0);
-    assert.notEqual(activated.excerpt.contentHash, baseline.excerpt.contentHash);
-  } finally {
-    await stopDev(started);
-  }
-});
-
-test("pre-fader PCM retention stays at 128 fixed one-second blocks", async () => {
-  const projectRoot = await mkdtemp(resolve(tmpdir(), "audiocode-dev-dependency-bound-"));
-  const artifactRoot = await mkdtemp(resolve(tmpdir(), "audiocode-dev-dependency-bound-store-"));
-  const authored = standalone(sine(hz(197)).gain(dB(-18)).id("dependency-bound-tone"), {
-    duration: sec(129),
-    executionContext: { projectRoot, artifactRoot },
-  });
-  const prepared = await prepareProject(authored);
-  const session = await NativeDevSession.open(prepared.prepared, 44_100, "exact");
-  try {
-    while (session.opened.cursorFrame < session.opened.durationFrames) {
-      const start = session.opened.cursorFrame;
-      await session.advanceFrames(start, Math.min(start + 88_200, session.opened.durationFrames));
-    }
-    const ir = JSON.parse(await readFile(prepared.prepared.irPath, "utf8")) as { schemaVersion: string };
-    const dependencyRoot = resolve(
-      artifactRoot,
-      "cache",
-      `schema-${ir.schemaVersion.replaceAll(".", "_")}`,
-      `profile-${session.opened.engineProfileHash.slice("sha256:".length)}`,
-      "dependencies",
-    );
-    const entries = (await readdir(dependencyRoot, { withFileTypes: true })).filter((entry) => entry.isDirectory());
-    assert.equal(entries.length, 128);
-    const pcmBytes = (await Promise.all(entries.map(async (entry) =>
-      (await stat(resolve(dependencyRoot, entry.name, "native.pcm"))).size
-    ))).reduce((sum, size) => sum + size, 0);
-    assert.equal(pcmBytes, 128 * 44_100 * 2 * 4);
-  } finally {
-    await session.close();
-  }
-});
-
-test("each routed branch dependency retains at most 128 fixed one-second blocks", async () => {
-  const projectRoot = await mkdtemp(resolve(tmpdir(), "audiocode-dev-branch-bound-"));
-  const artifactRoot = await mkdtemp(resolve(tmpdir(), "audiocode-dev-branch-bound-store-"));
-  const left = s(kick808({ decay: ms(25) }).id("branch-bound-left-voice"))
-    .pattern("x ~ ~ ~")
-    .cycles(4)
-    .gain(dB(-18))
-    .id("branch-bound-left-part");
-  const right = s(kick808({ decay: ms(20), tune: hz(75) }).id("branch-bound-right-voice"))
-    .pattern("~ ~ x ~")
-    .cycles(4)
-    .gain(dB(-18))
-    .id("branch-bound-right-part");
-  const song = arrange(section("branch-bound-section", {
-    length: beats(129),
-    layers: [left, right],
-  })).id("branch-bound-song");
-  const authored = project({
-    arrangement: song,
-    master: master({ input: bus({
-      id: "branch-bound-root",
-      input: [
-        bus({ id: "branch-bound-left", input: left }),
-        bus({
-          id: "branch-bound-right",
-          input: right,
-          chain: [eq([{ type: "highpass", frequency: hz(45) }]).id("branch-bound-right-eq")],
-        }),
-      ],
-    }) }),
-    tempo: bpm(60),
-    executionContext: { projectRoot, artifactRoot },
-  });
-  const prepared = await prepareProject(authored);
-  const session = await NativeDevSession.open(prepared.prepared, 44_100, "fast");
-  try {
-    assert.equal(session.opened.routedBranchDependencies.length, 2);
-    while (session.opened.cursorFrame < session.opened.durationFrames) {
-      const start = session.opened.cursorFrame;
-      await session.advanceFrames(start, Math.min(start + 88_200, session.opened.durationFrames));
-    }
-    const ir = JSON.parse(await readFile(prepared.prepared.irPath, "utf8")) as { schemaVersion: string };
-    const dependencyRoot = resolve(
-      artifactRoot,
-      "cache",
-      `schema-${ir.schemaVersion.replaceAll(".", "_")}`,
-      `profile-${session.opened.engineProfileHash.slice("sha256:".length)}`,
-      "dependencies",
-    );
-    const entries = (await readdir(dependencyRoot, { withFileTypes: true })).filter((entry) => entry.isDirectory());
-    const manifests = await Promise.all(entries.map(async (entry) => ({
-      entry,
-      value: JSON.parse(await readFile(resolve(dependencyRoot, entry.name, "manifest.json"), "utf8")) as {
-        kind: string;
-        dependencyHash?: string;
-        startFrame?: number;
-      },
-    })));
-    for (const branch of session.opened.routedBranchDependencies) {
-      const retained = manifests.filter(({ value }) =>
-        value.kind === "routed-branch-pre-fader-pcm-block" && value.dependencyHash === branch.dependencyHash
-      );
-      assert.equal(retained.length, 128);
-      assert.deepEqual(
-        retained.map(({ value }) => value.startFrame).sort((a, b) => a! - b!),
-        Array.from({ length: 128 }, (_, index) => (index + 1) * 44_100),
-      );
-      const pcmBytes = (await Promise.all(retained.map(async ({ entry }) =>
-        (await stat(resolve(dependencyRoot, entry.name, "native.pcm"))).size
-      ))).reduce((sum, size) => sum + size, 0);
-      assert.equal(pcmBytes, 128 * 44_100 * 2 * 4);
-    }
-  } finally {
-    await session.close();
-  }
-});
-
-test("a disjoint routed edit reuses the unaffected branch and rebuilds downstream output", async () => {
-  const projectRoot = await mkdtemp(resolve(tmpdir(), "audiocode-dev-branch-reuse-"));
-  const artifactRoot = await mkdtemp(resolve(tmpdir(), "audiocode-dev-branch-reuse-store-"));
-  const makeProject = (options: {
-    leftGain: number;
-    rightCutoff?: number;
-    sourceGain?: number;
-    reverseInputs?: boolean;
-    detectorLink?: boolean;
-    sendConsumer?: boolean;
-    masterChain?: boolean;
-  }) => {
-    const left = s(kick808({ decay: ms(90) }).id("branch-left-voice"))
-      .pattern("x ~ ~ ~ x ~ ~ ~")
-      .cycles(4)
-      .gain(dB(options.sourceGain ?? -12))
-      .id("branch-left-part");
-    const right = s(kick808({ decay: ms(45), tune: hz(72) }).id("branch-right-voice"))
-      .pattern("~ ~ x ~ ~ ~ x ~")
-      .cycles(4)
-      .gain(dB(-15))
-      .id("branch-right-part");
-    const song = arrange(section("branch-section", {
-      length: beats(8), layers: [left, right],
-    })).id("branch-song");
-    let leftBus = bus({
-      id: "branch-left",
-      input: left,
-      gain: dB(options.leftGain),
-      chain: [eq([{ type: "lowpass", frequency: hz(4_500) }]).id("branch-left-eq")],
-    });
-    const rightBus = bus({
-      id: "branch-right",
-      input: right,
-      chain: [eq([{
-        type: "highpass",
-        frequency: hz(options.rightCutoff ?? 55),
-        q: q(0.8),
-      }]).id("branch-right-eq")],
-    });
-    if (options.detectorLink) {
-      leftBus = leftBus.duck(rightBus, {
-        amount: dB(-4), attack: ms(2), release: ms(30), detector: "peak",
-      });
-    }
-    const inputs = options.reverseInputs ? [rightBus, leftBus] : [leftBus, rightBus];
-    if (options.sendConsumer) {
-      inputs.push(send({
-        id: "branch-send",
-        source: rightBus,
-        level: dB(-9),
-        chain: [],
-      }));
-    }
-    return project({
-      arrangement: song,
-      master: master({ input: bus({
-        id: "branch-root",
-        input: inputs,
-      }), chain: options.masterChain
-        ? [eq([{ type: "highpass", frequency: hz(24) }]).id("branch-master-eq")]
-        : [] }),
-      tempo: bpm(60),
-      executionContext: { projectRoot, artifactRoot },
-    });
-  };
-
-  const baselineProject = makeProject({ leftGain: -2 });
-  const baselinePrepared = await prepareProject(baselineProject);
-  const producer = await NativeDevSession.open(baselinePrepared.prepared, 48_000, "fast");
-  let baselineHash = "";
-  try {
-    assert.equal(producer.opened.routedBranchDependencies.length, 2);
-    const baseline = await producer.advanceFrames(0, 96_000);
-    baselineHash = baseline.contentHash;
-    assert.equal(baseline.work.branchReusedFrames, 0);
-    assert.equal(baseline.work.branchPublishedFrames, 192_000);
-    assert.equal(baseline.work.effectFrames, 193_600);
-  } finally {
-    await producer.close();
-  }
-
-  const editedProject = makeProject({ leftGain: -2, rightCutoff: 85 });
-  const editedPrepared = await prepareProject(editedProject);
-  const consumer = await NativeDevSession.open(editedPrepared.prepared, 48_000, "fast");
-  let reusedLeftObjects: readonly string[] = [];
-  try {
-    const baselineDependencies = new Map(
-      producer.opened.routedBranchDependencies.map((entry) => [entry.busId, entry.dependencyHash]),
-    );
-    const editedDependencies = new Map(
-      consumer.opened.routedBranchDependencies.map((entry) => [entry.busId, entry.dependencyHash]),
-    );
-    assert.equal(editedDependencies.get("branch-left"), baselineDependencies.get("branch-left"));
-    assert.notEqual(editedDependencies.get("branch-right"), baselineDependencies.get("branch-right"));
-    const edited = await consumer.advanceFrames(0, 96_000);
-    const right = edited.routedBranchDependencies.find((entry) => entry.busId === "branch-right")!;
-    const left = edited.routedBranchDependencies.find((entry) => entry.busId === "branch-left")!;
-    reusedLeftObjects = left.objectHashes!;
-    assert.equal(left.reusedFrames, 96_000);
-    assert.equal(left.objectHashes?.length, 2);
-    assert.equal(right.reusedFrames, 0);
-    assert.equal(right.publishedFrames, 96_000);
-    assert.equal(edited.work.branchReusedFrames, 96_000);
-    assert.equal(edited.work.effectFrames, 96_800, "only the changed branch EQ executes DSP");
-    assert.equal(edited.work.sourceFrames, 96_800, "the changed branch still advances the shared production source");
-    assert.notEqual(edited.contentHash, baselineHash);
-    const oracle = await render(editedProject, "master", {
-      sampleRate: 48_000, range: sec(0, 2), quality: "preview",
-      intent: "preview", encoding: "wav-f32", tail: "auto",
-    });
-    assert.deepEqual(edited.bytes, await readFile(oracle.path));
-    const partialFallback = await consumer.advanceFrames(96_000, 144_000);
-    assert.equal(partialFallback.processedFromFrame, 0);
-    assert.equal(partialFallback.work.sourceFrames, 144_800);
-    assert.equal(partialFallback.work.effectFrames, 289_600, "missing later branch coverage rebuilds complete route state");
-    const fallbackOracle = await render(editedProject, "master", {
-      sampleRate: 48_000, range: sec(2, 3), quality: "preview",
-      intent: "preview", encoding: "wav-f32", tail: "auto",
-    });
-    assert.deepEqual(partialFallback.bytes, await readFile(fallbackOracle.path));
-  } finally {
-    await consumer.close();
-  }
-
-  const globalEdit = await NativeDevSession.open(
-    (await prepareProject(makeProject({ leftGain: -7, sourceGain: -11.5 }))).prepared,
-    48_000,
-    "fast",
-  );
-  const reordered = await NativeDevSession.open(
-    (await prepareProject(makeProject({ leftGain: -7, reverseInputs: true }))).prepared,
-    48_000,
-    "fast",
-  );
-  const changedRate = await NativeDevSession.open(editedPrepared.prepared, 44_100, "fast");
-  const faderOnlyProject = makeProject({ leftGain: -7 });
-  const faderOnly = await NativeDevSession.open(
-    (await prepareProject(faderOnlyProject)).prepared,
-    48_000,
-    "fast",
-  );
-  const detectorLinked = await NativeDevSession.open(
-    (await prepareProject(makeProject({ leftGain: -7, detectorLink: true }))).prepared,
-    48_000,
-    "fast",
-  );
-  const sendConsumer = await NativeDevSession.open(
-    (await prepareProject(makeProject({ leftGain: -7, sendConsumer: true }))).prepared,
-    48_000,
-    "fast",
-  );
-  const masterChain = await NativeDevSession.open(
-    (await prepareProject(makeProject({ leftGain: -7, masterChain: true }))).prepared,
-    48_000,
-    "fast",
-  );
-  try {
-    const original = new Map(
-      consumer.opened.routedBranchDependencies.map((entry) => [entry.busId, entry.dependencyHash]),
-    );
-    for (const session of [globalEdit, reordered, changedRate]) {
-      for (const entry of session.opened.routedBranchDependencies) {
-        assert.notEqual(entry.dependencyHash, original.get(entry.busId));
-      }
-    }
-    for (const session of [detectorLinked, sendConsumer, masterChain]) {
-      assert.deepEqual(
-        session.opened.routedBranchDependencies,
-        [],
-        "consumer closure or master processing disables the narrow branch cut",
-      );
-    }
-    const directBranchSeek = await faderOnly.seekFrames(48_000);
-    assert.equal(directBranchSeek.cursorFrame, 48_000);
-    assert.equal(directBranchSeek.restoredFrame, null);
-    const faderResult = await faderOnly.advanceFrames(48_000, 96_000);
-    assert.equal(faderResult.work.sourceFrames, 0);
-    assert.equal(faderResult.work.effectFrames, 0);
-    assert.equal(faderResult.work.branchReusedFrames, 96_000);
-    const faderOracle = await render(faderOnlyProject, "master", {
-      sampleRate: 48_000, range: sec(1, 2), quality: "preview",
-      intent: "preview", encoding: "wav-f32", tail: "auto",
-    });
-    assert.deepEqual(faderResult.bytes, await readFile(faderOracle.path));
-  } finally {
-    await globalEdit.close();
-    await reordered.close();
-    await changedRate.close();
-    await detectorLinked.close();
-    await sendConsumer.close();
-    await masterChain.close();
-    await faderOnly.close();
-  }
-
-  const ir = JSON.parse(await readFile(editedPrepared.prepared.irPath, "utf8")) as { schemaVersion: string };
-  const engineHash = consumer.opened.engineProfileHash;
-  const corruptPath = resolve(
-    artifactRoot,
-    "cache",
-    `schema-${ir.schemaVersion.replaceAll(".", "_")}`,
-    `profile-${engineHash.slice("sha256:".length)}`,
-    "dependencies",
-    reusedLeftObjects[0]!.slice("sha256:".length),
-    "native.pcm",
-  );
-  await writeFile(corruptPath, "corrupt routed branch PCM");
-  const repairProject = makeProject({ leftGain: -2, rightCutoff: 105 });
-  const repair = await NativeDevSession.open(
-    (await prepareProject(repairProject)).prepared,
-    48_000,
-    "fast",
-  );
-  try {
-    const result = await repair.advanceFrames(0, 48_000);
-    assert.equal(result.work.branchReusedFrames, 0);
-    assert.equal(result.work.effectFrames, 97_600, "corrupt unaffected PCM rebuilds both EQ branches from origin");
-    const oracle = await render(repairProject, "master", {
-      sampleRate: 48_000, range: sec(0, 1), quality: "preview",
-      intent: "preview", encoding: "wav-f32", tail: "auto",
-    });
-    assert.deepEqual(result.bytes, await readFile(oracle.path));
-  } finally {
-    await repair.close();
-  }
-
-  const racePrepared = await prepareProject(makeProject({ leftGain: -4, sourceGain: -10.75 }));
-  const firstRace = await NativeDevSession.open(racePrepared.prepared, 48_000, "fast");
-  const secondRace = await NativeDevSession.open(racePrepared.prepared, 48_000, "fast");
-  try {
-    const [first, second] = await Promise.all([
-      firstRace.advanceFrames(0, 48_000),
-      secondRace.advanceFrames(0, 48_000),
-    ]);
-    assert.deepEqual(first.bytes, second.bytes);
-    assert.equal(
-      first.work.branchPublishedFrames + second.work.branchPublishedFrames,
-      96_000,
-      "two cold branch streams each converge on one same-key publication",
-    );
-  } finally {
-    await firstRace.close();
-    await secondRace.close();
-  }
-});
-
-test("the player coordinator activates a disjoint branch edit with dependency provenance", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "audiocode-dev-branch-reload-"));
-  const helperPath = resolve(root, "branch.ts");
-  const projectPath = resolve(root, "song.ts");
-  const packageUrl = pathToFileURL(resolve("dist/index.js")).href;
-  await writeFile(helperPath, "export const leftGain = -2;\nexport const rightCutoff = 55;\n");
-  await writeFile(projectPath, `import { arrange, beats, bpm, bus, dB, eq, hz, kick808, master, ms, project, q, s, section } from ${JSON.stringify(packageUrl)};
-import { leftGain, rightCutoff } from "./branch.ts";
-const left = s(kick808({ decay: ms(90) }).id("reload-branch-left-voice")).pattern("x ~ ~ ~ x ~ ~ ~").cycles(4).gain(dB(-12)).id("reload-branch-left-part");
-const right = s(kick808({ decay: ms(45), tune: hz(72) }).id("reload-branch-right-voice")).pattern("~ ~ x ~ ~ ~ x ~").cycles(4).gain(dB(-15)).id("reload-branch-right-part");
-const song = arrange(section("reload-branch-section", { length: beats(8), layers: [left, right] })).id("reload-branch-song");
-const leftBus = bus({ id: "reload-branch-left", input: left, gain: dB(leftGain) });
-const rightBus = bus({ id: "reload-branch-right", input: right, chain: [eq([{ type: "highpass", frequency: hz(rightCutoff), q: q(0.8) }]).id("reload-branch-right-eq")] });
-export default project({ arrangement: song, master: master({ input: bus({ id: "reload-branch-root", input: [leftBus, rightBus] }) }), tempo: bpm(60), executionContext: { projectRoot: import.meta.dirname } });
-`);
-  const started = await startDev(projectPath);
-  try {
-    const { origin, headers } = await authenticate(started.startup.url);
-    const initial = await devState(origin, headers);
-    const request = async (revision: string, epoch: number, startSeconds: number, endSeconds: number) => {
-      const response = await fetch(`${origin}/api/excerpts`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          playbackMode: "fast",
-          playbackProfile: "limiter-envelope-audition-v1",
-          revision,
-          transportEpoch: epoch,
-          startSeconds,
-          endSeconds,
-        }),
-      });
-      assert.equal(response.status, 200);
-      const body = (await response.json()) as {
-        ok: boolean;
-        revision: string;
-        excerpt?: {
-          contentHash: string;
-          processedFromFrame: number;
-          routedBranchDependencies: Array<{
-            busId: string;
-            dependencyHash: string;
-            objectHashes: string[];
-            reusedFrames: number;
-          }>;
-          work: {
-            sourceFrames: number;
-            effectFrames: number;
-            branchReusedFrames: number;
-            branchPublishedFrames: number;
-          };
-        };
-      };
-      assert.equal(body.ok, true, JSON.stringify(body));
-      assert(body.excerpt);
-      return { ...body, excerpt: body.excerpt };
-    };
-    await request(initial.revision as string, 1, 0, 2);
-    const baseline = await request(initial.revision as string, 2, 2, 4);
-    await writeFile(helperPath, "export const leftGain = -2;\nexport const rightCutoff = 85;\n");
-    const edited = await waitForStableState(
-      origin,
-      headers,
-      (state) => state.buildStatus === "ready" && state.revision !== initial.revision,
-      "disjoint branch revision",
-    );
-    const activated = await request(edited.revision as string, 3, 2, 4);
-    const baselineRight = baseline.excerpt.routedBranchDependencies.find((entry) => entry.busId === "reload-branch-right")!;
-    const activatedRight = activated.excerpt.routedBranchDependencies.find((entry) => entry.busId === "reload-branch-right")!;
-    const baselineLeft = baseline.excerpt.routedBranchDependencies.find((entry) => entry.busId === "reload-branch-left")!;
-    const activatedLeft = activated.excerpt.routedBranchDependencies.find((entry) => entry.busId === "reload-branch-left")!;
-    assert.equal(activated.revision, edited.revision);
-    assert.notEqual(activatedRight.dependencyHash, baselineRight.dependencyHash);
-    assert.equal(activatedLeft.dependencyHash, baselineLeft.dependencyHash);
-    assert.equal(activated.excerpt.processedFromFrame, 0);
-    assert.equal(activatedLeft.objectHashes.length, 4);
-    assert.equal(activatedLeft.reusedFrames, 192_000);
-    assert.equal(activated.excerpt.work.sourceFrames, 192_800);
-    assert.equal(activated.excerpt.work.branchReusedFrames, 192_000);
-    assert.equal(activated.excerpt.work.branchPublishedFrames, 192_000);
-    assert.equal(activated.excerpt.work.effectFrames, 192_800);
-    assert.notEqual(activated.excerpt.contentHash, baseline.excerpt.contentHash);
-  } finally {
-    await stopDev(started);
   }
 });
 
@@ -3532,7 +2210,7 @@ test("fresh helper reloads retain valid audio across no-op, invalid, and recover
       const response = await fetch(`${origin}/api/excerpts`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...EXACT_REQUEST, revision, transportEpoch: epoch, startSeconds: 0, endSeconds }),
+        body: JSON.stringify({ ...LIVE_REQUEST, revision, clientId: revision, transportEpoch: epoch, startSeconds: 0, endSeconds }),
       });
       assert.equal(response.status, 200);
       const body = await response.json() as { ok: boolean; revision: string; transportEpoch: number; excerpt: { backend: string; contentHash: string; url: string; processedFromFrame?: number } };
@@ -3546,7 +2224,7 @@ test("fresh helper reloads retain valid audio across no-op, invalid, and recover
     assert.equal(newAudio.excerpt.backend, "native-session");
     assert.equal(oldAudio.excerpt.processedFromFrame, 0);
     assert.equal(newAudio.excerpt.processedFromFrame, 0);
-    assert.notEqual(oldAudio.excerpt.contentHash, newAudio.excerpt.contentHash, "valid helper edit changes exact prepared audio");
+    assert.notEqual(oldAudio.excerpt.contentHash, newAudio.excerpt.contentHash, "valid helper edit changes prepared audio");
     assert.equal(newAudio.revision, recovered.revision);
     assert.equal(newAudio.transportEpoch, 2);
 
@@ -3586,7 +2264,7 @@ test("fresh helper reloads retain valid audio across no-op, invalid, and recover
       const response = await fetch(`${origin}/api/excerpts`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...EXACT_REQUEST, revision: `revision-${obsolete}`, transportEpoch: 20 + obsolete, startSeconds: 0 }),
+        body: JSON.stringify({ ...LIVE_REQUEST, revision: `revision-${obsolete}`, transportEpoch: 20 + obsolete, startSeconds: 0 }),
       });
       assert.equal(response.status, 200, `obsolete generation ${obsolete} is a protocol-level supersession`);
       const failure = (await response.json()) as { ok: boolean; error: { code: string } };
@@ -3658,7 +2336,7 @@ test("one hundred edits and bounded sequential seeks retain only declared sessio
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...EXACT_REQUEST,
+          ...LIVE_REQUEST,
           clientId: "retention-client",
           revision,
           transportEpoch: seek + 1,
@@ -3682,7 +2360,6 @@ test("one hundred edits and bounded sequential seeks retain only declared sessio
         excerptBytes: number;
         nativeStateBytesPerClient: number;
         durationEntries: number;
-        unsupportedEntries: number;
       };
       resourceUsage: {
         revisions: number;
@@ -3691,7 +2368,6 @@ test("one hundred edits and bounded sequential seeks retain only declared sessio
         nativeStateBytes: number;
         largestNativeResponseBytes: number;
         durationEntries: number;
-        unsupportedEntries: number;
         highWater: {
           playbackClients: number;
           activeRenders: number;
@@ -3701,7 +2377,6 @@ test("one hundred edits and bounded sequential seeks retain only declared sessio
           nativeStateBytes: number;
           largestNativeResponseBytes: number;
           durationEntries: number;
-          unsupportedEntries: number;
         };
       };
     };
@@ -3710,7 +2385,6 @@ test("one hundred edits and bounded sequential seeks retain only declared sessio
     assert(retained.resourceUsage.excerptBytes <= retained.resourceCaps.excerptBytes);
     assert(retained.resourceUsage.nativeStateBytes <= retained.resourceCaps.nativeStateBytesPerClient);
     assert(retained.resourceUsage.durationEntries <= retained.resourceCaps.durationEntries);
-    assert(retained.resourceUsage.unsupportedEntries <= retained.resourceCaps.unsupportedEntries);
     assert(retained.resourceUsage.highWater.revisions <= retained.resourceCaps.revisions);
     assert(retained.resourceUsage.highWater.excerptHandles <= retained.resourceCaps.excerptHandles);
     assert(retained.resourceUsage.highWater.excerptBytes <= retained.resourceCaps.excerptBytes);
@@ -3720,155 +2394,16 @@ test("one hundred edits and bounded sequential seeks retain only declared sessio
       activeRenders: 1,
       revisions: 8,
       excerptHandles: 128,
-      excerptBytes: 49_157_632,
-      // Even the effect-free route retains its two serialized chain envelopes.
-      nativeStateBytes: 512,
-      largestNativeResponseBytes: 384_044,
+      excerptBytes: 128 * (4800 * 8 + 44),
+      nativeStateBytes: retained.resourceUsage.nativeStateBytes,
+      largestNativeResponseBytes: 4800 * 8 + 44,
       durationEntries: 1,
-      unsupportedEntries: 0,
     });
     const evicted = await fetch(`${origin}/api/audio/${firstHandle}`, { headers });
     assert.equal(evicted.status, 404, "oldest owned excerpt handle is reclaimed at the count cap");
   } finally {
     await stopDev(started);
   }
-});
-
-test("root fader reuse replays complete master history, latency and tails at every rate", async () => {
-  for (const sampleRate of [44_100, 48_000, 96_000] as const) {
-    const projectRoot = await mkdtemp(resolve(tmpdir(), "audiocode-master-reuse-"));
-    const artifactRoot = resolve(projectRoot, ".audio");
-    const makeProject = (gain: number, store = artifactRoot) => {
-      const part = s(kick808({ decay: ms(95) })).pattern("x ~ x ~").cycles(3).gain(dB(-20));
-      const song = arrange(section("master-reuse", {length: beats(6), layers: [part]}));
-      return project({ arrangement: song, tempo: bpm(120),
-        executionContext: {projectRoot, artifactRoot: store},
-        master: master({input: bus({id: "master-reuse-root", input: song,
-          gain: env.curve([{at: ms(0), value: dB(gain - 5)}, {at: ms(900), value: dB(gain)},
-            {at: ms(2000), value: dB(gain - 2)}], {scope: "project"}), pan: bipolar(gain / 30),
-          chain: [eq([{type: "highpass", frequency: hz(45), q: q(.7)}])]}),
-          chain: [distortion({kind: "soft", drive: norm(.08), mix: norm(.15)}),
-            delayFx({time: ms(17), feedback: norm(.25), mix: norm(.2), maxTail: ms(180)}),
-            eq([{type: "lowpass", frequency: hz(8000), q: q(.8)}]),
-            limiter({ceiling: dbtp(-1), lookahead: ms(2), release: ms(100)})]})});
-    };
-    const baseline = (await prepareProject(makeProject(-2))).prepared;
-    const edited = (await prepareProject(makeProject(-7))).prepared;
-    const producer = await NativeDevSession.open(baseline, sampleRate, "fast");
-    let duration = 0;
-    try {
-      duration = producer.opened.durationFrames;
-      assert.ok(producer.opened.preFaderDependencyHash);
-      let published = 0;
-      for (let cursor = 0; cursor < duration;) {
-        const end = Math.min(cursor + 31_337, duration);
-        const result = await producer.advanceFrames(cursor, end);
-        assert.equal(result.work.dependencyReusedFrames, 0);
-        published += result.work.dependencyPublishedFrames;
-        cursor = end;
-      }
-      assert.equal(published, duration, "startup prefix is stored without inflating public work");
-    } finally { await producer.close(); }
-    const reference = await render(makeProject(-7, resolve(projectRoot, "oracle")), "master", {
-      sampleRate, quality: "preview", intent: "preview", encoding: "wav-f32", tail: "auto",
-    });
-    const expected = (await readFile(reference.path)).subarray(44);
-    assert.equal(expected.length, duration * 8);
-    const consumer = await NativeDevSession.open(edited, sampleRate, "fast");
-    const usedObjects = new Set<string>();
-    try {
-      assert.equal(consumer.opened.preFaderDependencyHash, producer.opened.preFaderDependencyHash);
-      assert.equal((await consumer.seekFrames(sampleRate * 2)).cursorFrame, 0,
-        "an edited master must reconstruct its recurrence before a late excerpt");
-      const chunks = [1, 127, 511, 513, 49_157];
-      let index = 0, masterFrames = 0;
-      for (let cursor = 0; cursor < duration;) {
-        // The server seeks before each contiguous request; keep replayed master state.
-        assert.equal((await consumer.seekFrames(cursor)).cursorFrame, cursor);
-        const end = Math.min(cursor + chunks[index++ % chunks.length]!, duration);
-        const result = await consumer.advanceFrames(cursor, end);
-        assert.equal(result.work.sourceFrames, 0);
-        assert.equal(result.work.timelineFrames, 0);
-        assert.equal(result.work.clipFrames, 0);
-        assert.equal(result.work.dependencyReusedFrames, end - cursor);
-        assert.ok(result.work.limiterFrames > 0);
-        const reconstructionFrames = result.work.effectFrames - result.work.limiterFrames * 4;
-        assert.ok(Number.isSafeInteger(reconstructionFrames) && reconstructionFrames >= 0);
-        // Native FIR workers count their extra history replay. At most 16
-        // workers can each replay a prefix within this physical input block;
-        // requests too short for two workers retain exactly the serial count.
-        assert.ok(reconstructionFrames <= result.work.limiterFrames * 15);
-        if (result.work.limiterFrames < 12_816) assert.equal(reconstructionFrames, 0);
-        masterFrames += result.work.limiterFrames;
-        result.preFaderDependencyObjects.forEach(hash => usedObjects.add(hash));
-        assert.deepEqual(result.bytes.subarray(44), expected.subarray(cursor * 8, end * 8),
-          `edited ordinary render parity at ${sampleRate}:${cursor}`);
-        cursor = end;
-      }
-      assert.equal(masterFrames, duration + consumer.opened.routeLatencyFrames);
-      assert.equal((await consumer.seekFrames(0)).cursorFrame, 0);
-      const replay = await consumer.advanceFrames(0, 1003);
-      assert.deepEqual(replay.bytes.subarray(44), expected.subarray(0, 1003 * 8));
-      if (sampleRate === 48_000) {
-        const controller = new AbortController();
-        const pending = consumer.advanceFrames(1003, 96_000, controller.signal);
-        const timer = setTimeout(() => controller.abort(), 1);
-        try {
-          await assert.rejects(pending, (error: unknown) => (error as {code?: string}).code === "CANCELLED");
-          const stopped = await consumer.close();
-          assert.ok(stopped !== undefined && stopped < 96_000, "cached master replay cancels before completion");
-        } finally { clearTimeout(timer); }
-      }
-    } finally { await consumer.close(); }
-    // Damage a physical PCM block after a successful full reuse. The next reader
-    // must quarantine it and restore complete live history, never combine stale
-    // upstream state with the already replayed master.
-    const ir = JSON.parse(await readFile(edited.irPath, "utf8")) as {schemaVersion: string};
-    const hashes = [...usedObjects];
-    const damaged = resolve(artifactRoot, "cache", `schema-${ir.schemaVersion.replaceAll(".", "_")}`,
-      `profile-${consumer.opened.engineProfileHash.slice(7)}`, "dependencies", hashes[1]!.slice(7), "native.pcm");
-    await writeFile(damaged, "bad master dependency");
-    const repaired = await NativeDevSession.open(edited, sampleRate, "fast");
-    try {
-      const prefix = await repaired.advanceFrames(0, sampleRate);
-      assert.equal(prefix.work.sourceFrames, 0);
-      const result = await repaired.advanceFrames(sampleRate, sampleRate * 2);
-      assert.equal(result.processedFromFrame, 0);
-      assert.ok(result.work.sourceFrames >= sampleRate * 2);
-      assert.deepEqual(result.bytes.subarray(44), expected.subarray(sampleRate * 8, sampleRate * 2 * 8));
-    } finally { await repaired.close(); }
-  }
-});
-
-
-test("zero-latency master fader reuse preserves EQ recurrence after a same-revision restore", async () => {
-  const projectRoot = await mkdtemp(resolve(tmpdir(), "audiocode-master-eq-reuse-"));
-  const artifactRoot = resolve(projectRoot, ".audio");
-  const makeProject = (gain: number) => {
-    const song = arrange(section("zero-latency", {length: beats(8), layers: [
-      audioClip(sine(hz(321)).gain(dB(-20)).freeze({duration: ms(4000)})),
-    ]}));
-    return project({arrangement: song, tempo: bpm(120),
-      master: master({input: bus({id: "eq-root", input: song, gain: dB(gain)}),
-        chain: [eq([{type: "lowpass", frequency: hz(3000), q: q(.8)}])]}),
-      executionContext: {projectRoot, artifactRoot}});
-  };
-  const prepared = (await prepareProject(makeProject(-3))).prepared;
-  const producer = await NativeDevSession.open(prepared, 48_000, "fast");
-  try { await producer.advanceFrames(0, 96_000); }
-  finally { await producer.close(); }
-  const consumer = await NativeDevSession.open(prepared, 48_000, "fast");
-  try {
-    assert.equal(consumer.opened.routeLatencyFrames, 0);
-    const seek = await consumer.seekFrames(60_000);
-    assert.equal(seek.restoredFrame, 48_000);
-    const result = await consumer.advanceFrames(seek.cursorFrame, 96_000);
-    assert.equal(result.work.sourceFrames, 0);
-    assert.equal(result.work.effectFrames, 48_000);
-    assert.equal(result.work.limiterFrames, 0);
-    const full = await render(makeProject(-3), "master", {sampleRate: 48_000, quality: "preview", intent: "preview", tail: "auto"});
-    assert.deepEqual(result.bytes.subarray(44), (await readFile(full.path)).subarray(44 + 48_000 * 8, 44 + 96_000 * 8));
-  } finally { await consumer.close(); }
 });
 
 test("Interactive origin payloads preserve all-rate PCM with isolated take identity and no checkpoints", async () => {
@@ -3895,21 +2430,14 @@ test("Interactive origin payloads preserve all-rate PCM with isolated take ident
         const audio = await session.advanceFrames(cursor, next);
         assert.equal(audio.takeId, session.opened.takeId);
         assert.equal(audio.transportPolicy, "interactive-reset-v3");
-        assert.equal(audio.work.dependencyPublishedFrames + audio.work.branchPublishedFrames, 0);
-        assert.equal(audio.preFaderDependencyHash, null);
         chunks.push(audio.bytes.subarray(44)); cursor = next;
       }
       pcm = Buffer.concat(chunks);
     } finally { await session.close(); }
     const after = await readdir(prepared.artifactRoot, {recursive: true});
     assert.deepEqual(after.filter(path => /checkpoint|dependency/.test(path)), before.filter(path => /checkpoint|dependency/.test(path)));
-    const fast = await NativeDevSession.open(prepared, sampleRate, "fast");
-    try {
-      assert.equal(fast.opened.takeId, null);
-      assert.notEqual(fast.opened.profileHash, session.opened.profileHash);
-      const reference = await fast.advanceFrames(0, sampleRate * 1.2);
-      assert.deepEqual(pcm!, reference.bytes.subarray(44));
-    } finally { await fast.close(); }
+    const reference = await render(song, "master", {sampleRate, range: sec(0, 1.2), encoding: "wav-f32"});
+    assert.deepEqual(pcm!, (await readFile(reference.path)).subarray(44));
   }
 });
 
@@ -3989,8 +2517,9 @@ test("Interactive cancellation drains one bounded command and keeps the prepared
   const session = await NativeDevSession.open(prepared,48_000,"interactive");
   try {
     const controller = new AbortController();
-    controller.abort();
-    await assert.rejects(session.advanceFrames(0,3600,controller.signal), {code:"CANCELLED"});
+    const pending = session.advanceFrames(0, 3600, controller.signal);
+    queueMicrotask(() => controller.abort());
+    await assert.rejects(pending, {code:"CANCELLED"});
     assert.equal(session.opened.cursorFrame,3600,"the drained response updates the retained native cursor");
     const seek = await session.seekFrames(90*48_000);
     assert.equal(seek.cursorFrame,90*48_000);

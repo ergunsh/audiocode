@@ -8,7 +8,6 @@ use crate::audio::buffer::{AudioBlock, BLOCK_SIZE, DecodedAudio};
 use crate::error::{EngineError, Result};
 use crate::ir::plan::ExecutionPlan;
 use crate::render::audit;
-use crate::render::checkpoint;
 
 #[cfg(test)]
 use std::sync::Mutex;
@@ -30,7 +29,6 @@ pub(crate) struct RetainedGraphExecution {
     sample_rate: u32,
     source_active_end_frame: usize,
     cursor: usize,
-    initialized_frame: usize,
 }
 
 impl RetainedGraphExecution {
@@ -47,7 +45,6 @@ impl RetainedGraphExecution {
             sample_rate,
             source_active_end_frame,
             cursor: 0,
-            initialized_frame: 0,
         };
         execution.initialize(0)?;
         Ok(execution)
@@ -69,7 +66,6 @@ impl RetainedGraphExecution {
             block.clear(BLOCK_SIZE);
         }
         self.cursor = frame;
-        self.initialized_frame = frame;
         Ok(())
     }
 
@@ -88,10 +84,6 @@ impl RetainedGraphExecution {
         self.cursor
     }
 
-    pub(crate) fn target_structural_hash(&self) -> &str {
-        &self.plan.nodes[self.plan.root_index].ir.structural_hash
-    }
-
     pub(crate) fn prepared_state_bytes_bound(&self) -> Result<usize> {
         self.processors
             .iter()
@@ -103,46 +95,6 @@ impl RetainedGraphExecution {
                         EngineError::new("RESOURCE_LIMIT", "prepared graph state is too large")
                     })
             })
-    }
-
-    pub(crate) fn checkpoint_state_bytes_bound(&self) -> Result<usize> {
-        if self.cursor != 0 {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "graph state admission requires a fresh executor",
-            ));
-        }
-        let state: serde_json::Value =
-            serde_json::from_slice(&self.capture_complete_checkpoint(0)?)?;
-        checkpoint::fixed_shape_state_bytes_bound(&state)
-    }
-
-    pub(crate) fn capture_complete_checkpoint(&self, frame: usize) -> Result<Vec<u8>> {
-        if self.initialized_frame != 0 {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "initialized graph history is not an Exact/Fast checkpoint",
-            ));
-        }
-        if frame != self.cursor {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "graph checkpoint frame differs from its execution cursor",
-            ));
-        }
-        checkpoint::capture_complete_graph(&self.plan, &self.processors, frame)
-    }
-
-    pub(crate) fn restore_complete_checkpoint(&mut self, bytes: &[u8], frame: usize) -> Result<()> {
-        if self.cursor != 0 {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "complete graph restore requires a fresh execution",
-            ));
-        }
-        checkpoint::restore_complete_graph(&self.plan, &mut self.processors, bytes, frame)?;
-        self.cursor = frame;
-        Ok(())
     }
 
     pub(crate) fn advance(&mut self, frames: usize) -> Result<DecodedAudio> {
@@ -292,10 +244,7 @@ mod tests {
             "checkpoint-delay-project.ir.json",
         ] {
             let mut retained = execution(fixture);
-            assert!(
-                retained.capture_complete_checkpoint(0).unwrap().len()
-                    <= retained.prepared_state_bytes_bound().unwrap()
-            );
+            assert!(retained.prepared_state_bytes_bound().unwrap() > 0);
             let addresses = retained
                 .buffers
                 .iter()
@@ -305,15 +254,6 @@ mod tests {
                 retained.advance(1031).unwrap();
                 retained.initialize(anchor).unwrap();
                 assert_eq!(retained.cursor(), anchor);
-                if anchor != 0 {
-                    assert_eq!(
-                        retained
-                            .capture_complete_checkpoint(anchor)
-                            .unwrap_err()
-                            .code,
-                        "INVALID_CHECKPOINT"
-                    );
-                }
                 let mut fresh = execution(fixture);
                 fresh.initialize(anchor).unwrap();
                 let expected = fresh.advance(2049).unwrap();

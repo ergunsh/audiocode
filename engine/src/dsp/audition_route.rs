@@ -10,15 +10,13 @@ use crate::dsp::audition_gain::AuditionGain;
 use crate::dsp::audition_solo::{SourceContribution, has_selection, mix_sources};
 use crate::dsp::audition_source::{MixKind, MixTarget};
 use crate::dsp::duck::DuckProcessor;
-use crate::dsp::processor::{EffectProcessor, HistoryStorage, MAX_CHECKPOINT_STATE_BYTES};
+use crate::dsp::processor::{EffectProcessor, check_live_state};
 use crate::dsp::route_fader::RouteFader;
 use crate::dsp::width::WidthProcessor;
 use crate::dsp::{compressor, delay_effect, limiter, reverb};
 use crate::error::{EngineError, Result};
-use crate::ir::canonical::{canonical_json, sha256_prefixed};
 use crate::ir::route_control::RouteValue;
 use crate::ir::types::{BusInputIr, DuckIr, DuckSourceIr, ProjectIr, WidthIr};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +31,6 @@ pub(crate) struct RouteSourceBlock {
 
 pub(crate) struct RouteProcessBlock {
     pub(crate) root_pre_fader: DecodedAudio,
-    pub(crate) captured_pre_fader: BTreeMap<usize, DecodedAudio>,
     pub(crate) effect_frames: usize,
     pub(crate) limiter_frames: usize,
 }
@@ -73,18 +70,12 @@ pub(crate) struct RouteNodePlan {
     pub(crate) pan: RouteValue,
 }
 
-/// Canonical dependency-ordered authored bus topology. Exact whole-domain
-/// execution and retained Fast execution intentionally attach different DSP
+/// Canonical dependency-ordered authored bus topology. Offline whole-domain
+/// execution and Interactive execution intentionally attach different DSP
 /// state to this same plan.
 pub(crate) struct AuthoredRoutePlan {
     pub(crate) nodes: Vec<RouteNodePlan>,
     pub(crate) root: usize,
-}
-
-pub(crate) struct RoutedBranchDependencyPlan {
-    pub(crate) node_index: usize,
-    pub(crate) bus_id: String,
-    pub(crate) structural_hash: String,
 }
 
 pub(crate) struct RouteNodeTiming {
@@ -209,134 +200,6 @@ impl AuthoredRoutePlan {
             nodes: compiler.nodes,
             root,
         })
-    }
-
-    /// The first cross-edit branch cut is deliberately narrow: two disjoint
-    /// playable child buses, optional zero-latency EQ chains, and one
-    /// effect-free root sum. The identity is built from canonical generated IR
-    /// records selected by this compiled topology, never from source location.
-    pub(crate) fn disjoint_branch_dependencies(
-        &self,
-        project: &ProjectIr,
-        project_value: &Value,
-    ) -> Result<Vec<RoutedBranchDependencyPlan>> {
-        let root = &self.nodes[self.root];
-        if !root.chain.is_empty() || root.duck.is_some() || root.width.is_some() {
-            return Ok(vec![]);
-        }
-        let [RouteInputSource::Bus(first), RouteInputSource::Bus(second)] = root.inputs.as_slice()
-        else {
-            return Ok(vec![]);
-        };
-        if first == second {
-            return Ok(vec![]);
-        }
-        let children = [*first, *second];
-        let mut seen_patterns = BTreeSet::new();
-        for index in children {
-            let child = &self.nodes[index];
-            let [RouteInputSource::Playable(patterns)] = child.inputs.as_slice() else {
-                return Ok(vec![]);
-            };
-            if patterns.is_empty()
-                || child.duck.is_some()
-                || child.width.is_some()
-                || child.chain.iter().any(|effect_id| {
-                    !matches!(
-                        project.effects.get(effect_id),
-                        Some(crate::ir::types::EffectIr::Eq { .. })
-                    )
-                })
-                || patterns
-                    .iter()
-                    .any(|pattern| !seen_patterns.insert(pattern.clone()))
-            {
-                return Ok(vec![]);
-            }
-        }
-
-        let root_object = project_value
-            .as_object()
-            .ok_or_else(|| EngineError::new("INVALID_IR", "project dependency is not an object"))?;
-        let buses = root_object
-            .get("buses")
-            .and_then(Value::as_object)
-            .ok_or_else(|| EngineError::new("INVALID_IR", "project buses are missing"))?;
-        let effects = root_object
-            .get("effects")
-            .and_then(Value::as_object)
-            .ok_or_else(|| EngineError::new("INVALID_IR", "project effects are missing"))?;
-        let masters = root_object
-            .get("masters")
-            .and_then(Value::as_object)
-            .ok_or_else(|| EngineError::new("INVALID_IR", "project masters are missing"))?;
-        let mut source_project = project_value.clone();
-        let source_object = source_project
-            .as_object_mut()
-            .expect("project object was checked");
-        source_object.insert("buses".to_owned(), json!({}));
-        source_object.insert("effects".to_owned(), json!({}));
-        source_object.insert("masters".to_owned(), json!({}));
-        let source_structural_hash = sha256_prefixed(
-            canonical_json(&json!({
-                "kind": "routed-source-structure",
-                "version": "1",
-                "project": source_project,
-            }))?
-            .as_bytes(),
-        );
-        let root_record = buses.get(&root.bus_id).ok_or_else(|| {
-            EngineError::new("INVALID_IR", "compiled root bus dependency is missing")
-        })?;
-        let master_record = masters.get(&project.roots.master).ok_or_else(|| {
-            EngineError::new("INVALID_IR", "compiled master dependency is missing")
-        })?;
-        children
-            .into_iter()
-            .enumerate()
-            .map(|(position, node_index)| {
-                let child = &self.nodes[node_index];
-                let bus_record = buses.get(&child.bus_id).ok_or_else(|| {
-                    EngineError::new("INVALID_IR", "compiled branch bus dependency is missing")
-                })?;
-                let mut neutralized_bus = bus_record.clone();
-                let bus_object = neutralized_bus.as_object_mut().ok_or_else(|| {
-                    EngineError::new("INVALID_IR", "compiled branch bus is not an object")
-                })?;
-                bus_object.insert("gainDb".to_owned(), json!(0));
-                bus_object.insert("pan".to_owned(), json!(0));
-                let effect_records = child
-                    .chain
-                    .iter()
-                    .map(|effect_id| {
-                        effects.get(effect_id).cloned().ok_or_else(|| {
-                            EngineError::new(
-                                "INVALID_IR",
-                                "compiled branch effect dependency is missing",
-                            )
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let structural_hash = sha256_prefixed(
-                    canonical_json(&json!({
-                        "kind": "routed-branch-structure",
-                        "version": "2",
-                        "sourceStructuralHash": source_structural_hash,
-                        "rootBus": root_record,
-                        "master": master_record,
-                        "branchPosition": position,
-                        "neutralizedBranchBus": neutralized_bus,
-                        "branchEffects": effect_records,
-                    }))?
-                    .as_bytes(),
-                );
-                Ok(RoutedBranchDependencyPlan {
-                    node_index,
-                    bus_id: child.bus_id.clone(),
-                    structural_hash,
-                })
-            })
-            .collect()
     }
 
     pub(crate) fn timings(
@@ -467,15 +330,6 @@ struct StereoDelay {
     cursor: usize,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StereoDelayCheckpoint {
-    frames: usize,
-    cursor: usize,
-    left_bits: Vec<String>,
-    right_bits: Vec<String>,
-}
-
 impl StereoDelay {
     fn initialize(&mut self) {
         self.left.fill(0.0);
@@ -495,78 +349,10 @@ impl StereoDelay {
         self.left.len()
     }
 
-    fn state_bytes_bound(&self, storage: HistoryStorage) -> usize {
-        // Checkpoints encode two strings per frame, each with up to ten digits, quotes and comma.
+    fn state_bytes_bound(&self) -> usize {
         self.frames()
-            .saturating_mul(storage.stereo_frame_bytes(26))
+            .saturating_mul(size_of::<[f32; 2]>())
             .saturating_add(128)
-    }
-
-    fn checkpoint(&self) -> StereoDelayCheckpoint {
-        StereoDelayCheckpoint {
-            frames: self.frames(),
-            cursor: self.cursor,
-            left_bits: self
-                .left
-                .iter()
-                .map(|sample| sample.to_bits().to_string())
-                .collect(),
-            right_bits: self
-                .right
-                .iter()
-                .map(|sample| sample.to_bits().to_string())
-                .collect(),
-        }
-    }
-
-    fn restore_checkpoint(&mut self, state: StereoDelayCheckpoint) -> Result<()> {
-        if state.frames != self.frames()
-            || state.left_bits.len() != self.frames()
-            || state.right_bits.len() != self.frames()
-            || (state.frames == 0 && state.cursor != 0)
-            || (state.frames > 0 && state.cursor >= state.frames)
-        {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "route compensation checkpoint extent or cursor is incompatible",
-            ));
-        }
-        let parse = |bits: String| -> Result<f32> {
-            let parsed = bits.parse::<u32>().map_err(|_| {
-                EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "route compensation checkpoint sample bits are malformed",
-                )
-            })?;
-            if parsed.to_string() != bits {
-                return Err(EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "route compensation checkpoint sample bits are not canonical",
-                ));
-            }
-            let sample = f32::from_bits(parsed);
-            if !sample.is_finite() {
-                return Err(EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "route compensation checkpoint samples must be finite",
-                ));
-            }
-            Ok(sample)
-        };
-        let left = state
-            .left_bits
-            .into_iter()
-            .map(parse)
-            .collect::<Result<Vec<_>>>()?;
-        let right = state
-            .right_bits
-            .into_iter()
-            .map(parse)
-            .collect::<Result<Vec<_>>>()?;
-        self.left = left;
-        self.right = right;
-        self.cursor = state.cursor;
-        Ok(())
     }
 
     fn process(&mut self, audio: &mut DecodedAudio) {
@@ -599,77 +385,17 @@ struct RetainedDuck {
     processor: DuckProcessor,
 }
 
-enum RetainedWidth {
-    Stateful(WidthProcessor),
-    Stateless {
-        config: WidthIr,
-        processor: WidthProcessor,
-    },
-}
-
 struct RetainedBus {
     bus_id: String,
     audible: bool,
     inputs: Vec<RouteInput>,
     chain: RetainedAuditionChain,
     duck: Option<RetainedDuck>,
-    width: Option<RetainedWidth>,
+    width: Option<WidthProcessor>,
     fader: RouteFader,
     audition_gain: AuditionGain,
     latency_frames: usize,
     output_active_end: usize,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RouteInputCheckpoint {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    fader: Option<Value>,
-    index: usize,
-    source: Value,
-    compensation: StereoDelayCheckpoint,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RetainedDuckCheckpoint {
-    detector: Value,
-    program_compensation: StereoDelayCheckpoint,
-    detector_compensation: StereoDelayCheckpoint,
-    processor: Value,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RetainedWidthCheckpoint {
-    kind: String,
-    config: Option<Value>,
-    state: Option<Value>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RetainedBusCheckpoint {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    fader: Option<Value>,
-    index: usize,
-    bus_id: String,
-    latency_frames: usize,
-    output_active_end: usize,
-    inputs: Vec<RouteInputCheckpoint>,
-    chain: Value,
-    duck: Option<RetainedDuckCheckpoint>,
-    width: Option<RetainedWidthCheckpoint>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RouteCheckpoint {
-    kind: String,
-    version: String,
-    frame: usize,
-    root: usize,
-    nodes: Vec<RetainedBusCheckpoint>,
 }
 
 struct RenderedBus {
@@ -695,7 +421,6 @@ pub(crate) struct RetainedAuditionRoute {
     root: usize,
     state_bytes_bound: usize,
     workspace_bytes_bound: usize,
-    limiter_count: usize,
 }
 
 fn empty(sample_rate: u32, frames: usize) -> DecodedAudio {
@@ -804,16 +529,6 @@ fn detector_identity(detector: &RouteDuckDetector) -> Value {
     }
 }
 
-fn width_identity(width: &WidthIr) -> Value {
-    json!({
-        "amountBits": width.amount.state_identity(),
-        "monoBelowHzBits": width
-            .mono_below_hz
-            .as_option()
-            .map(|value| value.to_bits().to_string()),
-    })
-}
-
 impl RetainedAuditionRoute {
     /// The caller has proved equality of the complete native IR except bus
     /// gain/pan. Check owner correspondence again before capturing transitions.
@@ -892,11 +607,8 @@ impl RetainedAuditionRoute {
                 duck.detector_compensation.initialize();
                 duck.processor.initialize(frame)?;
             }
-            match &mut node.width {
-                Some(
-                    RetainedWidth::Stateful(processor) | RetainedWidth::Stateless { processor, .. },
-                ) => processor.initialize(frame)?,
-                None => {}
+            if let Some(processor) = &mut node.width {
+                processor.initialize(frame)?;
             }
         }
         Ok(())
@@ -913,7 +625,7 @@ impl RetainedAuditionRoute {
     ) -> Result<Self> {
         let plan = AuthoredRoutePlan::compile(project, root_bus)?;
         let timings = plan.timings(project, sample_rate, source_duration_frames, tempo_bpm)?;
-        // Canonical node order is retained for checkpoints and fan-in. Only
+        // Canonical node order is retained for fan-in. Only
         // execution groups change; detector edges are real dependencies too.
         let mut levels = Vec::with_capacity(plan.nodes.len());
         for node in &plan.nodes {
@@ -957,7 +669,7 @@ impl RetainedAuditionRoute {
             if planned.inputs.is_empty() {
                 return Err(EngineError::new(
                     "UNSUPPORTED_DEV_SESSION",
-                    "Fast retained arrangement buses require at least one input",
+                    "Interactive arrangement buses require at least one input",
                 ));
             }
             let mut inputs = Vec::with_capacity(planned.inputs.len());
@@ -1030,25 +742,11 @@ impl RetainedAuditionRoute {
             } else {
                 None
             };
-            let width = match &planned.width {
-                Some(config)
-                    if config.mono_below_hz.as_option().is_some()
-                        || super::stochastic_control::contains(&serde_json::to_value(
-                            &config.amount,
-                        )?) =>
-                {
-                    Some(RetainedWidth::Stateful(WidthProcessor::new_seeded(
-                        seed,
-                        config,
-                        sample_rate,
-                    )?))
-                }
-                Some(config) => Some(RetainedWidth::Stateless {
-                    config: config.clone(),
-                    processor: WidthProcessor::new_seeded(seed, config, sample_rate)?,
-                }),
-                None => None,
-            };
+            let width = planned
+                .width
+                .as_ref()
+                .map(|config| WidthProcessor::new_seeded(seed, config, sample_rate))
+                .transpose()?;
             nodes.push(RetainedBus {
                 bus_id: planned.bus_id.clone(),
                 audible: true,
@@ -1062,9 +760,7 @@ impl RetainedAuditionRoute {
                 output_active_end: timing.output_active_end,
             });
         }
-        let limiter_count = nodes.iter().map(|node| node.chain.limiter_count()).sum();
         let workspace_before_controls = workspace_bytes;
-        let storage = HistoryStorage::for_audition(reservation.as_deref());
         let state_bytes_bound = nodes.iter().try_fold(256_usize, |total, node| {
             let mut controls = node.fader.state_bytes_bound()?;
             for input in &node.inputs {
@@ -1076,10 +772,7 @@ impl RetainedAuditionRoute {
                     )?;
                 }
             }
-            if let Some(
-                RetainedWidth::Stateful(p) | RetainedWidth::Stateless { processor: p, .. },
-            ) = &node.width
-            {
+            if let Some(p) = &node.width {
                 controls = checked_add(
                     controls,
                     p.control_state_bytes_bound()?,
@@ -1100,7 +793,7 @@ impl RetainedAuditionRoute {
                     sum,
                     input
                         .compensation
-                        .state_bytes_bound(storage)
+                        .state_bytes_bound()
                         .saturating_add(serde_json::to_vec(&input_identity(&input.source))?.len())
                         .saturating_add(64),
                     "audition state is too large",
@@ -1108,8 +801,8 @@ impl RetainedAuditionRoute {
             })?;
             let duck = node.duck.as_ref().map_or(0, |duck| {
                 duck.program_compensation
-                    .state_bytes_bound(storage)
-                    .saturating_add(duck.detector_compensation.state_bytes_bound(storage))
+                    .state_bytes_bound()
+                    .saturating_add(duck.detector_compensation.state_bytes_bound())
                     .saturating_add(DUCK_STATE_BYTES_BOUND)
             });
             let width = if node.width.is_some() {
@@ -1147,12 +840,7 @@ impl RetainedAuditionRoute {
         if let Some(reservation) = &mut reservation {
             reservation.reserve(workspace_bytes - workspace_before_controls)?;
         }
-        if state_bytes_bound > MAX_CHECKPOINT_STATE_BYTES {
-            return Err(EngineError::new(
-                "RESOURCE_LIMIT",
-                "audition route state exceeds 16 MiB",
-            ));
-        }
+        check_live_state(state_bytes_bound, "audition route state")?;
         if plan.nodes.iter().any(|node| !node.chain.is_empty())
             && crate::render::workers::count() > 1
         {
@@ -1176,7 +864,6 @@ impl RetainedAuditionRoute {
             root: plan.root,
             state_bytes_bound,
             workspace_bytes_bound: workspace_bytes,
-            limiter_count,
         };
         route.initialize(0)?;
         Ok(route)
@@ -1198,10 +885,6 @@ impl RetainedAuditionRoute {
         self.state_bytes_bound
     }
 
-    pub(crate) fn limiter_count(&self) -> usize {
-        self.limiter_count
-    }
-
     pub(crate) fn retained_frames(&self) -> usize {
         self.nodes
             .iter()
@@ -1214,143 +897,6 @@ impl RetainedAuditionRoute {
             .iter()
             .map(|node| node.chain.limiter_retained_frames())
             .sum()
-    }
-
-    pub(crate) fn checkpoint(&self, frame: usize) -> Value {
-        json!({
-            "kind": "retained-audition-route",
-            "version": "1",
-            "frame": frame,
-            "root": self.root,
-            "nodes": self.nodes.iter().enumerate().map(|(index, node)| RetainedBusCheckpoint {
-                fader: node.fader.stochastic_checkpoint(),
-                index,
-                bus_id: node.bus_id.clone(),
-                latency_frames: node.latency_frames,
-                output_active_end: node.output_active_end,
-                inputs: node.inputs.iter().enumerate().map(|(index, input)| RouteInputCheckpoint {
-                    fader: input.send_level.as_ref().and_then(|(fader,_)| fader.stochastic_checkpoint()),
-                    index,
-                    source: input_identity(&input.source),
-                    compensation: input.compensation.checkpoint(),
-                }).collect(),
-                chain: node.chain.checkpoint(frame),
-                duck: node.duck.as_ref().map(|duck| RetainedDuckCheckpoint {
-                    detector: detector_identity(&duck.detector),
-                    program_compensation: duck.program_compensation.checkpoint(),
-                    detector_compensation: duck.detector_compensation.checkpoint(),
-                    processor: duck.processor.checkpoint(),
-                }),
-                width: node.width.as_ref().map(|width| match width {
-                    RetainedWidth::Stateful(processor) => RetainedWidthCheckpoint {
-                        kind: "stateful".to_owned(),
-                        config: None,
-                        state: Some(processor.checkpoint()),
-                    },
-                    RetainedWidth::Stateless {config, ..} => RetainedWidthCheckpoint {
-                        kind: "stateless".to_owned(),
-                        config: Some(width_identity(config)),
-                        state: None,
-                    },
-                }),
-            }).collect::<Vec<_>>(),
-        })
-    }
-
-    pub(crate) fn restore_checkpoint(&mut self, value: &Value, frame: usize) -> Result<()> {
-        let state: RouteCheckpoint = serde_json::from_value(value.clone()).map_err(|_| {
-            EngineError::new(
-                "INVALID_CHECKPOINT",
-                "audition route checkpoint state is malformed",
-            )
-        })?;
-        if state.kind != "retained-audition-route"
-            || state.version != "1"
-            || state.frame != frame
-            || state.root != self.root
-            || state.nodes.len() != self.nodes.len()
-        {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "audition route checkpoint identity or topology is incompatible",
-            ));
-        }
-        for (index, (node, checkpoint)) in self.nodes.iter_mut().zip(state.nodes).enumerate() {
-            if checkpoint.index != index
-                || checkpoint.bus_id != node.bus_id
-                || checkpoint.latency_frames != node.latency_frames
-                || checkpoint.output_active_end != node.output_active_end
-                || checkpoint.inputs.len() != node.inputs.len()
-                || checkpoint.duck.is_some() != node.duck.is_some()
-                || checkpoint.width.is_some() != node.width.is_some()
-            {
-                return Err(EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "audition route checkpoint bus linkage is incompatible",
-                ));
-            }
-            for (input_index, (input, input_checkpoint)) in
-                node.inputs.iter_mut().zip(checkpoint.inputs).enumerate()
-            {
-                if input_checkpoint.index != input_index
-                    || input_checkpoint.source != input_identity(&input.source)
-                {
-                    return Err(EngineError::new(
-                        "INVALID_CHECKPOINT",
-                        "audition route checkpoint input linkage is incompatible",
-                    ));
-                }
-                if let Some((fader, _)) = &mut input.send_level {
-                    fader.restore_stochastic(input_checkpoint.fader.as_ref())?;
-                } else if input_checkpoint.fader.is_some() {
-                    return Err(EngineError::new(
-                        "INVALID_CHECKPOINT",
-                        "unexpected send fader state",
-                    ));
-                }
-                input
-                    .compensation
-                    .restore_checkpoint(input_checkpoint.compensation)?;
-            }
-            node.fader.restore_stochastic(checkpoint.fader.as_ref())?;
-            node.chain.restore_checkpoint(&checkpoint.chain, frame)?;
-            if let (Some(duck), Some(duck_checkpoint)) = (&mut node.duck, checkpoint.duck) {
-                if duck_checkpoint.detector != detector_identity(&duck.detector) {
-                    return Err(EngineError::new(
-                        "INVALID_CHECKPOINT",
-                        "audition route checkpoint detector linkage is incompatible",
-                    ));
-                }
-                duck.program_compensation
-                    .restore_checkpoint(duck_checkpoint.program_compensation)?;
-                duck.detector_compensation
-                    .restore_checkpoint(duck_checkpoint.detector_compensation)?;
-                duck.processor
-                    .restore_checkpoint(&duck_checkpoint.processor)?;
-            }
-            match (&mut node.width, checkpoint.width) {
-                (Some(RetainedWidth::Stateful(processor)), Some(width))
-                    if width.kind == "stateful"
-                        && width.config.is_none()
-                        && width.state.is_some() =>
-                {
-                    processor
-                        .restore_checkpoint(width.state.as_ref().expect("state was checked"))?;
-                }
-                (Some(RetainedWidth::Stateless { config, .. }), Some(width))
-                    if width.kind == "stateless"
-                        && width.state.is_none()
-                        && width.config == Some(width_identity(config)) => {}
-                (None, None) => {}
-                _ => {
-                    return Err(EngineError::new(
-                        "INVALID_CHECKPOINT",
-                        "audition route checkpoint width topology is incompatible",
-                    ));
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn contains_bus(&self, id: &str) -> bool {
@@ -1611,8 +1157,6 @@ impl RetainedAuditionRoute {
         sample_rate: u32,
         frames: usize,
         absolute_start: usize,
-        reused_pre_fader: &BTreeMap<usize, DecodedAudio>,
-        capture_pre_fader: &BTreeSet<usize>,
     ) -> Result<RouteProcessBlock> {
         if frames > crate::audio::buffer::BLOCK_SIZE || sample_rate != self.scratch.sample_rate {
             return Err(EngineError::new(
@@ -1621,7 +1165,6 @@ impl RetainedAuditionRoute {
             ));
         }
         let source_has_frames = source.sum.frames() > 0;
-        let mut captured_pre_fader = BTreeMap::new();
         let mut effect_frames = 0_usize;
         let mut limiter_frames = 0_usize;
         let audio = &mut self.scratch;
@@ -1635,29 +1178,6 @@ impl RetainedAuditionRoute {
                 let rendered = &mut current[0];
                 let output = &mut rendered.post_fader;
                 clear_workspace(output, frames);
-                if let Some(reused) = reused_pre_fader.get(&node_index) {
-                    if reused.channels != 2
-                        || reused.sample_rate != sample_rate
-                        || reused.frames() != frames
-                        || reused.data.len() != 2
-                    {
-                        return Err(EngineError::new(
-                            "SESSION_DISCONTINUITY",
-                            "reused route branch has an incompatible PCM shape",
-                        ));
-                    }
-                    copy_workspace(&mut rendered.pre_fader, reused, frames)?;
-                    copy_workspace(output, reused, frames)?;
-                    node.fader.process_range(
-                        output,
-                        0,
-                        frames,
-                        absolute_start,
-                        node.latency_frames,
-                    )?;
-                    node.audition_gain.process(output, absolute_start);
-                    continue;
-                }
                 for input in &mut node.inputs {
                     clear_workspace(audio, frames);
                     if has_selection(&input.solo_sources, absolute_start) {
@@ -1720,9 +1240,7 @@ impl RetainedAuditionRoute {
                 .zip(&mut self.rendered)
                 .enumerate()
                 .filter(|(index, (node, _))| {
-                    self.levels[*index] == level
-                        && !reused_pre_fader.contains_key(index)
-                        && node.chain.effect_count() > 0
+                    self.levels[*index] == level && node.chain.effect_count() > 0
                 })
                 .map(|(_, pair)| pair)
                 .collect();
@@ -1742,7 +1260,7 @@ impl RetainedAuditionRoute {
             }
             // Publish pre/post-fader taps before processing dependent levels.
             for (node_index, node) in self.nodes.iter_mut().enumerate() {
-                if self.levels[node_index] != level || reused_pre_fader.contains_key(&node_index) {
+                if self.levels[node_index] != level {
                     continue;
                 }
                 let (previous, current) = self.rendered.split_at_mut(node_index);
@@ -1776,9 +1294,7 @@ impl RetainedAuditionRoute {
                     duck.processor.process(output, detector)?;
                     effect_frames += frames;
                 }
-                if let Some(width) = &mut node.width {
-                    let (RetainedWidth::Stateful(processor)
-                    | RetainedWidth::Stateless { processor, .. }) = width;
+                if let Some(processor) = &mut node.width {
                     processor.process_range_at(
                         output,
                         0,
@@ -1792,16 +1308,12 @@ impl RetainedAuditionRoute {
                 node.fader
                     .process_range(output, 0, frames, absolute_start, node.latency_frames)?;
                 node.audition_gain.process(output, absolute_start);
-                if capture_pre_fader.contains(&node_index) {
-                    captured_pre_fader.insert(node_index, rendered.pre_fader.clone());
-                }
             }
         }
         // Only published output leaves the prepared workspace. Intermediate
         // fan-in, send and detector buffers are reused on the next block.
         Ok(RouteProcessBlock {
             root_pre_fader: self.rendered[self.root].pre_fader.clone(),
-            captured_pre_fader,
             effect_frames,
             limiter_frames,
         })
@@ -1813,24 +1325,12 @@ mod state_bound_tests {
     use super::*;
 
     #[test]
-    fn compensation_admission_counts_serialized_bits_and_empty_record_headers() {
+    fn compensation_admission_counts_live_stereo_buffers() {
         for frames in [0, 1, 800, 8192] {
-            let mut delay = StereoDelay::new(frames);
-            delay.left.fill(-0.1234567);
-            delay.right.fill(-1e-30);
-            let state = serde_json::to_value(delay.checkpoint()).unwrap();
-            let bytes = crate::ir::canonical::canonical_json(&state).unwrap().len();
-            assert!(bytes <= delay.state_bytes_bound(HistoryStorage::Checkpoint));
             assert_eq!(
-                delay.state_bytes_bound(HistoryStorage::Live),
+                StereoDelay::new(frames).state_bytes_bound(),
                 frames * 8 + 128
             );
-            if frames > 0 {
-                assert!(
-                    bytes > frames * 8,
-                    "raw PCM byte count cannot bound JSON bit strings"
-                );
-            }
         }
     }
 }
@@ -1870,7 +1370,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn parallel_route_levels_preserve_pcm_capture_counters_and_restored_state() {
+    fn parallel_route_levels_preserve_pcm_taps_and_counters() {
         use crate::audio::buffer::encode_planar_pcm;
         use crate::render::audit;
         for fixture in [
@@ -1900,7 +1400,6 @@ mod lifecycle_tests {
                 let mut serial = make();
                 parallel.workers = 4;
                 serial.workers = 1;
-                let capture = (0..parallel.nodes.len()).collect();
                 let mut at = 0;
                 for frames in [1, 127, 128, 511, 509] {
                     let input = || {
@@ -1916,14 +1415,10 @@ mod lifecycle_tests {
                         value
                     };
                     audit::begin(true);
-                    let a = parallel
-                        .process(input(), rate, frames, at, &BTreeMap::new(), &capture)
-                        .unwrap();
+                    let a = parallel.process(input(), rate, frames, at).unwrap();
                     let mut aw = audit::finish().unwrap();
                     audit::begin(true);
-                    let b = serial
-                        .process(input(), rate, frames, at, &BTreeMap::new(), &capture)
-                        .unwrap();
+                    let b = serial.process(input(), rate, frames, at).unwrap();
                     let mut bw = audit::finish().unwrap();
                     aw.scope_ms.clear();
                     bw.scope_ms.clear();
@@ -1939,20 +1434,13 @@ mod lifecycle_tests {
                         (a.effect_frames, a.limiter_frames),
                         (b.effect_frames, b.limiter_frames)
                     );
-                    for (index, audio) in a.captured_pre_fader {
+                    for (left, right) in parallel.rendered.iter().zip(&serial.rendered) {
                         assert_eq!(
-                            encode_planar_pcm(&audio),
-                            encode_planar_pcm(&b.captured_pre_fader[&index])
+                            encode_planar_pcm(&left.pre_fader),
+                            encode_planar_pcm(&right.pre_fader)
                         );
                     }
                     at += frames;
-                    let checkpoint = parallel.checkpoint(at);
-                    assert_eq!(checkpoint, serial.checkpoint(at), "{fixture} {rate} {at}");
-                    let mut restored = make();
-                    restored.workers = 4;
-                    restored.parallel_batches = parallel.parallel_batches;
-                    restored.restore_checkpoint(&checkpoint, at).unwrap();
-                    parallel = restored;
                 }
                 if fixture.contains("parallel-bus") {
                     assert!(parallel.parallel_batches > 0);
@@ -1997,25 +1485,14 @@ mod lifecycle_tests {
                 if node.width.is_some() {
                     covered.insert("width".to_owned());
                 }
-                for stage in used.checkpoint(0)["nodes"].as_array().unwrap() {
-                    for effect in stage["chain"]["stages"].as_array().unwrap() {
-                        covered.insert(effect["effectKind"].as_str().unwrap().to_owned());
-                    }
-                }
+                covered.extend(node.chain.effect_kinds().map(str::to_owned));
             }
             for anchor in [0, 17, 48_000 * 90, 0] {
                 used.initialize(0).unwrap();
                 for start in (0..2049).step_by(512) {
                     let frames = (2049 - start).min(512);
-                    used.process(
-                        source(&project, start, frames),
-                        48_000,
-                        frames,
-                        start,
-                        &BTreeMap::new(),
-                        &BTreeSet::new(),
-                    )
-                    .unwrap();
+                    used.process(source(&project, start, frames), 48_000, frames, start)
+                        .unwrap();
                 }
                 used.initialize(anchor).unwrap();
                 let mut fresh = make();
@@ -2029,8 +1506,6 @@ mod lifecycle_tests {
                             48_000,
                             frames,
                             anchor + offset,
-                            &BTreeMap::new(),
-                            &BTreeSet::new(),
                         )
                         .unwrap()
                         .root_pre_fader;
@@ -2042,14 +1517,7 @@ mod lifecycle_tests {
                 let mut cursor = anchor;
                 for frames in [1, 17, 511, 509, 511, 500] {
                     let audio = used
-                        .process(
-                            source(&project, cursor, frames),
-                            48_000,
-                            frames,
-                            cursor,
-                            &BTreeMap::new(),
-                            &BTreeSet::new(),
-                        )
+                        .process(source(&project, cursor, frames), 48_000, frames, cursor)
                         .unwrap()
                         .root_pre_fader;
                     for (destination, channel) in actual.iter_mut().zip(audio.data) {

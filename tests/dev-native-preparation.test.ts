@@ -30,7 +30,7 @@ test('native preparation verifies independent assets with unchanged geometry, ca
   await assert.rejects(estimate(song,'master',{sampleRate:48000,tail:'truncate'}),{code:'UNSUPPORTED_ASSET_FORMAT'});
   for(let index=0;index<files.length;index++)await writeFile(join(assetRoot,files[index]!),originals[index]!);
   const ordinary=await render(song,'master',{sampleRate:48000,tail:'truncate'}),expected=await readFile(ordinary.path);
-  const native=await NativeDevSession.open(first.prepared,48000,'exact');
+  const native=await NativeDevSession.open(first.prepared,48000);
   try{
    let cursor=0;const chunks:Buffer[]=[];
    while(cursor<48000){const end=Math.min(48000,cursor+(cursor===0?native.opened.firstAdvanceFrames:native.opened.maxAdvanceFrames)),audio=await native.advanceFrames(cursor,end);chunks.push(audio.bytes.subarray(44));cursor=end;}

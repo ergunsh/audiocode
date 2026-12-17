@@ -55,7 +55,7 @@ test('lane meters track the audible take independently of trim, release and clea
     listeners.forEach(listener=>listener());
     expect(meter).toHaveAttribute('aria-valuenow','-60');
     expect(meter).toHaveTextContent('— dBFS');
-    mode='exact';
+    mode='offline';
     listeners.forEach(listener=>listener());
     expect(meter).not.toBeVisible();
     unmount();

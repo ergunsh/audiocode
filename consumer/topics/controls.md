@@ -45,8 +45,8 @@ const orbit = lfo.sine(speed);
 
 The complete rate trajectory must be provably positive. Native phase state is
 bounded to 256 combined phase/stream slots per owner and 345,600,000 aggregate
-replay samples across admitted owners. Exact range/seek restores or replays the
-same phase; literal/control.constant rates preserve existing PCM.
+replay samples across admitted owners. Offline range renders restore or replay
+the same phase. Literal/control.constant rates preserve existing PCM.
 
 ## Seeded irregular motion
 
@@ -77,5 +77,6 @@ const sound = svf12(noise("pink"), {mode: "bandpass", cutoff, q: q(1.2)});
 Each consuming owner admits at most 256 streams. Walk lifetime is bounded to
 1,000,000 updates; conservative aggregate replay accounting is bounded to
 10,000,000, including voice/placement owners and prepared effect workers.
-Excess fails with RESOURCE_LIMIT before that history is generated. Exact range
-rendering and retained playback restore or replay the same deterministic state.
+Excess fails with RESOURCE_LIMIT before that history is generated. Offline range
+renders restore or replay the deterministic state. Interactive seeks use a
+bounded warmup.

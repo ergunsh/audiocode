@@ -1,17 +1,13 @@
 //! Project DSP v1. Only compiled code is shared. Each occurrence gets its own
 //! linear memory, stack pointer, parameter evaluators and instruction budget.
 use crate::audio::buffer::DecodedAudio;
-use crate::dsp::processor::HistoryStorage;
 use crate::error::{EngineError, Result};
 use crate::ir::effect_control::{EffectParameter, EffectUnit};
 use crate::ir::types::WasmEffectIr;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use wasmi::{
-    Config, EnforcedLimits, Engine, Global, Linker, Memory, Module, Store, TypedFunc, Val,
-};
+use wasmi::{Config, EnforcedLimits, Engine, Linker, Memory, Module, Store, TypedFunc};
 use wasmparser::{DataKind, ExternalKind, Parser, Payload, ValType};
 
 const MAX_MODULE: usize = 64 * 1024;
@@ -40,18 +36,7 @@ fn decode(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn encode(bytes: &[u8]) -> String {
-    let digits = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        s.push(digits[(byte >> 4) as usize] as char);
-        s.push(digits[(byte & 15) as usize] as char);
-    }
-    s
-}
-
-// Full checkpoints require all mutable guest state to be visible. Disallow
-// passive segments and tables with mutable contents as well as host imports.
+// Keep guest state confined to the instance. No host imports or mutable tables.
 fn check_state(bytes: &[u8]) -> Result<()> {
     let mut stack = None;
     let mut exported = None;
@@ -193,7 +178,6 @@ struct Parameter {
 struct Guest {
     store: Store<()>,
     memory: Memory,
-    stack: Global,
     process: TypedFunc<Arguments, i64>,
 }
 impl Guest {
@@ -208,16 +192,12 @@ impl Guest {
         let memory = instance
             .get_memory(&store, "memory")
             .ok_or_else(|| invalid("missing memory"))?;
-        let stack = instance
-            .get_global(&store, "__stack_pointer")
-            .ok_or_else(|| invalid("missing stack pointer"))?;
         let process = instance
             .get_typed_func(&store, name)
             .map_err(|e| invalid(format!("{name}: {e}")))?;
         Ok(Self {
             store,
             memory,
-            stack,
             process,
         })
     }
@@ -225,17 +205,9 @@ impl Guest {
 pub(crate) struct Processor {
     module: Arc<Module>,
     entry: String,
-    identity: String,
     guest: Guest,
     parameters: Vec<Parameter>,
     used: bool,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    identity: String,
-    stack: i32,
-    memory: String,
 }
 
 impl Processor {
@@ -290,7 +262,6 @@ impl Processor {
             entry,
             guest,
             parameters,
-            identity: spec.structural_hash.clone(),
             used: false,
         })
     }
@@ -303,7 +274,6 @@ impl Processor {
                 std::mem::swap(&mut old.value, &mut new.value);
             }
         }
-        std::mem::swap(&mut self.identity, &mut candidate.identity);
     }
 
     pub(crate) fn bind_seed(&mut self, seed: i64) -> Result<()> {
@@ -322,46 +292,9 @@ impl Processor {
         }
         Ok(())
     }
-    pub(crate) fn state_bytes_bound(&self, storage: HistoryStorage) -> usize {
-        // Only checkpoints hex-encode the guest's fixed-size linear memory.
-        let bytes = self.guest.memory.data_size(&self.guest.store);
-        512 + match storage {
-            HistoryStorage::Live => bytes,
-            HistoryStorage::Checkpoint => 2 * bytes,
-        }
+    pub(crate) fn state_bytes_bound(&self) -> usize {
+        512 + self.guest.memory.data_size(&self.guest.store)
     }
-    pub(crate) fn checkpoint(&self) -> Value {
-        let g = &self.guest;
-        super::prepared_control::checkpoint(
-            json!({
-                "identity": self.identity, "stack":g.stack.get(&g.store).i32(),
-                "memory":encode(g.memory.data(&g.store))
-            }),
-            self.parameters.iter().map(|p| p.value.control()),
-        )
-    }
-    pub(crate) fn restore(&mut self, value: &Value) -> Result<()> {
-        let bad = || EngineError::new("INVALID_CHECKPOINT", "invalid project DSP checkpoint");
-        let value = super::prepared_control::restore(
-            value,
-            self.parameters.iter_mut().map(|p| p.value.control_mut()),
-        )?;
-        let snapshot: Snapshot = serde_json::from_value(value).map_err(|_| bad())?;
-        let g = &mut self.guest;
-        if snapshot.identity != self.identity
-            || snapshot.memory.len() != 2 * g.memory.data_size(&g.store)
-        {
-            return Err(bad());
-        }
-        let bytes = decode(&snapshot.memory).ok_or_else(bad)?;
-        g.stack
-            .set(&mut g.store, Val::I32(snapshot.stack))
-            .map_err(|_| bad())?;
-        g.memory.data_mut(&mut g.store).copy_from_slice(&bytes);
-        self.used = true;
-        Ok(())
-    }
-
     pub(crate) fn process(
         &mut self,
         audio: &mut DecodedAudio,

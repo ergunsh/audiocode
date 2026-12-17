@@ -45,7 +45,7 @@ async function verifyRenderedListening() {
   const played=(mode,after)=>waitFor(`(async()=>{
     const {rows}=await window.__productionBrowserObserver.snapshot();
     const ids=new Map(rows.requests.filter(r=>r.excerpt?.playbackMode==="${mode}" &&
-      r.excerpt.revision!=="${after}" && (r.excerpt.playbackMode!=="exact" || r.excerpt.backend==="exact-render"))
+      r.excerpt.revision!=="${after}" && (r.excerpt.playbackMode!=="offline" || r.excerpt.backend==="offline-render"))
       .map(r=>[r.id,r.excerpt.revision]));
     for (const d of rows.decodes) if(ids.has(d.requestId) && d.peak>.001 &&
       rows.schedules.some(s=>s.decodedId===d.id && s.state==="running" && window.__productionAudioContext.currentTime>s.args[0]))
@@ -60,7 +60,7 @@ async function verifyRenderedListening() {
     await save(60);
     await waitFor('document.querySelector(".listening-notice button")?.textContent==="Listen to rendered audio"');
     await browser("click",".listening-notice button");
-    const rendered=await played("exact",first);
+    const rendered=await played("offline",first);
     assert((await evaluate('document.querySelector(".listening-notice").innerText')).includes(rendered));
     await save(2);
     const live=await played("interactive",first);

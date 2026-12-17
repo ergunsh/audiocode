@@ -1,6 +1,8 @@
 import {validProgressUpdate, type SongProgress} from '../../../sdk/src/progress';
 // Shared Canvas schema is pure data validation with no Node dependencies.
 import {validHistory, validSnapshot, type CanvasHistoryItem, type CanvasSnapshot} from '../../../sdk/src/canvas';
+import {playbackProfiles} from '../../../sdk/src/dev/playback';
+export {playbackProfiles};
 export interface DevState {
   readonly songTitle?: string;
   readonly takeNote?: string;
@@ -11,7 +13,7 @@ export interface DevState {
   readonly historyId?: string;
   readonly incoming?: string;
   readonly canvas?: CanvasSnapshot;
-  readonly protocol: 'excerpt-player-v22';
+  readonly protocol: 'excerpt-player-v23';
   readonly projectPath: string;
   readonly projectHash: string;
   readonly revision: string;
@@ -19,7 +21,8 @@ export interface DevState {
   readonly durationSeconds: number;
   readonly sampleRate: number;
   readonly channels: 2;
-  readonly initialPlaybackMode: 'exact' | 'fast' | 'interactive';
+  readonly initialPlaybackMode: 'interactive';
+  readonly playbackProfiles: typeof playbackProfiles;
   readonly buildStatus: 'building' | 'ready' | 'error';
   readonly renderStatus: 'idle' | 'rendering' | 'error';
   readonly semanticNoop: boolean;
@@ -32,19 +35,22 @@ export function validateState(value: unknown): DevState {
     || (value.take!==undefined && (!Number.isSafeInteger(value.take)||Number(value.take)<1))
     || !validHistory(value.canvasHistory,value.historyId) || (value.historyId!==undefined && value.comparing!==true)
     || ![value.comparing,value.previous].every(s=>s===undefined || typeof s==='boolean')
-    || (value.canvas !== undefined && !validSnapshot(value.canvas)) || value.protocol !== 'excerpt-player-v22' || value.channels !== 2
+    || (value.canvas !== undefined && !validSnapshot(value.canvas)) || value.protocol !== 'excerpt-player-v23' || value.channels !== 2
     || !['projectPath','projectHash','revision'].every(k => typeof value[k] === 'string')
     || !Number.isSafeInteger(value.generation) || Number(value.generation) < 0
     || ![44100,48000,96000].includes(Number(value.sampleRate))
     || typeof value.durationSeconds !== 'number' || !Number.isFinite(value.durationSeconds) || value.durationSeconds <= 0
-    || !['exact','fast','interactive'].includes(String(value.initialPlaybackMode))
+    || value.initialPlaybackMode !== 'interactive'
+    || !record(value.playbackProfiles) || Object.keys(value.playbackProfiles).length !== 2
+    || value.playbackProfiles.interactive !== playbackProfiles.interactive
+    || value.playbackProfiles.offline !== playbackProfiles.offline
     || !['building','ready','error'].includes(String(value.buildStatus))
     || !['idle','rendering','error'].includes(String(value.renderStatus))
     || typeof value.semanticNoop !== 'boolean'
     || !(value.buildError === null || record(value.buildError) && typeof value.buildError.code === 'string' && typeof value.buildError.message === 'string')) {
     throw new Error('The dev server returned an invalid project snapshot. Reload the matching package.');
   }
-  return Object.freeze({...value, buildError: value.buildError ? Object.freeze({...value.buildError}) : null}) as unknown as DevState;
+  return Object.freeze({...value, playbackProfiles, buildError: value.buildError ? Object.freeze({...value.buildError}) : null}) as unknown as DevState;
 }
 
 export interface WorkspaceState {

@@ -117,7 +117,7 @@ export default function Canvas(props:Props) {
   const [expanded,setExpanded]=useState(true);
   const playable=useSyncExternalStore(props.transport.subscribe,()=>{
     const player=props.transport.getSnapshot();
-    return player.ready&&player.revision===props.source.revision&&(!player.liveLimit||player.mode==='exact');
+    return player.ready&&player.revision===props.source.revision&&(!player.liveLimit||player.mode==='offline');
   });
   const activity=useSongActivity(props.source,props.progress,playable);
   return <Editor key={props.source.canvas?.session} {...props} prior={prior}

@@ -172,15 +172,6 @@ impl<'a> CacheContext<'a> {
             ObjectKind::ClipPreparation,
         )?))
     }
-
-    pub(crate) fn dependency_guard(&self, dependency_hash: &str) -> Result<DependencyCacheGuard> {
-        DependencyCacheGuard::acquire(
-            self.artifact_root,
-            self.schema,
-            self.profile_hash,
-            dependency_hash,
-        )
-    }
 }
 
 pub(crate) struct RenderObject {
@@ -207,11 +198,6 @@ pub(crate) struct AnalysisTapObject {
     pub(crate) report: Vec<u8>,
     pub(crate) contributor_spectrum: Vec<u8>,
     pub(crate) phase_spectrum: Vec<u8>,
-}
-
-pub(crate) struct DependencyObject {
-    pub(crate) pcm: Vec<u8>,
-    pub(crate) manifest: Vec<u8>,
 }
 
 pub(crate) enum Lookup<T> {
@@ -521,21 +507,6 @@ impl ObjectGuard {
             let _ = fs::remove_dir_all(&temporary);
         }
         result
-    }
-
-    fn retire(&self) -> Result<bool> {
-        let metadata = match fs::symlink_metadata(&self.object_path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
-        };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            fs::remove_file(&self.object_path)?;
-        } else {
-            fs::remove_dir_all(&self.object_path)?;
-        }
-        File::open(&self.objects_path)?.sync_all()?;
-        Ok(true)
     }
 }
 
@@ -932,10 +903,6 @@ impl CheckpointCacheGuard {
             ("manifest.json", &object.manifest),
         ])
     }
-
-    pub(crate) fn retire(&self) -> Result<bool> {
-        self.0.retire()
-    }
 }
 
 pub(crate) struct AnalysisTapCacheGuard(ObjectGuard);
@@ -1005,51 +972,6 @@ impl AnalysisTapCacheGuard {
             ("contributor-spectrum.f64le", &object.contributor_spectrum),
             ("phase-spectrum.f64le", &object.phase_spectrum),
         ])
-    }
-}
-
-pub(crate) struct DependencyCacheGuard(ObjectGuard);
-
-impl DependencyCacheGuard {
-    fn acquire(
-        artifact_root: &Path,
-        schema: &str,
-        profile_hash: &str,
-        dependency_hash: &str,
-    ) -> Result<Self> {
-        Ok(Self(ObjectGuard::acquire(
-            artifact_root,
-            schema,
-            profile_hash,
-            dependency_hash,
-            ObjectKind::Dependency,
-        )?))
-    }
-
-    pub(crate) fn lookup(&self) -> Result<Lookup<DependencyObject>> {
-        Ok(match self.0.lookup(&["native.pcm", "manifest.json"])? {
-            Lookup::Miss => Lookup::Miss,
-            Lookup::Corrupt(reason) => Lookup::Corrupt(reason),
-            Lookup::Hit(mut files) => Lookup::Hit(DependencyObject {
-                pcm: files.remove("native.pcm").unwrap(),
-                manifest: files.remove("manifest.json").unwrap(),
-            }),
-        })
-    }
-
-    pub(crate) fn quarantine(&self, reason: &str) -> Result<PathBuf> {
-        self.0.quarantine(reason)
-    }
-
-    pub(crate) fn publish(&self, object: &DependencyObject) -> Result<()> {
-        self.0.publish(&[
-            ("native.pcm", &object.pcm),
-            ("manifest.json", &object.manifest),
-        ])
-    }
-
-    pub(crate) fn retire(&self) -> Result<bool> {
-        self.0.retire()
     }
 }
 

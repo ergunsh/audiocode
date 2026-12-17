@@ -183,7 +183,7 @@ lookahead limit. If a take exceeds a live limit, choose **Listen to rendered
 audio**. This plays the authored mix with live controls disabled. It can buffer.
 You can also find it in **Playback options** to compare live mastering with
 the offline renderer. Only an explicit export writes the final WAV.
-Two legacy Fast preview cases differ from their audio references.
+Live limiting and seeks can sound different from the finished render.
 Release verification is still in progress.
 Use [GitHub Issues](https://github.com/ergunsh/audiocode/issues) to report
 problems. Include the OS, Node version and a small example. Omit private

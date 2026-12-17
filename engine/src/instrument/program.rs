@@ -4,7 +4,6 @@ use super::sample::SampleProgram;
 use super::voice::{InstrumentProgram as SynthProgram, NoteBinding, SubtractiveSpec};
 use crate::audio::buffer::AudioBlock;
 use crate::error::{EngineError, Result};
-use serde_json::Value;
 
 /// Prepared event-lifecycle metadata; no historical PCM or recurrent DSP.
 #[derive(Clone)]
@@ -159,12 +158,6 @@ impl InstrumentProgram {
         }
     }
 
-    pub(crate) fn checkpoint_state_bytes_bound(&self, binding_bytes: usize) -> Result<usize> {
-        match self {
-            Self::Synth(program) => program.checkpoint_state_bytes_bound(binding_bytes),
-            Self::Sample(program) => program.checkpoint_state_bytes_bound(binding_bytes),
-        }
-    }
     pub(crate) fn latency_frames(&self) -> usize {
         match self {
             Self::Synth(program) => program.latency_frames(),
@@ -258,36 +251,6 @@ impl InstrumentProgram {
         match self {
             Self::Synth(program) => program.slot_note_id(slot),
             Self::Sample(program) => program.slot_note_id(slot),
-        }
-    }
-    pub(crate) fn slot_binding(&self, slot: usize) -> Option<&NoteBinding> {
-        match self {
-            Self::Synth(program) => program.slot_binding(slot),
-            Self::Sample(program) => program.slot_binding(slot),
-        }
-    }
-    pub(crate) fn slot_start_frame(&self, slot: usize) -> Option<u64> {
-        match self {
-            Self::Synth(program) => program.slot_start_frame(slot),
-            Self::Sample(program) => program.slot_start_frame(slot),
-        }
-    }
-    pub(crate) fn slot_is_released(&self, slot: usize) -> bool {
-        match self {
-            Self::Synth(program) => program.slot_is_released(slot),
-            Self::Sample(program) => program.slot_is_released(slot),
-        }
-    }
-    pub(crate) fn checkpoint(&self) -> Result<Value> {
-        match self {
-            Self::Synth(program) => program.checkpoint(),
-            Self::Sample(program) => program.checkpoint(),
-        }
-    }
-    pub(crate) fn restore_checkpoint(&mut self, value: &Value, frame: usize) -> Result<()> {
-        match self {
-            Self::Synth(program) => program.restore_checkpoint(value, frame),
-            Self::Sample(program) => program.restore_checkpoint(value, frame),
         }
     }
 }

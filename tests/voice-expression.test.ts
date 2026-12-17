@@ -1,3 +1,4 @@
+import {checkPlayback} from "./support/playback.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
@@ -5,8 +6,6 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {AudioCodeError, NotePattern, arrange, bus, master, project, section, beats, bpm, dB, env, hz, instrument, ms, norm, note, notes, render, sec, seq, sine, standalone, subtractive} from "../packages/sdk/src/index.js";
 import {compileProjectIr, migrateIr} from "../packages/sdk/src/ir.js";
-import {prepareProject} from "../packages/sdk/src/runtime.js";
-import {NativeDevSession} from "../packages/sdk/src/dev/native-session.js";
 import {channel, inspectWav} from "./audio-helpers.js";
 
 const code = (expected:string) => (error:unknown) => error instanceof AudioCodeError && error.code === expected;
@@ -103,7 +102,7 @@ function monoProject(root:string){
   return project({arrangement:song,master:master({input:bus({id:'main',input:song})}),tempo:bpm(120),executionContext:{projectRoot:root}});
 }
 
-test("mono glide retained chunks, non-origin restores and exact excerpts equal offline PCM",async t=>{
+test("mono glide retained chunks, live seeks and exact excerpts equal offline PCM",async t=>{
   const root=await mkdtemp(join(tmpdir(),'audiocode-glide-state-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const authored=monoProject(root);
   const ir=compileProjectIr(authored).ir;assert.equal(Object.keys(ir.instruments).length,1);
@@ -138,38 +137,7 @@ test("mono glide retained chunks, non-origin restores and exact excerpts equal o
     const range=await render(authored,'master',{sampleRate,quality:'preview',intent:'preview',tail:'truncate',range:sec(.713,2.043)});
     const manifest=JSON.parse(await readFile(range.manifestPath,'utf8'));
     assert.deepEqual((await readFile(range.path)).subarray(44),expected.subarray(manifest.range.startFrame*8,manifest.range.endFrame*8));
-    const prepared=(await prepareProject(authored)).prepared;
-    for(const mode of ['fast','exact'] as const){
-      const session=await NativeDevSession.open(prepared,sampleRate,mode);
-      try{
-        let cursor=0,index=0;
-        while(cursor<session.opened.durationFrames){
-          const end=Math.min(cursor+[1,127,511,512,513,4093,8191][index++%7]!,session.opened.durationFrames);
-          assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-        }
-        let restored=false;
-        for(const at of [2.63,.731,3.13,5.23]){
-          const frame=Math.round(at*sampleRate),seek=await session.seekFrames(frame);
-          restored ||= (seek.restoredFrame??0)>0;assert.ok(seek.checkpointStateBytes<=16*1024*1024);
-          // Release spans the native one-second checkpoint at t=5.
-          if(mode==='fast'&&at===5.23)assert.ok((seek.restoredFrame??0)>4.25*sampleRate,'restore a checkpoint inside the amplitude release');
-          for(let cursor=seek.cursorFrame;cursor<frame+997;){
-            const end=Math.min(cursor+8191,frame+997);
-            assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-          }
-        }
-        if(mode==='fast')assert.ok(restored,'must restore an actual non-origin voice checkpoint');
-      }finally{await session.close();}
-      const restarted=await NativeDevSession.open(prepared,sampleRate,mode);
-      try{
-        const target=Math.round(5.23*sampleRate),seek=await restarted.seekFrames(target);
-        if(mode==='fast')assert.ok((seek.restoredFrame??0)>4.25*sampleRate,'a fresh process restores persisted release and glide state');
-        for(let cursor=seek.cursorFrame;cursor<target+997;){
-          const end=Math.min(cursor+8191,target+997);
-          assert.deepEqual((await restarted.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-        }
-      }finally{await restarted.close();}
-    }
+    await checkPlayback(authored, sampleRate, expected, [2.63, .731, 3.13, 5.23]);
   }
 });
 

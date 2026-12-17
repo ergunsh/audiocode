@@ -4,11 +4,15 @@
 use crate::dsp::graph_nonlinear::LATENCY;
 use crate::dsp::nonlinear::{Curve, OversampledShaper};
 use crate::dsp::shaper::SaturationKind;
+#[cfg(test)]
 use crate::dsp::state_encoding::{decode, encode};
 use crate::error::{EngineError, Result};
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 
+#[cfg(test)]
 fn invalid(message: &str) -> EngineError {
     EngineError::new("INVALID_CHECKPOINT", message)
 }
@@ -36,6 +40,7 @@ pub(super) struct VoiceOutput {
     pending: Vec<f32>,
     valid: Vec<bool>,
 }
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Checkpoint {
@@ -52,6 +57,7 @@ struct Checkpoint {
     pending: String,
     valid: String,
 }
+#[cfg(test)]
 fn pack(values: &[f32]) -> String {
     encode(
         &values
@@ -60,6 +66,7 @@ fn pack(values: &[f32]) -> String {
             .collect::<Vec<_>>(),
     )
 }
+#[cfg(test)]
 fn unpack(text: &str) -> Result<Vec<f32>> {
     decode(text, LATENCY * 4)?
         .chunks_exact(4)
@@ -220,6 +227,7 @@ impl VoiceOutput {
         self.cursor += 1;
         Ok(output)
     }
+    #[cfg(test)]
     pub(super) fn checkpoint(&self) -> Result<Value> {
         Ok(serde_json::to_value(Checkpoint {
             kind: "voice-nonlinear-output".into(),
@@ -243,6 +251,7 @@ impl VoiceOutput {
             ),
         })?)
     }
+    #[cfg(test)]
     pub(super) fn restore(
         &mut self,
         value: &Value,

@@ -522,17 +522,11 @@ impl ReverbEffectProcessor {
     pub(crate) fn for_audition(
         effect: &EffectIr,
         sample_rate: u32,
-        storage: HistoryStorage,
         controls: usize,
     ) -> Result<(Self, usize)> {
         let config = config(effect, sample_rate)?;
-        let bytes = state_bytes_bound(&config, storage, controls)?;
-        if bytes > super::processor::MAX_CHECKPOINT_STATE_BYTES {
-            return Err(EngineError::new(
-                "RESOURCE_LIMIT",
-                "audition effect state exceeds 16 MiB",
-            ));
-        }
+        let bytes = state_bytes_bound(&config, HistoryStorage::Live, controls)?;
+        super::processor::check_live_state(bytes, "audition effect state")?;
         Ok((Self::from_config(config), bytes))
     }
 
@@ -1300,12 +1294,9 @@ mod tests {
         let controls =
             super::super::prepared_control::parameters_bytes(&serde_json::to_value(&room).unwrap())
                 .unwrap();
-        let audition =
-            |storage| ReverbEffectProcessor::for_audition(&room, 96_000, storage, controls);
-        assert!(
-            matches!(audition(HistoryStorage::Checkpoint), Err(error) if error.code == "RESOURCE_LIMIT")
-        );
-        let (processor, bytes) = audition(HistoryStorage::Live).unwrap();
+        assert!(checkpoint_state_bytes_bound(&room, 96_000).unwrap() > MAX_CHECKPOINT_STATE_BYTES);
+        let (processor, bytes) =
+            ReverbEffectProcessor::for_audition(&room, 96_000, controls).unwrap();
         assert!(processor.config.motion.is_some());
         let samples: usize = processor
             .predelay
@@ -1323,7 +1314,7 @@ mod tests {
             .sum();
         assert_eq!(samples, history_sample_count(&processor.config).unwrap());
         assert!(bytes >= samples * size_of::<f32>() + controls);
-        assert!(bytes < MAX_CHECKPOINT_STATE_BYTES);
+        assert!(bytes < super::super::processor::MAX_LIVE_STATE_BYTES);
     }
 
     #[test]

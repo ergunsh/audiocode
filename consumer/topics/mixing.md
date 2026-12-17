@@ -57,8 +57,8 @@ steps immediately retarget and can click. Use a ramp when that is the intended
 transition. Native admission proves the entire time/feedback trajectory before
 allocating history: time stays positive and at most 60 seconds, feedback in [0,1].
 Feedback reaching one requires maxTail. Literal and control.constant settings
-retain the static PCM path. Exact playback seeks restore the delay and control
-state together.
+retain the static PCM path. Offline range renders reproduce the delay and control
+state together. Interactive seeks can omit older echoes.
 
 Reverb size/decay project controls change the diffuse network itself. One shared
 size coordinate moves its stereo comb/diffuser taps continuously; decay controls

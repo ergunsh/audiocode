@@ -7,34 +7,11 @@ use crate::dsp::delay_effect::DelayEffectProcessor;
 use crate::dsp::distortion;
 use crate::dsp::eq::{self, EqEffectProcessor};
 use crate::dsp::limiter::{self, LimiterEnvelopeState};
-use crate::dsp::processor::{EffectProcessor, HistoryStorage, MAX_CHECKPOINT_STATE_BYTES};
+use crate::dsp::processor::{EffectProcessor, check_live_state};
 use crate::dsp::reverb::ReverbEffectProcessor;
 use crate::dsp::wasm;
 use crate::error::{EngineError, Result};
 use crate::ir::types::EffectIr;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ChainCheckpoint {
-    kind: String,
-    version: String,
-    frame: usize,
-    latency_frames: usize,
-    output_active_end: usize,
-    stages: Vec<StageCheckpoint>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StageCheckpoint {
-    index: usize,
-    active_end: usize,
-    effect_kind: String,
-    state: Option<Value>,
-}
-
 enum RetainedEffect {
     Eq(EqEffectProcessor),
     Compressor(CompressorState),
@@ -60,15 +37,13 @@ pub(crate) struct RetainedAuditionChain {
     workspace_bytes_bound: usize,
 }
 
-// Each serialized stereo frame has two quoted u32 bit strings (12 bytes
-// each), their comma, brackets and an outer separator: at most 28 bytes.
-// The fixed allowance covers processor kind/version, counters and gain state.
-fn stereo_history_bytes_bound(frames: usize, storage: HistoryStorage) -> Result<usize> {
-    frames
-        .checked_mul(storage.stereo_frame_bytes(28))
+fn stereo_history_bytes_bound(frames: usize) -> Result<usize> {
+    let bytes = frames
+        .checked_mul(size_of::<[f32; 2]>())
         .and_then(|bytes| bytes.checked_add(256))
-        .filter(|bytes| *bytes <= MAX_CHECKPOINT_STATE_BYTES)
-        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "audition history exceeds 16 MiB"))
+        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "audition history size overflow"))?;
+    check_live_state(bytes, "audition history")?;
+    Ok(bytes)
 }
 
 impl RetainedAuditionChain {
@@ -118,7 +93,6 @@ impl RetainedAuditionChain {
                 "audition input extent is reversed",
             ));
         }
-        let storage = HistoryStorage::for_audition(reservation.as_deref());
         let mut active_end = input_active_end;
         let mut latency_frames = 0_usize;
         // Include the chain envelope even for an empty chain.
@@ -151,15 +125,11 @@ impl RetainedAuditionChain {
                 ),
                 EffectIr::Compressor(_) => {
                     let latency = compressor::latency_frames(&effect, sample_rate)?;
-                    let state_bytes =
-                        stereo_history_bytes_bound(latency.saturating_add(1), storage)?
-                            .checked_add(controls)
-                            .ok_or_else(|| {
-                                EngineError::new(
-                                    "RESOURCE_LIMIT",
-                                    "compressor controls are too large",
-                                )
-                            })?;
+                    let state_bytes = stereo_history_bytes_bound(latency.saturating_add(1))?
+                        .checked_add(controls)
+                        .ok_or_else(|| {
+                            EngineError::new("RESOURCE_LIMIT", "compressor controls are too large")
+                        })?;
                     let processor = CompressorState::new(&effect, sample_rate)?;
                     let latency = processor.latency_frames();
                     (
@@ -172,7 +142,7 @@ impl RetainedAuditionChain {
                 EffectIr::Limiter(_) => {
                     let latency = limiter::latency_frames(&effect, sample_rate)?;
                     let state_bytes =
-                        stereo_history_bytes_bound(latency.max(24).saturating_add(1), storage)?;
+                        stereo_history_bytes_bound(latency.max(24).saturating_add(1))?;
                     let processor = LimiterEnvelopeState::new(&effect, sample_rate)?;
                     let latency = processor.latency_frames();
                     (RetainedEffect::Limiter(processor), latency, 0, state_bytes)
@@ -182,19 +152,14 @@ impl RetainedAuditionChain {
                         &effect,
                         sample_rate,
                         tempo_bpm,
-                        storage,
                         controls,
                     )?;
                     let tail = processor.tail_frames();
                     (RetainedEffect::Delay(processor), 0, tail, bytes)
                 }
                 EffectIr::Reverb(_) => {
-                    let (processor, bytes) = ReverbEffectProcessor::for_audition(
-                        &effect,
-                        sample_rate,
-                        storage,
-                        controls,
-                    )?;
+                    let (processor, bytes) =
+                        ReverbEffectProcessor::for_audition(&effect, sample_rate, controls)?;
                     let tail = processor.tail_frames();
                     (RetainedEffect::Reverb(Box::new(processor)), 0, tail, bytes)
                 }
@@ -209,7 +174,7 @@ impl RetainedAuditionChain {
                         .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "DSP workspace limit"))?;
                     let processor = wasm::Processor::new(spec)?;
                     let bound = processor
-                        .state_bytes_bound(storage)
+                        .state_bytes_bound()
                         .checked_add(controls)
                         .ok_or_else(|| {
                             EngineError::new("RESOURCE_LIMIT", "DSP controls are too large")
@@ -271,12 +236,7 @@ impl RetainedAuditionChain {
                 // Stage index, active end, effect kind and state wrapper.
                 .and_then(|bytes| bytes.checked_add(256))
                 .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "audition state is too large"))?;
-            if state_bytes_bound > MAX_CHECKPOINT_STATE_BYTES {
-                return Err(EngineError::new(
-                    "RESOURCE_LIMIT",
-                    "audition effect state exceeds 16 MiB",
-                ));
-            }
+            check_live_state(state_bytes_bound, "audition effect state")?;
             let distortion_workspace = if let RetainedEffect::Distortion(processor) = &retained {
                 let bytes = processor.workspace_bytes_bound();
                 if let Some(reservation) = &mut reservation {
@@ -358,92 +318,17 @@ impl RetainedAuditionChain {
             .count()
     }
 
-    pub(crate) fn checkpoint(&self, frame: usize) -> Value {
-        json!({
-            "kind": "retained-audition-chain",
-            "version": "1",
-            "frame": frame,
-            "latencyFrames": self.latency_frames,
-            "outputActiveEnd": self.output_active_end,
-            "stages": self.stages.iter().enumerate().map(|(index, stage)| {
-                let (effect_kind, state) = match &stage.effect {
-                    RetainedEffect::Eq(processor) => (processor.kind(), Some(processor.checkpoint())),
-                    RetainedEffect::Compressor(processor) => ("compressor", Some(processor.checkpoint())),
-                    RetainedEffect::Limiter(processor) => ("limiter-envelope", Some(processor.checkpoint())),
-                    RetainedEffect::Delay(processor) => (processor.kind(), Some(processor.checkpoint())),
-                    RetainedEffect::Reverb(processor) => (processor.kind(), Some(processor.checkpoint())),
-                    RetainedEffect::Wasm(p) => ("wasm-v1",Some(p.checkpoint())),
-                RetainedEffect::Distortion(processor) => ("distortion", Some(processor.checkpoint())),
-                };
-                StageCheckpoint {
-                    index,
-                    active_end: stage.active_end,
-                    effect_kind: effect_kind.to_owned(),
-                    state,
-                }
-            }).collect::<Vec<_>>(),
+    #[cfg(test)]
+    pub(crate) fn effect_kinds(&self) -> impl Iterator<Item = &'static str> {
+        self.stages.iter().map(|stage| match &stage.effect {
+            RetainedEffect::Eq(p) => p.kind(),
+            RetainedEffect::Delay(p) => p.kind(),
+            RetainedEffect::Reverb(p) => p.kind(),
+            RetainedEffect::Compressor(_) => "compressor",
+            RetainedEffect::Limiter(_) => "limiter-envelope",
+            RetainedEffect::Distortion(_) => "distortion",
+            RetainedEffect::Wasm(_) => "wasm-v1",
         })
-    }
-
-    pub(crate) fn restore_checkpoint(&mut self, value: &Value, frame: usize) -> Result<()> {
-        let state: ChainCheckpoint = serde_json::from_value(value.clone()).map_err(|_| {
-            EngineError::new(
-                "INVALID_CHECKPOINT",
-                "audition chain checkpoint state is malformed",
-            )
-        })?;
-        if state.kind != "retained-audition-chain"
-            || state.version != "1"
-            || state.frame != frame
-            || state.latency_frames != self.latency_frames
-            || state.output_active_end != self.output_active_end
-            || state.stages.len() != self.stages.len()
-        {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "audition chain checkpoint identity or extent is incompatible",
-            ));
-        }
-        for (index, (stage, checkpoint)) in self.stages.iter_mut().zip(state.stages).enumerate() {
-            if checkpoint.index != index || checkpoint.active_end != stage.active_end {
-                return Err(EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "audition chain checkpoint stage linkage is incompatible",
-                ));
-            }
-            match (
-                &mut stage.effect,
-                checkpoint.effect_kind.as_str(),
-                checkpoint.state,
-            ) {
-                (RetainedEffect::Eq(processor), "eq-effect", Some(state)) => {
-                    processor.restore_checkpoint(&state)?
-                }
-                (RetainedEffect::Delay(processor), "delay-effect", Some(state)) => {
-                    processor.restore_checkpoint(&state)?
-                }
-                (RetainedEffect::Reverb(processor), "reverb-effect", Some(state)) => {
-                    processor.restore_checkpoint(&state)?
-                }
-                (RetainedEffect::Compressor(processor), "compressor", Some(state)) => {
-                    processor.restore_checkpoint(&state)?
-                }
-                (RetainedEffect::Limiter(processor), "limiter-envelope", Some(state)) => {
-                    processor.restore_checkpoint(&state, frame)?
-                }
-                (RetainedEffect::Wasm(p), "wasm-v1", Some(state)) => p.restore(&state)?,
-                (RetainedEffect::Distortion(processor), "distortion", Some(state)) => {
-                    processor.restore(&state, frame)?;
-                }
-                _ => {
-                    return Err(EngineError::new(
-                        "INVALID_CHECKPOINT",
-                        "audition chain checkpoint processor topology is incompatible",
-                    ));
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn process(
@@ -455,54 +340,6 @@ impl RetainedAuditionChain {
             stage.process(audio, absolute_start)?;
         }
         Ok(())
-    }
-
-    /// Large prepared blocks permit finite-history distortion workers while
-    /// other processors retain their original serial recurrence and ordering.
-    pub(crate) fn process_prepared(
-        &mut self,
-        audio: &mut DecodedAudio,
-        absolute_start: usize,
-        cancelled: &(impl Fn() -> bool + Sync),
-    ) -> Result<usize> {
-        let frames = audio.frames();
-        let mut extra_frames = 0;
-        for stage in &mut self.stages {
-            if let RetainedEffect::Distortion(processor) = &mut stage.effect {
-                let (left, right) = audio.data.split_at_mut(1);
-                extra_frames += processor.process_prepared(
-                    &mut left[0],
-                    &mut right[0],
-                    absolute_start,
-                    cancelled,
-                )?;
-                continue;
-            }
-            if let RetainedEffect::Limiter(processor) = &mut stage.effect {
-                *audio = processor.process_prepared(audio, cancelled)?;
-                continue;
-            }
-            let mut block = DecodedAudio {
-                channels: 2,
-                sample_rate: audio.sample_rate,
-                data: vec![Vec::with_capacity(512), Vec::with_capacity(512)],
-            };
-            for offset in (0..frames).step_by(512) {
-                if cancelled() {
-                    return Err(EngineError::new("CANCELLED", "master replay was cancelled"));
-                }
-                let limit = (offset + 512).min(frames);
-                for channel in 0..2 {
-                    block.data[channel].clear();
-                    block.data[channel].extend_from_slice(&audio.data[channel][offset..limit]);
-                }
-                stage.process(&mut block, absolute_start + offset)?;
-                for channel in 0..2 {
-                    audio.data[channel][offset..limit].copy_from_slice(&block.data[channel]);
-                }
-            }
-        }
-        Ok(extra_frames)
     }
 }
 
@@ -585,6 +422,7 @@ impl Stage {
 mod tests {
     use super::*;
     use crate::ir::types::ProjectIr;
+    use serde_json::json;
 
     fn effects(lookahead_ms: f64) -> Vec<EffectIr> {
         let compressor: ProjectIr = serde_json::from_str(include_str!(
@@ -617,14 +455,14 @@ mod tests {
     }
 
     #[test]
-    fn serialized_dynamics_history_fits_its_admitted_bound_at_every_rate() {
+    fn live_dynamics_history_fits_its_admitted_bound_at_every_rate() {
         for rate in [44_100, 48_000, 96_000] {
             for lookahead in [0.0, 7.0, 100.0] {
                 let effects = effects(lookahead);
                 for selected in [vec![effects[0].clone()], vec![effects[1].clone()], effects] {
                     let mut chain = RetainedAuditionChain::new(
                         0,
-                        selected.clone(),
+                        selected,
                         rate,
                         0,
                         rate as usize * 2,
@@ -644,37 +482,22 @@ mod tests {
                             })
                             .collect(),
                     };
+                    let input = audio.clone();
                     chain.process(&mut audio, 0).unwrap();
-                    let state = chain.checkpoint(frames);
-                    let bytes = serde_json::to_vec(&state).unwrap().len();
-                    assert!(
-                        bytes <= chain.state_bytes_bound(),
-                        "rate={rate}, lookahead={lookahead}: {bytes} > {}",
-                        chain.state_bytes_bound()
-                    );
-                    assert!(chain.state_bytes_bound() <= MAX_CHECKPOINT_STATE_BYTES);
-                    let mut restored = RetainedAuditionChain::new(
-                        0,
-                        selected,
-                        rate,
-                        0,
-                        rate as usize * 2,
-                        None,
-                        None,
-                    )
-                    .unwrap();
-                    restored.restore_checkpoint(&state, frames).unwrap();
-                    assert_eq!(restored.checkpoint(frames), state);
+                    assert!(chain.state_bytes_bound() >= chain.latency_frames() * 8);
+                    check_live_state(chain.state_bytes_bound(), "live chain").unwrap();
+                    chain.initialize(0).unwrap();
+                    let mut repeated = input;
+                    chain.process(&mut repeated, 0).unwrap();
+                    assert_eq!(audio.data, repeated.data);
                 }
             }
         }
     }
 
     #[test]
-    fn serialized_dynamics_history_refuses_oversize_before_construction() {
-        for storage in [HistoryStorage::Live, HistoryStorage::Checkpoint] {
-            assert!(stereo_history_bytes_bound(usize::MAX, storage).is_err());
-        }
+    fn live_dynamics_history_refuses_oversize_before_construction() {
+        assert!(stereo_history_bytes_bound(usize::MAX).is_err());
         for effect in effects(60_000.0) {
             let result =
                 RetainedAuditionChain::new(0, vec![effect], 96_000, 0, 192_000, None, None);
@@ -682,6 +505,7 @@ mod tests {
                 panic!("oversized history was admitted");
             };
             assert_eq!(error.code, "RESOURCE_LIMIT");
+            assert_eq!(error.details.unwrap()["reason"], "session-state-limit");
         }
     }
 }

@@ -261,6 +261,32 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn clean_recognizes_retired_session_objects_without_a_session_writer() {
+        let root = std::env::temp_dir().join(format!(
+            "audio-engine-legacy-session-cache-{}-{}",
+            std::process::id(),
+            OBJECT_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let profile = root
+            .join("cache/schema-2_28")
+            .join(format!("profile-{}", "a".repeat(64)));
+        let id = "b".repeat(64);
+        fs::create_dir_all(profile.join("locks")).unwrap();
+        for (kind, payload) in [("dependencies", "native.pcm"), ("states", "state.json")] {
+            let object = profile.join(kind).join(&id);
+            fs::create_dir_all(&object).unwrap();
+            fs::write(object.join("manifest.json"), b"{}").unwrap();
+            fs::write(object.join(payload), b"data").unwrap();
+            fs::write(profile.join(format!("locks/{kind}-{id}.lock")), []).unwrap();
+        }
+        trim(&root, 0).unwrap();
+        assert_eq!(command(&root, "dry-run").unwrap()["selectedObjects"], 2);
+        assert_eq!(command(&root, "clean").unwrap()["removedBytes"], 12);
+        assert_eq!(command(&root, "inspect").unwrap()["objectsBefore"], 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn maintenance_respects_identity_access_time_locks_and_unmanaged_files() {
         let root = std::env::temp_dir().join(format!(
             "audio-engine-cache-maintenance-unit-{}-{}",

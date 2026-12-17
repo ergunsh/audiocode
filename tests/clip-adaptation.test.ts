@@ -1,3 +1,4 @@
+import {checkPlayback} from "./support/playback.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createHash} from "node:crypto";
@@ -222,7 +223,7 @@ test("prepared clip cache binds adaptation, survives gain edits, and repairs cor
 });
 
 
-test("adapted clip retained streams and restored seeks equal offline stereo PCM", async t => {
+test("adapted clip retained streams and live seeks equal offline stereo PCM", async t => {
   const root=await mkdtemp(resolve(tmpdir(),"audiocode-clip-state-")); t.after(()=>rm(root,{recursive:true,force:true}));
   const signal=sine(hz(331)).gain(dB(-18));
   const exported=await render(standalone(signal,{duration:sec(3),executionContext:{projectRoot:root}}),"master");
@@ -234,37 +235,7 @@ test("adapted clip retained streams and restored seeks equal offline stereo PCM"
       tempoMap:tempoMap([{at:beats(0),bpm:bpm(120)},{at:beats(3),bpm:bpm(90)}]),executionContext:{projectRoot:root}});
     const reference=await render(authored,"master",{sampleRate,quality:"preview",intent:"preview",tail:"truncate"});
     const expected=(await readFile(reference.path)).subarray(44);
-    const prepared=(await prepareProject(authored)).prepared;
-    for(const mode of ["fast","exact"] as const) {
-      const session=await NativeDevSession.open(prepared,sampleRate,mode);
-      try {
-        assert.equal(session.opened.durationFrames,expected.length/8);
-        let cursor=0,count=0;
-        while(cursor<session.opened.durationFrames) {
-          const end=Math.min(cursor+[1,127,511,512,513,4093,8191][count++%7]!,session.opened.durationFrames);
-          assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8)); cursor=end;
-        }
-        let restored=false;
-        for(const target of [2*sampleRate,Math.round(.53*sampleRate),Math.round(3.1*sampleRate)]) {
-          const seek=await session.seekFrames(target); restored ||= (seek.restoredFrame ?? 0)>0;
-          assert.ok(seek.checkpointStateBytes<=16*1024*1024);
-          for(let cursor=seek.cursorFrame;cursor<target+997;) {
-            const end=Math.min(cursor+8191,target+997);
-            assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-          }
-        }
-        if(mode==='fast') assert.ok(restored,"restore actual non-origin prepared clip state");
-      } finally {await session.close();}
-      const restarted=await NativeDevSession.open(prepared,sampleRate,mode);
-      try {
-        const target=2*sampleRate,seek=await restarted.seekFrames(target);
-        if(mode==='fast') assert.ok((seek.restoredFrame??0)>0,"restart uses persisted adapted clip state");
-        for(let cursor=seek.cursorFrame;cursor<target+997;) {
-          const end=Math.min(cursor+8191,target+997);
-          assert.deepEqual((await restarted.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-        }
-      } finally {await restarted.close();}
-    }
+    await checkPlayback(authored, sampleRate, expected, [2, .53, 3.1]);
   }
 });
 

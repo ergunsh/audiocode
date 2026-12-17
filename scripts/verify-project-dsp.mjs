@@ -132,25 +132,6 @@ try {
     const partial=await render(project,{sampleRate,range:A.sec(.7,1.1)});
     assert(partial.data.equals(full.data.subarray(8*Math.round(sampleRate*.7),8*Math.round(sampleRate*1.1))));
     assert.equal((await render(project,{sampleRate,intent:"export"})).result.nativePcmHash,full.result.nativePcmHash);
-    const fast=await NativeDevSession.open(prepared,sampleRate,"fast");
-    try {
-      assert(fast.opened.effectStateBytesBound>=2*pageBytes,"checkpoint includes hex-encoded memory");
-      let at=0;
-      for(const size of [1,127,513,4111,8191,9973]){
-        const end=at+size;
-        assert((await fast.advanceFrames(at,end)).bytes.subarray(44).equals(full.data.subarray(8*at,8*end)));
-        at=end;
-      }
-      while(at<full.frames){
-        const end=Math.min(at+8191,full.frames);
-        assert((await fast.advanceFrames(at,end)).bytes.subarray(44).equals(full.data.subarray(8*at,8*end)));
-        at=end;
-      }
-      const seek=await fast.seekFrames(sampleRate);
-      assert.equal(seek.restoredFrame,sampleRate);
-      assert((await fast.advanceFrames(sampleRate,sampleRate+375)).bytes.subarray(44)
-        .equals(full.data.subarray(8*sampleRate,8*(sampleRate+375))));
-    } finally {await fast.close();}
     // One definition reused at two positions must have distinct delay memory.
     const instance=fx(.5);
     const twice=await render(score([instance,instance]),{sampleRate});
@@ -165,6 +146,26 @@ try {
         const block=await live.advanceFrames(start,end);
         assert(block.bytes.subarray(44).equals(reference.data.subarray(8*start,8*end)));
       }
+      for(let at=2459;at<reference.frames;){
+        const end=Math.min(at+live.opened.maxAdvanceFrames,reference.frames);
+        const block=await live.advanceFrames(at,end);
+        assert(block.bytes.subarray(44).equals(reference.data.subarray(8*at,8*end)));
+        at=end;
+      }
+      // A seek resets oscillator history at the warmup anchor. Use a dry
+      // session with that same anchor to isolate the processor's one-frame delay.
+      const clean=await NativeDevSession.open((await prepareProject(score())).prepared,sampleRate);
+      try {
+        const [wetSeek,drySeek]=await Promise.all([live.seekFrames(sampleRate),clean.seekFrames(sampleRate)]);
+        assert.equal(wetSeek.initialization.anchorFrame,sampleRate*3/4);
+        assert.equal(drySeek.initialization.anchorFrame,wetSeek.initialization.anchorFrame);
+        const wetBlock=decodeWav((await live.advanceFrames(sampleRate,sampleRate+375)).bytes);
+        const dryBlock=decodeWav((await clean.advanceFrames(sampleRate,sampleRate+375)).bytes);
+        for(let ch=0;ch<2;ch++){
+          assert(dryBlock.pcm[ch].some(sample=>Math.abs(sample)>.01));
+          for(let i=1;i<375;i++)assert.equal(wetBlock.pcm[ch][i],Math.fround(dryBlock.pcm[ch][i-1]*.5));
+        }
+      } finally {await clean.close();}
       await live.seekFrames(0);
       const replay=await live.advanceFrames(0,512);
       assert(replay.bytes.subarray(44).equals(reference.data.subarray(0,8*512)),"seek resets guest memory");
@@ -181,7 +182,7 @@ try {
       const after=decodeWav((await live.advanceFrames(512,1024)).bytes);
       assert.equal(after.pcm[0][0],dry.pcm[0][511]*.25,"first sample retains the live memory");
     } finally {await live.close();}
-    console.log("offline range and tail, independent instances, live edits, seeks and checkpoints",sampleRate);
+    console.log("offline range and tail, independent instances, live edits and seeks",sampleRate);
   }
   const motion=A.env.curve([{at:A.ms(0),value:A.norm(.5)},{at:A.ms(500),value:A.norm(.25)}],
     {scope:"project",interpolation:"step"});

@@ -10,6 +10,48 @@ use std::{
 };
 
 #[test]
+fn native_playback_rejects_retired_modes_before_opening_a_project() {
+    for (mode, profile, expected) in [
+        (
+            "fast",
+            "limiter-envelope-audition-v1",
+            "INVALID_PLAYBACK_MODE",
+        ),
+        ("exact", "exact-playback-v1", "INVALID_PLAYBACK_MODE"),
+        (
+            "interactive",
+            "exact-playback-v1",
+            "INVALID_PLAYBACK_PROFILE",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_audio-engine"))
+            .args([
+                "dev-session",
+                "--ir",
+                "/nonexistent/project.ir.json",
+                "--target",
+                "master",
+                "--project-root",
+                "/nonexistent",
+                "--artifact-root",
+                "/nonexistent/.audio",
+                "--options",
+                "/nonexistent/options.json",
+                "--playback-mode",
+                mode,
+                "--playback-profile",
+                profile,
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let failure: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(failure["error"]["code"], expected);
+    }
+}
+
+#[test]
 fn companion_bus_mix_stdio_acknowledges_identity_and_changes_real_pcm() {
     let root = temp_root("companion-mix-stdio");
     let ir = fixture_path("companion-bus-mix.ir.json");
@@ -58,7 +100,7 @@ fn companion_bus_mix_stdio_acknowledges_identity_and_changes_real_pcm() {
     ];
     let mut stdin = child.stdin.take().unwrap();
     for mut command in commands {
-        command["protocol"] = json!("native-dev-session-v19");
+        command["protocol"] = json!("native-dev-session-v20");
         let header = serde_json::to_vec(&command).unwrap();
         stdin
             .write_all(&(header.len() as u32).to_be_bytes())
@@ -90,6 +132,12 @@ fn companion_bus_mix_stdio_acknowledges_identity_and_changes_real_pcm() {
         frames.push((serde_json::from_slice::<Value>(&header).unwrap(), payload));
     }
     assert_eq!(frames.len(), 14);
+    assert_eq!(frames[0].0["protocol"], "native-dev-session-v20");
+    assert_eq!(frames[0].0["playbackMode"], "interactive");
+    assert_eq!(frames[0].0["playbackProfile"], "interactive-audition-v3");
+    assert!(frames[0].0.get("preFaderDependencyHash").is_none());
+    assert!(frames[3].0.get("routedBranchDependencies").is_none());
+    assert!(frames[5].0.get("checkpointHash").is_none());
     assert_eq!(frames[1].0["error"]["code"], "STALE_MIX");
     assert_eq!(frames[2].0["type"], "mix-applied");
     assert_eq!(frames[2].0["applied"]["mixGeneration"], 1);

@@ -84,8 +84,9 @@ human-owned or borrowed server; Ctrl-C only your own foreground process.
 
 Workspace discovery accepts a file, directory or current directory. It recognizes
 ordinary entries without evaluating every file. Each listener owns its selection;
-switching starts paused and releases its old work. **Play** starts live playback.
-After a seek, the engine can approximate earlier effect state. Live limiting can
+switching starts paused and releases its old work. **Play** starts Interactive
+playback. After a seek, the engine warms up from at most 250 ms before the
+playhead. Long effect histories can sound different. Live limiting can
 also differ from the exported master. Use **Playback options → Listen to rendered
 audio** to check the authored mix through the offline renderer. It renders short
 passages as you listen, with tails cut at the end of the score. It may buffer.

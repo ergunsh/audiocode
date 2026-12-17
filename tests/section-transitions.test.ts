@@ -1,3 +1,4 @@
+import {checkPlayback} from "./support/playback.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
@@ -5,8 +6,6 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {AudioCodeError, arrange, audioClip, bars, beats, bpm, bus, dB, hz, instrument, master, meterMap, ms, note, project, registry, render, sample, sec, section, sine, standalone, transition, type Transition} from "../packages/sdk/src/index.js";
 import {compileProjectIr, migrateIr} from "../packages/sdk/src/ir.js";
-import {prepareProject} from "../packages/sdk/src/runtime.js";
-import {NativeDevSession} from "../packages/sdk/src/dev/native-session.js";
 import {channel, inspectWav} from "./audio-helpers.js";
 
 const code = (expected: string) => (error: unknown) => error instanceof AudioCodeError && error.code === expected;
@@ -91,34 +90,13 @@ test("native section envelopes, cuts and overlap match independent source sums a
   }
 });
 
-test("section boundaries survive irregular playback chunks and persisted restart", async t => {
+test("section boundaries survive irregular playback chunks and live seeks", async t => {
   const root=await mkdtemp(join(tmpdir(),"audiocode-transition-state-"));t.after(()=>rm(root,{recursive:true,force:true}));
   const song=arrange(section("intro",{length:beats(6),layers:[part()],transitionOut:transition.fade({duration:beats(4)})}),section("main",{length:beats(6),layers:[part()],transitionOut:transition.overlap({duration:beats(2)})}),section("outro",{length:beats(6),layers:[part()],transitionOut:transition.cut()}));
   const authored=routed(song,root);
   for(const sampleRate of [44100,48000,96000] as const) {
     const full=await render(authored,"master",{sampleRate,tail:"truncate",quality:"preview",intent:"preview"});
-    const expected=(await readFile(full.path)).subarray(44),prepared=(await prepareProject(authored)).prepared;
-    for(const mode of ["fast","exact"] as const) {
-      const session=await NativeDevSession.open(prepared,sampleRate,mode);
-      try {
-        let cursor=0,index=0;
-        while(cursor<session.opened.durationFrames) {
-          const end=Math.min(cursor+[1,127,511,513,4093,8191][index++%6]!,session.opened.durationFrames);
-          assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-        }
-      } finally {await session.close();}
-      const restarted=await NativeDevSession.open(prepared,sampleRate,mode);
-      try {
-        for(const seconds of [2.3,3.1,5.3]) {
-          const target=Math.round(seconds*sampleRate),seek=await restarted.seekFrames(target);
-          if(mode==="fast")assert.ok((seek.restoredFrame??0)>0,"restore real persisted section state");
-          for(let cursor=seek.cursorFrame;cursor<target+997;) {
-            const end=Math.min(cursor+8191,target+997);
-            assert.deepEqual((await restarted.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-          }
-        }
-      } finally {await restarted.close();}
-    }
+    await checkPlayback(authored, sampleRate, (await readFile(full.path)).subarray(44), [2.3, 3.1, 5.3]);
   }
 });
 
@@ -144,22 +122,6 @@ test("Buffer and materialization clips receive one section envelope while direct
     assert.ok(worst<1e-7,`${source.constructor.name} ${sampleRate}: independent clip envelope ${worst}`);
     const tapped=project({arrangement:song,tempo:bpm(120),master:master({input:bus({id:"main",input:[clip,overlay]})}),executionContext:{projectRoot:root}});
     assert.equal((await render(tapped,"master",{sampleRate,tail:"truncate",quality:"preview",intent:"preview"})).nativePcmHash,full.nativePcmHash);
-    const expected=wav.bytes.subarray(44),prepared=(await prepareProject(tapped)).prepared;
-    const session=await NativeDevSession.open(prepared,sampleRate,"fast");
-    try {
-      for(let cursor=0;cursor<session.opened.durationFrames;) {
-        const end=Math.min(cursor+8191,session.opened.durationFrames);
-        assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-      }
-    } finally {await session.close();}
-    const restarted=await NativeDevSession.open(prepared,sampleRate,"fast");
-    try {
-      const target=Math.round(3.3*sampleRate),seek=await restarted.seekFrames(target);
-      assert.ok((seek.restoredFrame??0)>0);
-      for(let cursor=seek.cursorFrame;cursor<target+997;) {
-        const end=Math.min(cursor+8191,target+997);
-        assert.deepEqual((await restarted.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-      }
-    } finally {await restarted.close();}
+    await checkPlayback(tapped, sampleRate, wav.bytes.subarray(44), [3.3]);
   }
 });

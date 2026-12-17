@@ -1,3 +1,4 @@
+import { playbackProfiles } from '@/data/contract';
 import { validateParts, validateTimeline, type Arrangement } from '@/data/arrangement';
 import { validateGrid } from '@/data/grid';
 import { noteViewport, validateNotePage, type NoteView } from '@/data/notes';
@@ -61,8 +62,8 @@ export function showScore(domains: Domains, { model, views, result }: Score) {
   const selection = prefs.projects[projectPath]?.selection ?? null;
   domains.setPreferences({ projects: { ...prefs.projects, [projectPath]: {selection, start: 0, end: durationFrames} } });
   domains.acceptAuthored({
-    protocol: 'excerpt-player-v22', projectPath, projectHash, revision, generation, sampleRate, channels: 2,
-    durationSeconds: durationFrames / sampleRate, initialPlaybackMode: 'exact', buildStatus: 'ready',
+    protocol: 'excerpt-player-v23', projectPath, projectHash, revision, generation, sampleRate, channels: 2,
+    durationSeconds: durationFrames / sampleRate, initialPlaybackMode: 'interactive', playbackProfiles, buildStatus: 'ready',
     renderStatus: 'idle', buildError: null, semanticNoop: false,
   });
   domains.arrangement.set({ status: 'ready', value: model });

@@ -16,15 +16,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EvaluationSession, evaluateProject, type EvaluatedProject } from "./evaluate.js";
-import {
-  EXACT_PLAYBACK_PROFILE,
-  FAST_PLAYBACK_PROFILE,
-  INTERACTIVE_PLAYBACK_PROFILE,
-  NativeDevSession,
-  type NativeSessionAudio,
-  type PlaybackMode,
-  type PlaybackProfile,
-} from "./native-session.js";
+import { NativeDevSession, type NativeSessionAudio, type NativeRevisionApplied } from "./native-session.js";
+import { playbackProfiles, type PlaybackMode, type PlaybackProfile } from "./playback.js";
 import { DevFileWatcher } from "./watcher.js";
 import { renderPrepared, type DevRenderPlan, type Diagnostic, type PreparedProject } from "../runtime.js";
 import { AudioCodeError, sec } from "../units.js";
@@ -38,14 +31,11 @@ const MAX_EXCERPT_HANDLES = 128;
 const MAX_EXCERPT_BYTES = 128 * 1024 * 1024;
 const MAX_NATIVE_STATE_BYTES_PER_CLIENT = 16 * 1024 * 1024;
 const MAX_NATIVE_RESPONSE_BYTES = 1024 * 1024;
-const EXCERPT_SECONDS = 2;
+const OFFLINE_EXCERPT_SECONDS = 2;
+const liveExcerptSeconds = (start: number) => start === 0 ? 0.075 : 0.1;
 // Cookies are host-scoped, so concurrent loopback ports need distinct names.
 export function sessionCookieName(origin: string): string {
   return `audiocode_session_${new URL(origin).port}`;
-}
-
-function playbackProfile(mode: PlaybackMode): PlaybackProfile {
-  return mode === "exact" ? EXACT_PLAYBACK_PROFILE : mode === "fast" ? FAST_PLAYBACK_PROFILE : INTERACTIVE_PLAYBACK_PROFILE;
 }
 
 interface Revision {
@@ -70,7 +60,7 @@ export interface DevState {
   historyId?: string;
   incoming?: string;
   canvas?: CanvasSnapshot;
-  readonly protocol: "excerpt-player-v22";
+  readonly protocol: "excerpt-player-v23";
   readonly projectPath: string;
   projectHash: string;
   revision: string;
@@ -90,8 +80,8 @@ export interface DevState {
   diagnostics: readonly Diagnostic[];
   changedFiles: readonly string[];
   semanticNoop: boolean;
-  readonly initialPlaybackMode: "exact";
-  readonly playbackProfiles: Readonly<Record<PlaybackMode, PlaybackProfile>>;
+  readonly initialPlaybackMode: "interactive";
+  readonly playbackProfiles: typeof playbackProfiles;
   limitation: string;
   sequence: number;
   readonly resourceCaps: {
@@ -104,7 +94,6 @@ export interface DevState {
     readonly nativeStateBytesPerClient: number;
     readonly nativeResponseBytes: number;
     readonly durationEntries: number;
-    readonly unsupportedEntries: number;
   };
   resourceUsage: {
     eventClients: number;
@@ -116,7 +105,6 @@ export interface DevState {
     nativeStateBytes: number;
     largestNativeResponseBytes: number;
     durationEntries: number;
-    unsupportedEntries: number;
     highWater: {
       eventClients: number;
       playbackClients: number;
@@ -127,7 +115,6 @@ export interface DevState {
       nativeStateBytes: number;
       largestNativeResponseBytes: number;
       durationEntries: number;
-      unsupportedEntries: number;
     };
   };
 }
@@ -145,7 +132,7 @@ interface ExcerptRecord {
   readonly channels: 2;
   readonly contentHash: string;
   readonly cached: boolean;
-  readonly backend: "native-session" | "exact-render";
+  readonly backend: "native-session" | "offline-render";
   readonly playbackMode: PlaybackMode;
   readonly playbackProfile: PlaybackProfile;
   readonly profileHash?: string;
@@ -156,12 +143,6 @@ interface ExcerptRecord {
   readonly processedFromFrame?: number;
   readonly processedToFrame?: number;
   readonly work?: NativeSessionAudio["work"];
-  readonly restoredFromFrame?: number;
-  readonly checkpointHash?: string;
-  readonly checkpointStateBytes?: number;
-  readonly preFaderDependencyHash?: string;
-  readonly preFaderDependencyObjects?: readonly string[];
-  readonly routedBranchDependencies?: NativeSessionAudio["routedBranchDependencies"];
   readonly requestedStartSeconds: number;
   readonly requestedEndSeconds: number;
   readonly playbackDurationFrames: number;
@@ -176,17 +157,13 @@ interface ActiveRender {
   readonly revision: string;
   readonly transportEpoch: number;
   readonly playbackMode: PlaybackMode;
-  readonly playbackProfile: PlaybackProfile;
-  readonly clientId: string;
 }
 
 interface NativeSessionSlot {
   transportEpoch: number;
   revision: string;
   candidate?: { revision: string; generation: number };
-  lastApplication?: {revision: string; value: import("./native-session.js").NativeRevisionApplied};
-  readonly playbackMode: PlaybackMode;
-  readonly playbackProfile: PlaybackProfile;
+  lastApplication?: {revision: string; value: NativeRevisionApplied};
   readonly value: NativeDevSession;
 }
 
@@ -375,7 +352,6 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
   const mixMemory=(clientId:string)=>embedded?.mixMemory??mixBank.project(clientId);
   const mixPending=new Map<string,{done:Promise<void>;controller:AbortController}>();
   const ownedNativeSessions = new Set<NativeDevSession>();
-  const unsupportedNativeSessions = new Set<string>();
   const playbackDurationFrames = new Map<string, number>();
   const revisions = new Map<string, Revision>([[first.id, first]]);
   const excerpts = new Map<string, ExcerptRecord>();
@@ -385,7 +361,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     ...(initial.songTitle && {songTitle:initial.songTitle}),
     ...(initial.takeNote && {takeNote:initial.takeNote}),
     ...(initial.canvas && {canvas: openCanvas(initial.canvas, first.projectHash)}),
-    protocol: "excerpt-player-v22",
+    protocol: "excerpt-player-v23",
     projectPath,
     projectHash: first.projectHash,
     revision: first.id,
@@ -405,9 +381,9 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     diagnostics: first.diagnostics,
     changedFiles: [],
     semanticNoop: false,
-    initialPlaybackMode: "exact",
-    playbackProfiles: Object.freeze({ exact: EXACT_PLAYBACK_PROFILE, fast: FAST_PLAYBACK_PROFILE, interactive: INTERACTIVE_PLAYBACK_PROFILE }),
-    limitation: "Exact preserves ordinary v1 rendering. Fast uses approximate mastering. Interactive adds indexed seeking and approximate transport state with small buffers; prospective candidates prepare during playback.",
+    initialPlaybackMode: "interactive",
+    playbackProfiles,
+    limitation: "Interactive playback approximates mastering and seek history. Offline listening renders the authored master without temporary mix changes.",
     sequence: 0,
     resourceCaps: Object.freeze({
       eventClients: MAX_EVENT_CLIENTS,
@@ -418,8 +394,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       excerptBytes: excerptByteLimit,
       nativeStateBytesPerClient: MAX_NATIVE_STATE_BYTES_PER_CLIENT,
       nativeResponseBytes: MAX_NATIVE_RESPONSE_BYTES,
-      durationEntries: MAX_REVISIONS * 2,
-      unsupportedEntries: MAX_REVISIONS * 2,
+      durationEntries: MAX_REVISIONS,
     }),
     resourceUsage: {
       eventClients: 0,
@@ -431,7 +406,6 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       nativeStateBytes: 0,
       largestNativeResponseBytes: 0,
       durationEntries: 0,
-      unsupportedEntries: 0,
       highWater: {
         eventClients: 0,
         playbackClients: 0,
@@ -442,7 +416,6 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         nativeStateBytes: 0,
         largestNativeResponseBytes: 0,
         durationEntries: 0,
-        unsupportedEntries: 0,
       },
     },
   };
@@ -460,7 +433,6 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       nativeStateBytes,
       largestNativeResponseBytes,
       durationEntries: playbackDurationFrames.size,
-      unsupportedEntries: unsupportedNativeSessions.size,
     };
     const highWater = state.resourceUsage.highWater;
     for (const key of Object.keys(usage) as Array<keyof typeof usage>) {
@@ -490,19 +462,18 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
 
   let openingNative=0;
   const restoreNotices=new WeakMap<NativeDevSession,readonly RemovedMixTarget[]>();
-  const openNative = async (revision:Revision,playbackMode:PlaybackMode,selectedProfile:PlaybackProfile,clientId?:string):Promise<NativeDevSession> => {
-    if(playbackMode==='interactive'&&clientId!==undefined)mixMemory(clientId).admit([]);
+  const openNative = async (revision:Revision,clientId?:string):Promise<NativeDevSession> => {
+    if(clientId!==undefined)mixMemory(clientId).admit([]);
     if(ownedNativeSessions.size+openingNative>=MAX_PLAYBACK_CLIENTS)throw new AudioCodeError('RESOURCE_LIMIT','native playback ownership exceeds eight clients');
     openingNative++;
     let owner:NativeDevSession;
-    try {owner=await NativeDevSession.open(revision.prepared,revision.plan.sampleRate,playbackMode,selectedProfile);ownedNativeSessions.add(owner);}
+    try {owner=await NativeDevSession.open(revision.prepared,revision.plan.sampleRate);ownedNativeSessions.add(owner);}
     finally {openingNative--;}
     try {
       if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
-      if(owner.opened.sourceDurationFrames!==revision.plan.sourceDurationFrames||owner.opened.sampleRate!==revision.plan.sampleRate
-        ||owner.opened.playbackMode!==playbackMode||owner.opened.playbackProfile!==selectedProfile)throw new AudioCodeError('INVALID_SESSION_FRAME','native session plan differs from the prepared revision');
+      if(owner.opened.sourceDurationFrames!==revision.plan.sourceDurationFrames||owner.opened.sampleRate!==revision.plan.sampleRate)throw new AudioCodeError('INVALID_SESSION_FRAME','native session plan differs from the prepared revision');
       const saved=clientId===undefined?undefined:mixMemory(clientId).read();
-      if(playbackMode==='interactive'&&saved&&saved.state.generation>0){
+      if(saved&&saved.state.generation>0){
         const restored=await owner.restoreMix(revision.projectHash,saved.state);
         if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
         restoreNotices.set(owner,restored.removedMixTargets);
@@ -511,7 +482,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     } catch(error) {owner.kill();ownedNativeSessions.delete(owner);throw error;}
   };
   const rememberMix=(clientId:string,owner:NativeDevSession,removed:readonly RemovedMixTarget[]=restoreNotices.get(owner)??[],clearNotices=false)=>{
-    if(owner.opened.mixState)mixMemory(clientId).accept(owner.opened.projectHash,owner.opened.mixState,removed,clearNotices);
+    mixMemory(clientId).accept(owner.opened.projectHash,owner.opened.mixState,removed,clearNotices);
   };
 
   const nativeExcerpt = async (
@@ -519,209 +490,78 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     startSeconds: number,
     endSeconds: number,
     signal: AbortSignal,
-    playbackMode: PlaybackMode,
-    selectedProfile: PlaybackProfile,
     clientId: string,
     transportEpoch: number,
     applyGeneration?: number,
     applicationFrame?: number,
-  ): Promise<(NativeSessionAudio & {revisionApplication?: import("./native-session.js").NativeRevisionApplied}) | undefined> => {
-    const sessionKey = `${revision.id}\u0000${playbackMode}\u0000${selectedProfile}`;
-    if (unsupportedNativeSessions.has(sessionKey)) {
-      if (playbackMode !== "exact") {
-        throw new AudioCodeError(playbackMode === "interactive" ? "UNSUPPORTED_INTERACTIVE_AUDITION" : "UNSUPPORTED_FAST_AUDITION", "Selected audition mode is unavailable for this project route");
-      }
-      return undefined;
-    }
-    let clientSession = nativeSessions.get(clientId);
-    let revisionApplication: import("./native-session.js").NativeRevisionApplied | undefined;
+  ): Promise<NativeSessionAudio & {revisionApplication?: NativeRevisionApplied}> => {
+    let session = nativeSessions.get(clientId);
+    let revisionApplication: NativeRevisionApplied | undefined;
     if (applyGeneration !== undefined) {
-      if (playbackMode !== "interactive" || clientSession?.playbackMode !== "interactive"
-        || clientSession.candidate?.revision !== revision.id || clientSession.candidate.generation !== applyGeneration
+      if (session?.candidate?.revision !== revision.id || session.candidate.generation !== applyGeneration
         || latest.id !== revision.id || state.buildStatus !== "ready") {
         throw new AudioCodeError("STALE_REVISION", "revision candidate is unavailable or superseded");
       }
-      revisionApplication = await clientSession.value.applyRevision(applyGeneration, applicationFrame, revision.previewNotes);
+      revisionApplication = await session.value.applyRevision(applyGeneration, applicationFrame, revision.previewNotes);
       if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
-      rememberMix(clientId,clientSession.value,revisionApplication.removedMixTargets);
-      clientSession.revision = revision.id;
-      clientSession.lastApplication = {revision:revision.id, value:revisionApplication};
-      delete clientSession.candidate;
-      playbackDurationFrames.set(sessionKey, clientSession.value.opened.durationFrames);
+      rememberMix(clientId,session.value,revisionApplication.removedMixTargets);
+      session.revision = revision.id;
+      session.lastApplication = {revision:revision.id, value:revisionApplication};
+      delete session.candidate;
       startSeconds = revisionApplication.applicationFrame / revision.plan.sampleRate;
-      endSeconds = Math.min(clientSession.value.opened.durationFrames / revision.plan.sampleRate, startSeconds + (startSeconds === 0 ? .075 : .1));
+      endSeconds = Math.min(session.value.opened.durationFrames / revision.plan.sampleRate, startSeconds + liveExcerptSeconds(startSeconds));
     }
-    if (playbackMode === "interactive" && clientSession?.playbackMode === "interactive" && clientSession.revision !== revision.id) {
+    if (session && session.revision !== revision.id) {
       throw new AudioCodeError("REVISION_NOT_READY", "prepare and apply the Interactive revision before requesting its audio");
     }
-    if (clientSession?.revision !== revision.id
-      || clientSession.playbackMode !== playbackMode
-      || clientSession.playbackProfile !== selectedProfile) {
-      closeNativeSession(clientId);
-      if (nativeSessions.size >= MAX_PLAYBACK_CLIENTS) {
-        throw new AudioCodeError("RESOURCE_LIMIT", "dev session supports at most eight active playback clients");
+    if (!session) {
+      const value = await openNative(revision, clientId);
+      // Only a newer seek into this revision can reuse an opening process.
+      const active = activeRenders.get(clientId);
+      if (closed || (signal.aborted && (active?.revision !== revision.id || active.playbackMode !== "interactive"))) {
+        await value.close();
+        ownedNativeSessions.delete(value);
+        throw new AudioCodeError("CANCELLED", "native session open was superseded");
       }
-      try {
-        const value = await openNative(revision,playbackMode,selectedProfile,clientId);
-        if (closed || (signal.aborted && (playbackMode !== "interactive" || !activeRenders.has(clientId)))) {
-          await value.close();ownedNativeSessions.delete(value);
-          throw new AudioCodeError("CANCELLED", "native session open was superseded");
-        }
-        if (value.opened.sourceDurationFrames !== revision.plan.sourceDurationFrames
-          || value.opened.sampleRate !== revision.plan.sampleRate
-          || value.opened.playbackMode !== playbackMode
-          || value.opened.playbackProfile !== selectedProfile) {
-          value.kill();ownedNativeSessions.delete(value);
-          throw new AudioCodeError("INVALID_SESSION_FRAME", "native session plan differs from the prepared revision");
-        }
-        ownedNativeSessions.add(value);
-        nativeSessions.set(clientId, { revision: revision.id, playbackMode, playbackProfile: selectedProfile, value, transportEpoch });
-        rememberMix(clientId,value);
-        playbackDurationFrames.set(sessionKey, value.opened.durationFrames);
-      } catch (error) {
-        if (error instanceof AudioCodeError && (error.code === "UNSUPPORTED_DEV_SESSION"
-          || (playbackMode !== "interactive" && error.code === "RESOURCE_LIMIT" && error.details?.reason === "session-state-limit"))) {
-          unsupportedNativeSessions.add(sessionKey);
-          if (playbackMode !== "exact") {
-            throw new AudioCodeError(playbackMode === "interactive" ? "UNSUPPORTED_INTERACTIVE_AUDITION" : "UNSUPPORTED_FAST_AUDITION", error.message);
-          }
-          return undefined;
-        }
-        throw error;
-      }
+      session = { revision: revision.id, value, transportEpoch };
+      nativeSessions.set(clientId, session);
+      rememberMix(clientId, value);
     }
-    let session = nativeSessions.get(clientId);
-    if (!session || session.revision !== revision.id
-      || session.playbackMode !== playbackMode
-      || session.playbackProfile !== selectedProfile) {
-      throw new AudioCodeError("CANCELLED", "native session was superseded before advance");
-    }
-    playbackDurationFrames.set(sessionKey,session.value.opened.durationFrames);
+    playbackDurationFrames.set(revision.id, session.value.opened.durationFrames);
     session.transportEpoch = Math.max(session.transportEpoch, transportEpoch);
     try {
       if (signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt was superseded after native preparation");
       const range = await session.value.normalizeRange(startSeconds, endSeconds);
-      let seek = await session.value.seekFrames(range.startFrame);
-      if (session.value.opened.cursorFrame > range.startFrame) {
-        closeNativeSession(clientId, session.value);
-        const value = await openNative(revision,playbackMode,selectedProfile,clientId);
-        if (closed || signal.aborted) {
-          await value.close();ownedNativeSessions.delete(value);
-          throw new AudioCodeError("CANCELLED", "native session open was superseded");
-        }
-        if (value.opened.sourceDurationFrames !== revision.plan.sourceDurationFrames
-          || value.opened.sampleRate !== revision.plan.sampleRate
-          || value.opened.playbackMode !== playbackMode
-          || value.opened.playbackProfile !== selectedProfile) {
-          value.kill();ownedNativeSessions.delete(value);
-          throw new AudioCodeError("INVALID_SESSION_FRAME", "native session plan differs from the prepared revision");
-        }
-        session = { revision: revision.id, playbackMode, playbackProfile: selectedProfile, value, transportEpoch };
-        ownedNativeSessions.add(value);
-        nativeSessions.set(clientId, session);
-        rememberMix(clientId,value);
-        playbackDurationFrames.set(sessionKey, value.opened.durationFrames);
-        seek = await session.value.seekFrames(range.startFrame);
-      }
-      if (signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt seek was superseded");
-      const initialization = seek.initialization ?? revisionApplication?.initialization;
-      const preparationWork = {
-        sourceFrames: initialization?.sourceFrames ?? 0,
-        timelineFrames: initialization?.timelineFrames ?? 0,
-        clipFrames: initialization?.clipFrames ?? 0,
-        limiterFrames: initialization?.limiterFrames ?? 0,
-        effectFrames: initialization?.effectFrames ?? 0,
-        dependencyReusedFrames: 0,
-        dependencyPublishedFrames: 0,
-        branchReusedFrames: 0,
-        branchPublishedFrames: 0,
-      };
-      let preparedFromFrame = initialization?.anchorFrame ?? range.startFrame;
-      let preparedFrames = initialization?.warmupFrames ?? 0;
-      const preFaderDependencyObjects: string[] = [];
-      const routedBranchDependencies = new Map<string, {
-        busId: string;
-        dependencyHash: string;
-        objectHashes: string[];
-        reusedFrames: number;
-        publishedFrames: number;
-      }>();
-      const accumulatePreparation = (prepared: NativeSessionAudio): void => {
-        preparedFromFrame = Math.min(preparedFromFrame, prepared.processedFromFrame);
-        preparedFrames += prepared.frames;
-        preparationWork.sourceFrames += prepared.work.sourceFrames;
-        preparationWork.timelineFrames += prepared.work.timelineFrames;
-        preparationWork.clipFrames += prepared.work.clipFrames;
-        preparationWork.limiterFrames += prepared.work.limiterFrames;
-        preparationWork.effectFrames += prepared.work.effectFrames;
-        preparationWork.dependencyReusedFrames += prepared.work.dependencyReusedFrames;
-        preparationWork.dependencyPublishedFrames += prepared.work.dependencyPublishedFrames;
-        preparationWork.branchReusedFrames += prepared.work.branchReusedFrames;
-        preparationWork.branchPublishedFrames += prepared.work.branchPublishedFrames;
-        preFaderDependencyObjects.push(...prepared.preFaderDependencyObjects);
-        for (const branch of prepared.routedBranchDependencies) {
-          const prior = routedBranchDependencies.get(branch.busId);
-          if (prior && prior.dependencyHash !== branch.dependencyHash) {
-            throw new AudioCodeError(
-              "INVALID_SESSION_FRAME",
-              "native preparation changed a routed branch dependency within one session",
-            );
-          }
-          const aggregate = prior ?? {
-            busId: branch.busId,
-            dependencyHash: branch.dependencyHash,
-            objectHashes: [],
-            reusedFrames: 0,
-            publishedFrames: 0,
-          };
-          aggregate.objectHashes.push(...(branch.objectHashes ?? []));
-          aggregate.reusedFrames += branch.reusedFrames ?? 0;
-          aggregate.publishedFrames += branch.publishedFrames ?? 0;
-          routedBranchDependencies.set(branch.busId, aggregate);
-        }
-      };
-      while (session.value.opened.cursorFrame < range.startFrame) {
-        const cursor = session.value.opened.cursorFrame;
-        const next = Math.min(range.startFrame, cursor + session.value.opened.maxAdvanceFrames);
-        accumulatePreparation(await session.value.advanceFrames(cursor, next, signal));
-      }
+      if (signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt was superseded before seek");
+      const seek = await session.value.seekFrames(range.startFrame);
       const audio = await session.value.advanceFrames(range.startFrame, range.endFrame, signal);
-      accumulatePreparation(audio);
+      // An Interactive seek reaches the destination in the engine. Charge
+      // its bounded warmup once alongside the actual output packet.
+      const initialization = seek.initialization ?? revisionApplication?.initialization;
       return {
-        ...(revisionApplication ? {revisionApplication} : {}),
         ...audio,
-        processedFromFrame: preparedFrames === audio.frames
-          ? audio.processedFromFrame
-          : preparedFromFrame,
-        work: {
-          ...audio.work,
-          sourceFrames: preparationWork.sourceFrames,
-          timelineFrames: preparationWork.timelineFrames,
-          clipFrames: preparationWork.clipFrames,
-          limiterFrames: preparationWork.limiterFrames,
-          effectFrames: preparationWork.effectFrames,
-          dependencyReusedFrames: preparationWork.dependencyReusedFrames,
-          dependencyPublishedFrames: preparationWork.dependencyPublishedFrames,
-          branchReusedFrames: preparationWork.branchReusedFrames,
-          branchPublishedFrames: preparationWork.branchPublishedFrames,
-        },
-        preFaderDependencyObjects,
-        routedBranchDependencies: [...routedBranchDependencies.values()],
-        ...(seek.restoredFrame === null ? {} : {
-          restoredFromFrame: seek.restoredFrame,
-          checkpointHash: seek.checkpointHash!,
-          checkpointStateBytes: seek.checkpointStateBytes,
+        ...(revisionApplication ? {revisionApplication} : {}),
+        ...(initialization && {
+          processedFromFrame: Math.min(initialization.anchorFrame, audio.processedFromFrame),
+          work: {
+            ...audio.work,
+            sourceFrames: audio.work.sourceFrames + initialization.sourceFrames,
+            timelineFrames: audio.work.timelineFrames + initialization.timelineFrames,
+            clipFrames: audio.work.clipFrames + initialization.clipFrames,
+            limiterFrames: audio.work.limiterFrames + initialization.limiterFrames,
+            effectFrames: audio.work.effectFrames + initialization.effectFrames,
+          },
         }),
       };
     } catch (error) {
-      if (error instanceof AudioCodeError && error.code === "SESSION_DISCONTINUITY") {
+      // Rejected ranges (including sub-frame requests) do not mutate a
+      // prepared owner. Keep its take and mix available for a valid retry.
+      if (!(error instanceof AudioCodeError && (error.code === "CANCELLED" || error.code === "INVALID_TIME_RANGE"))) {
         closeNativeSession(clientId, session.value);
-        if (playbackMode !== "exact") {
-          throw new AudioCodeError(playbackMode === "interactive" ? "INTERACTIVE_AUDITION_DISCONTINUITY" : "FAST_AUDITION_DISCONTINUITY", "Audition state could not reach the requested playhead");
-        }
-        return undefined;
       }
-      if (!(playbackMode === "interactive" && error instanceof AudioCodeError && error.code === "CANCELLED")) closeNativeSession(clientId, session.value);
+      if (error instanceof AudioCodeError && error.code === "SESSION_DISCONTINUITY") {
+        throw new AudioCodeError("INTERACTIVE_AUDITION_DISCONTINUITY", "Audition state could not reach the requested playhead");
+      }
       throw error;
     }
   };
@@ -744,12 +584,6 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     ...(record.processedFromFrame === undefined ? {} : { processedFromFrame: record.processedFromFrame }),
     ...(record.processedToFrame === undefined ? {} : { processedToFrame: record.processedToFrame }),
     ...(record.work === undefined ? {} : { work: record.work }),
-    ...(record.restoredFromFrame === undefined ? {} : { restoredFromFrame: record.restoredFromFrame }),
-    ...(record.checkpointHash === undefined ? {} : { checkpointHash: record.checkpointHash }),
-    ...(record.checkpointStateBytes === undefined ? {} : { checkpointStateBytes: record.checkpointStateBytes }),
-    ...(record.preFaderDependencyHash === undefined ? {} : { preFaderDependencyHash: record.preFaderDependencyHash }),
-    ...(record.preFaderDependencyObjects === undefined ? {} : { preFaderDependencyObjects: record.preFaderDependencyObjects }),
-    ...(record.routedBranchDependencies === undefined ? {} : { routedBranchDependencies: record.routedBranchDependencies }),
     handle,
     url: `/api/audio/${handle}`,
     accuracy: record.accuracy,
@@ -779,12 +613,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
 
   const evictRevision = (revisionId: string): void => {
     revisions.delete(revisionId);
-    for (const key of unsupportedNativeSessions) {
-      if (key.startsWith(`${revisionId}\u0000`)) unsupportedNativeSessions.delete(key);
-    }
-    for (const key of playbackDurationFrames.keys()) {
-      if (key.startsWith(`${revisionId}\u0000`)) playbackDurationFrames.delete(key);
-    }
+    playbackDurationFrames.delete(revisionId);
     for (const [handle, record] of excerpts) {
       if (record.revision === revisionId) removeExcerpt(handle);
     }
@@ -889,12 +718,9 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     const nextGeneration = ++generation;
     evaluationController?.abort();
     for (const [clientId, slot] of activeRenders) {
-      if (slot.playbackMode !== "interactive") {
+      if (slot.playbackMode === "offline") {
         slot.controller.abort(); activeRenders.delete(clientId);
       }
-    }
-    for (const [clientId, slot] of nativeSessions) {
-      if (slot.playbackMode !== "interactive") closeNativeSession(clientId);
     }
     const controller = new AbortController();
     evaluationController = controller;
@@ -1017,7 +843,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             let pendingHash: string | undefined;
             evaluator.onPublished = prepared => {
               if (preparation || !owner || !current() || controller.signal.aborted ||
-                  owner.playbackMode !== "interactive" || owner.candidate || owner.revision !== latest.id ||
+                  owner.candidate || owner.revision !== latest.id ||
                   prepared.projectHash === latest.projectHash || prepared.projectRoot !== latest.prepared.projectRoot ||
                   prepared.artifactRoot !== latest.prepared.artifactRoot) return;
               pendingHash = prepared.projectHash;
@@ -1071,7 +897,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             const timeout = setTimeout(()=>controller.abort(), 5000);
             try {
               data = await inspectSignal(query, state.canvas.layout, revision.plan.sourceDurationFrames, revision.plan.sampleRate,
-                async () => owner = await openNative(revision,"interactive",INTERACTIVE_PLAYBACK_PROFILE), controller.signal);
+                async () => owner = await openNative(revision), controller.signal);
               if (revision !== latest || controller.signal.aborted) throw new AudioCodeError("CANCELLED","Canvas audio was replaced");
             } finally {
               clearTimeout(timeout);
@@ -1135,16 +961,16 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           // Mix state can prepare an owner before the browser creates any audio
           // context. Explicitly replace only that zero-cursor Interactive owner;
           // restoration still checks exact target compatibility in native.
-          if(body.action==='state'&&body.replaceUnplayedOwner===true&&slot?.playbackMode==='interactive'
+          if(body.action==='state'&&body.replaceUnplayedOwner===true&&slot
             &&slot.revision!==revision.id&&slot.value.opened.cursorFrame===0){closeNativeSession(clientId);slot=undefined;}
-          if(slot&&(slot.revision!==revision.id||slot.playbackMode!=='interactive'))throw new AudioCodeError('REVISION_NOT_READY','adopt the Interactive revision before changing its mix');
+          if(slot&&slot.revision!==revision.id)throw new AudioCodeError('REVISION_NOT_READY','adopt the Interactive revision before changing its mix');
           if(!slot){
             if(nativeSessions.size>=MAX_PLAYBACK_CLIENTS)throw new AudioCodeError('RESOURCE_LIMIT','too many native playback owners');
-            const owner=await openNative(revision,'interactive',INTERACTIVE_PLAYBACK_PROFILE,clientId);
+            const owner=await openNative(revision,clientId);
             try {current();}catch(error){owner.kill();ownedNativeSessions.delete(owner);throw error;}
-            slot={revision:revision.id,playbackMode:'interactive',playbackProfile:INTERACTIVE_PLAYBACK_PROFILE,value:owner,transportEpoch:0};
-            ownedNativeSessions.add(owner);nativeSessions.set(clientId,slot);rememberMix(clientId,owner);
-            playbackDurationFrames.set(`${revision.id}\u0000interactive\u0000${INTERACTIVE_PLAYBACK_PROFILE}`,owner.opened.durationFrames);
+            slot={revision:revision.id,value:owner,transportEpoch:0};
+            nativeSessions.set(clientId,slot);rememberMix(clientId,owner);
+            playbackDurationFrames.set(revision.id,owner.opened.durationFrames);
           }
           const applied=adjustments?await slot.value.applyMix(revision.projectHash,Number(body.expectedGeneration),adjustments):null;
           current();if(nativeSessions.get(clientId)!==slot)throw new AudioCodeError('STALE_MIX','native owner was replaced');
@@ -1170,10 +996,6 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         const slot = activeRenders.get(clientId);
         const cancelled = slot?.requestId ?? null;
         slot?.controller.abort();
-        if ((slot?.playbackMode ?? nativeSessions.get(clientId)?.playbackMode) !== "interactive") {
-          if (activeRenders.get(clientId) === slot) activeRenders.delete(clientId);
-          closeNativeSession(clientId);
-        }
         json(response, 200, { ok: true, cancelled });
         return;
       }
@@ -1183,7 +1005,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         await mixPending.get(clientId)?.done;
         const session = nativeSessions.get(clientId);
         const revision = typeof body.revision === "string" ? revisions.get(body.revision) : undefined;
-        if (!session || session.playbackMode !== "interactive") {
+        if (!session) {
           throw new AudioCodeError("NATIVE_SESSION_NOT_READY", "Interactive playback must open before candidate preparation");
         }
         // An accepted commit remains queryable after its HTTP/audio response
@@ -1220,22 +1042,13 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         const clientId = clientIdFor(body);
         await mixPending.get(clientId)?.done;
         if(closed)throw new AudioCodeError("CANCELLED","project owner was released");
-        if (body.playbackMode !== "exact" && body.playbackMode !== "fast" && body.playbackMode !== "interactive") {
-          throw new AudioCodeError("INVALID_PLAYBACK_MODE", "playbackMode must explicitly be exact, fast or interactive");
+        if ((body.playbackMode !== "interactive" && body.playbackMode !== "offline") || body.offline !== undefined) {
+          throw new AudioCodeError("INVALID_PLAYBACK_MODE", "use playbackMode interactive or offline without an offline flag");
         }
         const playbackMode = body.playbackMode;
-        // A rendered listen must use the authored offline chain, even when
-        // the native Exact session could play this revision.
-        const offline = body.offline === true;
-        if (body.offline !== undefined && (!offline || playbackMode !== "exact")) {
-          throw new AudioCodeError("INVALID_PLAYBACK_MODE", "offline listening requires an Exact render");
-        }
-        const selectedProfile = body.playbackProfile;
-        if (selectedProfile !== EXACT_PLAYBACK_PROFILE && selectedProfile !== FAST_PLAYBACK_PROFILE && selectedProfile !== INTERACTIVE_PLAYBACK_PROFILE) {
-          throw new AudioCodeError("INVALID_PLAYBACK_PROFILE", "playbackProfile must name a supported audition algorithm");
-        }
-        if (selectedProfile !== playbackProfile(playbackMode)) {
-          throw new AudioCodeError("INVALID_PLAYBACK_PROFILE", "playback mode and audition profile are incompatible");
+        const selectedProfile = playbackProfiles[playbackMode];
+        if (body.playbackProfile !== selectedProfile) {
+          throw new AudioCodeError("INVALID_PLAYBACK_PROFILE", "playback mode and profile are incompatible");
         }
         const revisionId = body.revision === undefined ? latest.id : body.revision;
         const transportEpoch = body.transportEpoch === undefined ? 0 : body.transportEpoch;
@@ -1263,15 +1076,14 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           throw new AudioCodeError("INVALID_DEV_REQUEST", "candidate generation must be a positive Interactive generation");
         }
         const revision = revisions.get(revisionId)!;
-        const sessionKey = `${revision.id}\u0000${playbackMode}\u0000${selectedProfile}`;
-        const knownDurationFrames = offline ? revision.plan.sourceDurationFrames
-          : playbackDurationFrames.get(sessionKey) ?? revision.plan.sourceDurationFrames;
-        const knownDurationSeconds = knownDurationFrames / revision.plan.sampleRate;
+        const knownDurationSeconds = playbackMode === "offline"
+          ? revision.plan.sourceDurationSeconds
+          : (playbackDurationFrames.get(revision.id) ?? revision.plan.sourceDurationFrames) / revision.plan.sampleRate;
         const startSeconds = body.startSeconds;
         if (typeof startSeconds !== "number" || !Number.isFinite(startSeconds) || startSeconds < 0 || startSeconds >= knownDurationSeconds) {
           throw new AudioCodeError("INVALID_TIME_RANGE", "excerpt start must be inside the selected revision duration");
         }
-        const excerptSeconds = playbackMode === "interactive" ? (startSeconds === 0 ? 0.075 : 0.1) : EXCERPT_SECONDS;
+        const excerptSeconds = playbackMode === "interactive" ? liveExcerptSeconds(startSeconds) : OFFLINE_EXCERPT_SECONDS;
         const requestedEnd = body.endSeconds === undefined ? startSeconds + excerptSeconds : body.endSeconds;
         if (typeof requestedEnd !== "number" || !Number.isFinite(requestedEnd) || requestedEnd <= startSeconds) {
           throw new AudioCodeError("INVALID_TIME_RANGE", "excerpt end must be finite and after its start");
@@ -1282,12 +1094,11 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           : randomBytes(12).toString("base64url");
         const prior = activeRenders.get(clientId);
         const latestEpoch = Math.max(prior?.transportEpoch ?? -1, nativeSessions.get(clientId)?.transportEpoch ?? -1);
-        if (playbackMode === "interactive" && (transportEpoch as number) < latestEpoch) {
+        if ((transportEpoch as number) < latestEpoch) {
           json(response,200,{ok:false,revision:revision.id,transportEpoch,error:{code:"CANCELLED",message:"transport epoch is obsolete"}});
           return;
         }
         prior?.controller.abort();
-        if (prior && prior.playbackMode !== "interactive") closeNativeSession(clientId);
         if (renderWorkers.size >= MAX_ACTIVE_RENDERS) {
           throw new AudioCodeError("RESOURCE_LIMIT", "dev session supports at most eight render workers");
         }
@@ -1300,51 +1111,30 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           revision: revision.id,
           transportEpoch: transportEpoch as number,
           playbackMode,
-          playbackProfile: selectedProfile,
-          clientId,
         };
         activeRenders.set(clientId, slot);
         renderWorkers.add(slot);
+        const disconnected = () => { if (!response.writableEnded) slot.controller.abort(); };
+        response.once("close", disconnected);
         state.renderStatus = "rendering";
         state.renderRevision = revision.id;
         state.requestId = requestId;
         state.error = null;
         sendState();
         try {
-          if (prior?.playbackMode === "interactive") await prior.done;
+          if (prior) await prior.done;
           if (slot.controller.signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt was superseded before native dispatch");
-          for (const [handle, record] of excerpts) {
-            if (playbackMode !== "interactive" && record.revision === revision.id
-              && (!offline || record.backend === "exact-render")
-              && record.playbackMode === playbackMode
-              && record.playbackProfile === selectedProfile
-              && record.requestedStartSeconds === startSeconds
-              && record.requestedEndSeconds === endSeconds) {
-              const cachedRecord: ExcerptRecord = { ...record, transportEpoch: transportEpoch as number };
-              if (offline) closeNativeSession(clientId);
-              json(response, 200, {
-                ok: true,
-                requestId,
-                revision: revision.id,
-                transportEpoch,
-                excerpt: publicExcerpt(cachedRecord, handle, true),
-              });
-              return;
-            }
-          }
-          const sessionAudio = offline ? undefined : await nativeExcerpt(
-            revision,
-            startSeconds,
-            endSeconds,
-            slot.controller.signal,
-            playbackMode,
-            selectedProfile,
-            clientId,
-            transportEpoch as number,
-            applyGeneration as number | undefined,
-            applicationFrame as number | undefined,
-          );
-          if (sessionAudio) {
+          if (playbackMode === "interactive") {
+            const sessionAudio = await nativeExcerpt(
+              revision,
+              startSeconds,
+              endSeconds,
+              slot.controller.signal,
+              clientId,
+              transportEpoch as number,
+              applyGeneration as number | undefined,
+              applicationFrame as number | undefined,
+            );
             if (activeRenders.get(clientId) !== slot || slot.controller.signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt render was superseded");
             largestNativeResponseBytes = Math.max(largestNativeResponseBytes, sessionAudio.bytes.byteLength);
             const handle = randomBytes(24).toString("base64url");
@@ -1364,24 +1154,12 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
               playbackProfile: selectedProfile,
               profileHash: sessionAudio.profileHash,
               engineProfileHash: sessionAudio.engineProfileHash,
-              accuracy: playbackMode === "exact" ? "exact" : "approximate",
+              accuracy: "approximate",
               takeId: sessionAudio.takeId,
               transportPolicy: sessionAudio.transportPolicy,
               processedFromFrame: sessionAudio.processedFromFrame,
               processedToFrame: sessionAudio.processedToFrame,
               work: sessionAudio.work,
-              ...(sessionAudio.preFaderDependencyHash === null ? {} : {
-                preFaderDependencyHash: sessionAudio.preFaderDependencyHash,
-                preFaderDependencyObjects: sessionAudio.preFaderDependencyObjects,
-              }),
-              ...(sessionAudio.routedBranchDependencies.length === 0 ? {} : {
-                routedBranchDependencies: sessionAudio.routedBranchDependencies,
-              }),
-              ...(sessionAudio.restoredFromFrame === undefined ? {} : {
-                restoredFromFrame: sessionAudio.restoredFromFrame,
-                checkpointHash: sessionAudio.checkpointHash!,
-                checkpointStateBytes: sessionAudio.checkpointStateBytes!,
-              }),
               requestedStartSeconds: startSeconds,
               requestedEndSeconds: endSeconds,
               playbackDurationFrames: sessionAudio.durationFrames,
@@ -1400,8 +1178,21 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             });
             return;
           }
-          if (playbackMode !== "exact") {
-            throw new AudioCodeError(playbackMode === "interactive" ? "UNSUPPORTED_INTERACTIVE_AUDITION" : "UNSUPPORTED_FAST_AUDITION", "Selected audition mode cannot fall back to the Exact renderer");
+          // Offline listening is read-only. Keep the listener's previous
+          // live session until its replacement has rendered successfully.
+          for (const [handle, record] of excerpts) {
+            if (record.playbackMode === "offline" && record.revision === revision.id
+              && record.requestedStartSeconds === startSeconds && record.requestedEndSeconds === endSeconds) {
+              closeNativeSession(clientId);
+              json(response, 200, {
+                ok: true,
+                requestId,
+                revision: revision.id,
+                transportEpoch,
+                excerpt: publicExcerpt({ ...record, transportEpoch: transportEpoch as number }, handle, true),
+              });
+              return;
+            }
           }
           const result = await renderPrepared(revision.prepared, "master", {
             range: sec(startSeconds, endSeconds),
@@ -1435,7 +1226,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             channels: 2,
             contentHash: result.encodedFileHash,
             cached: result.cached,
-            backend: "exact-render",
+            backend: "offline-render",
             playbackMode,
             playbackProfile: selectedProfile,
             accuracy: "exact",
@@ -1446,7 +1237,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           };
           if (activeRenders.get(clientId) !== slot || slot.controller.signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt render was superseded");
           retainExcerpt(handle, record);
-          if (offline) closeNativeSession(clientId);
+          closeNativeSession(clientId);
           json(response, 200, {
             ok: true,
             requestId,
@@ -1455,9 +1246,8 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             excerpt: publicExcerpt(record, handle),
           });
         } catch (error) {
-          // Cancelling also closes the native session during open/range/seek,
-          // before advance installs its abort listener. Preserve the request's
-          // cancellation outcome even if that shutdown rejects a pending command.
+          // Release can also close the process during open, seek or advance.
+          // Preserve cancellation even when shutdown rejects a pending command.
           const failure = slot.controller.signal.aborted
             ? { code: "CANCELLED", message: "excerpt render was superseded" }
             : errorValue(error);
@@ -1476,6 +1266,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
           }
           throw error;
         } finally {
+          response.off("close", disconnected);
           slot.finish();
           renderWorkers.delete(slot);
           if (activeRenders.get(clientId) === slot) activeRenders.delete(clientId);

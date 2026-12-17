@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::error::{EngineError, Result};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::CanonicalEventId;
 
@@ -81,40 +79,6 @@ struct VoiceSlot {
     onset_frame: u64,
     choke_group: Option<ChokeGroupId>,
     detector_level: f32,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VoiceSlotCheckpoint {
-    state: String,
-    note_id: Option<String>,
-    onset_frame: u64,
-    choke_group: Option<String>,
-    detector_level_bits: u32,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VoiceAllocatorCheckpoint {
-    version: String,
-    policy: String,
-    slots: Vec<VoiceSlotCheckpoint>,
-}
-
-fn policy_name(policy: VoiceStealingPolicy) -> &'static str {
-    match policy {
-        VoiceStealingPolicy::Oldest => "oldest",
-        VoiceStealingPolicy::Quietest => "quietest",
-        VoiceStealingPolicy::None => "none",
-    }
-}
-
-fn state_name(state: VoiceState) -> &'static str {
-    match state {
-        VoiceState::Idle => "idle",
-        VoiceState::Held => "held",
-        VoiceState::Releasing => "releasing",
-    }
 }
 
 impl VoiceSlot {
@@ -255,143 +219,6 @@ impl VoiceAllocator {
 
     pub(crate) fn note_id(&self, slot: usize) -> Option<&NoteId> {
         self.slots.get(slot)?.note_id.as_ref()
-    }
-
-    pub(crate) fn slot_is_active(&self, slot: usize) -> bool {
-        self.slots
-            .get(slot)
-            .is_some_and(|voice| voice.state.is_active())
-    }
-
-    pub(crate) fn slot_is_releasing(&self, slot: usize) -> bool {
-        self.slots
-            .get(slot)
-            .is_some_and(|voice| voice.state == VoiceState::Releasing)
-    }
-
-    pub(crate) fn slot_onset_frame(&self, slot: usize) -> Option<u64> {
-        self.slots
-            .get(slot)
-            .filter(|voice| voice.state.is_active())
-            .map(|voice| voice.onset_frame)
-    }
-
-    pub(crate) fn slot_choke_group(&self, slot: usize) -> Option<&str> {
-        self.slots
-            .get(slot)
-            .filter(|voice| voice.state.is_active())?
-            .choke_group
-            .as_ref()
-            .map(ChokeGroupId::as_str)
-    }
-
-    pub(crate) fn slot_detector_bits(&self, slot: usize) -> Option<u32> {
-        self.slots
-            .get(slot)
-            .filter(|voice| voice.state.is_active())
-            .map(|voice| voice.detector_level.to_bits())
-    }
-
-    pub(crate) fn checkpoint(&self) -> Result<Value> {
-        Ok(serde_json::to_value(VoiceAllocatorCheckpoint {
-            version: "voice-allocator-v1".into(),
-            policy: policy_name(self.policy).into(),
-            slots: self
-                .slots
-                .iter()
-                .map(|slot| VoiceSlotCheckpoint {
-                    state: state_name(slot.state).into(),
-                    note_id: slot.note_id.as_ref().map(|id| id.as_str().to_owned()),
-                    onset_frame: slot.onset_frame,
-                    choke_group: slot
-                        .choke_group
-                        .as_ref()
-                        .map(|group| group.as_str().to_owned()),
-                    detector_level_bits: slot.detector_level.to_bits(),
-                })
-                .collect(),
-        })?)
-    }
-
-    pub(crate) fn restore_checkpoint(&mut self, value: &Value, frame: usize) -> Result<()> {
-        let state: VoiceAllocatorCheckpoint =
-            serde_json::from_value(value.clone()).map_err(|_| {
-                EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "voice allocator checkpoint shape is invalid",
-                )
-            })?;
-        if state.version != "voice-allocator-v1"
-            || state.policy != policy_name(self.policy)
-            || state.slots.len() != self.slots.len()
-        {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "voice allocator checkpoint policy or extent is incompatible",
-            ));
-        }
-        let frame = u64::try_from(frame).map_err(|_| {
-            EngineError::new("INVALID_CHECKPOINT", "voice allocator frame is too large")
-        })?;
-        for (slot, restored) in self.slots.iter_mut().zip(state.slots) {
-            let detector_level = f32::from_bits(restored.detector_level_bits);
-            let restored_state = match restored.state.as_str() {
-                "idle" => VoiceState::Idle,
-                "held" => VoiceState::Held,
-                "releasing" => VoiceState::Releasing,
-                _ => {
-                    return Err(EngineError::new(
-                        "INVALID_CHECKPOINT",
-                        "voice allocator checkpoint state is incompatible",
-                    ));
-                }
-            };
-            if detector_level.is_nan()
-                || detector_level.is_sign_negative()
-                || (restored_state == VoiceState::Idle
-                    && (restored.note_id.is_some()
-                        || restored.onset_frame != 0
-                        || restored.choke_group.is_some()
-                        || detector_level != f32::INFINITY))
-                || (restored_state != VoiceState::Idle
-                    && (restored.note_id.as_deref().is_none_or(str::is_empty)
-                        || restored.onset_frame >= frame))
-            {
-                return Err(EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "voice allocator checkpoint slot is incompatible",
-                ));
-            }
-            let note_id = restored
-                .note_id
-                .map(|value| CanonicalEventId::new(Arc::<str>::from(value)))
-                .transpose()
-                .map_err(|_| {
-                    EngineError::new(
-                        "INVALID_CHECKPOINT",
-                        "voice allocator checkpoint note identity is invalid",
-                    )
-                })?;
-            let choke_group = match restored.choke_group {
-                Some(value) => {
-                    Some(ChokeGroupId::new(Arc::<str>::from(value)).ok_or_else(|| {
-                        EngineError::new(
-                            "INVALID_CHECKPOINT",
-                            "voice allocator checkpoint choke identity is invalid",
-                        )
-                    })?)
-                }
-                None => None,
-            };
-            *slot = VoiceSlot {
-                state: restored_state,
-                note_id,
-                onset_frame: restored.onset_frame,
-                choke_group,
-                detector_level,
-            };
-        }
-        Ok(())
     }
 
     /// Allocates the lowest idle slot, or deterministically steals according to

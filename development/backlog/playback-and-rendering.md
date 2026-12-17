@@ -11,7 +11,7 @@ Give listeners one Play button in Companion. Use the offline renderer for the fi
 
 ## Why this matters
 
-Companion now starts live playback with **Play**. **Listen to rendered audio** requests the authored master in bounded offline excerpts, even for scores eligible for native Exact. The server still accepts older Fast and Exact session requests. The [product debt audit](product-debt-audit.md) found that a master compressor with 60 ms of lookahead worked in Fast and offline but exceeded Interactive’s 50 ms limit. Live limiter output can also differ from the finished render.
+Companion starts Interactive playback with **Play**. **Listen to rendered audio** requests the authored master in offline excerpts of up to two seconds. The [product debt audit](product-debt-audit.md) found that a master compressor with 60 ms of lookahead works offline but exceeds Interactive’s 50 ms limit. Live limiter output can also differ from the finished render.
 
 The [custom DSP experiment](../../consumer/topics/dsp.md) merged in `5bdfec7`. Its WebAssembly processors run inside the native engine. The standalone browser studio at `/play/` compiles the entire engine to WebAssembly. These uses can evolve independently.
 
@@ -34,8 +34,12 @@ Run `npm run test:focus -- dev -t "compressor lookahead"` to check the 2 → 60 
 
 ### 3. Retire Fast and native Exact sessions
 
-- [ ] Move remaining audio assertions to Interactive or offline tests. Remove legacy mode switching, redundant scheduling and session-only checkpoint and reuse code.
-- [ ] Keep live effect state, revision migration, offline range checkpoints and cleanup of old cache entries. Update the [scheduler](../../packages/companion/src/transport/scheduler.js), [server](../../packages/sdk/src/dev/server.ts), [native session](../../engine/src/dev_session.rs), protocol versions and [playback guide](../../consumer/topics/dev.md) together.
+- [x] Move audio assertions to Interactive or offline tests. Remove legacy mode switching, redundant scheduling and session-only checkpoint and reuse code.
+- [x] Keep live effect state, revision migration, offline range checkpoints and cleanup of old cache entries. Update the [scheduler](../../packages/companion/src/transport/scheduler.js), [server](../../packages/sdk/src/dev/server.ts), [native session](../../engine/src/dev_session.rs), protocol versions and [playback guide](../../consumer/topics/dev.md) together.
+
+The browser and server use `excerpt-player-v23` with [shared playback profiles](../../packages/sdk/src/dev/playback.ts). Only Interactive uses `native-dev-session-v20`. Older clients must reload with a matching server and engine. The [playback tests](../../tests/support/playback.ts) compare continuous live audio and offline passages to the full render, and compare live seeks to a fresh session with the same warmup.
+
+[Adaptive Interactive playback](adaptive-interactive-playback.md) is a separate follow-up. Retiring the old sessions leaves the live budgets unchanged.
 
 ### 4. Simplify the offline API
 

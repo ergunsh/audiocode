@@ -243,9 +243,7 @@ impl SourceSession {
         request_id: &str,
         cancelled: &Mutex<BTreeSet<String>>,
     ) -> Result<Value> {
-        if self.playback_mode != PlaybackMode::Interactive
-            || candidate.playback_mode != self.playback_mode
-            || self.sample_rate != candidate.sample_rate
+        if self.sample_rate != candidate.sample_rate
             || self.seed != candidate.seed
             || self.profile_hash != candidate.profile_hash
         {
@@ -343,7 +341,7 @@ impl SourceSession {
         let take_id = if classification == "no-op" {
             self.take_id.clone()
         } else {
-            Some(sha256_prefixed(
+            sha256_prefixed(
                 canonical_json(&json!({
                     "kind":"interactive-take", "version":"3", "policy":INTERACTIVE_POLICY,
                     "previousTakeId": self.take_id, "projectHash":candidate.project_hash,
@@ -355,7 +353,7 @@ impl SourceSession {
                     "group":"complete-source-route-master"
                 }))?
                 .as_bytes(),
-            ))
+            )
         };
         let retained_voices = migration.as_ref().map_or(0, |plan| plan.retained_voices);
         let retired_voices = migration.as_ref().map_or(0, |plan| plan.retired_voices);

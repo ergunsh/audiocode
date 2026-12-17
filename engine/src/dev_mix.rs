@@ -50,12 +50,6 @@ impl SourceSession {
         graph_identity: Option<String>,
         adjustments: Vec<MixAdjustment>,
     ) -> Result<Value> {
-        if self.playback_mode != PlaybackMode::Interactive {
-            return Err(EngineError::new(
-                "UNSUPPORTED_MIX_MODE",
-                "temporary mix requires Interactive playback",
-            ));
-        }
         if project_hash != self.project_hash
             || self.mix_generation != 0
             || self.cursor != 0
@@ -190,12 +184,6 @@ impl SourceSession {
         generation: u64,
         adjustments: Vec<MixAdjustment>,
     ) -> Result<Value> {
-        if self.playback_mode != PlaybackMode::Interactive {
-            return Err(EngineError::new(
-                "UNSUPPORTED_MIX_MODE",
-                "temporary mix requires Interactive playback",
-            ));
-        }
         if project_hash != self.project_hash || expected != self.mix_generation {
             return Err(EngineError::new(
                 "STALE_MIX",
@@ -341,7 +329,7 @@ impl SourceSession {
         self.listening_mix = values;
         self.mix_hash = mix_hash.clone();
         self.mix_generation = generation;
-        self.take_id = Some(take);
+        self.take_id = take;
         Ok(
             json!({"projectHash":self.project_hash,"mixHash":mix_hash,"mixGeneration":generation,"applicationFrame":self.cursor,"processingFrame":self.processing_cursor,"transitionFrames":if immediate {0}else{(self.sample_rate as usize*3).div_ceil(1000)},"downstreamLatencyFrames":self.route_latency_frames(),"takeId":self.take_id,"mixState":self.mix_state()}),
         )
@@ -351,6 +339,7 @@ impl SourceSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 

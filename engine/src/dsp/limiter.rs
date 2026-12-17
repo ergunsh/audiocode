@@ -10,8 +10,11 @@ use crate::audio::buffer::DecodedAudio;
 use crate::error::{EngineError, Result};
 use crate::ir::types::EffectIr;
 use crate::value::round_ties_even;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::collections::VecDeque;
 
 struct Config {
@@ -144,16 +147,14 @@ fn process_envelope(audio: &mut DecodedAudio, config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Full-vector Fast-audition oracle. Unlike [`process`], this deliberately
-/// omits limiter v1's whole-output correction.
+/// Reference for Interactive playback without the offline whole-output correction.
 #[cfg(test)]
 pub(crate) fn process_audition(audio: &mut DecodedAudio, effect: &EffectIr) -> Result<()> {
     let config = config(effect, audio.sample_rate)?;
     process_envelope(audio, &config)
 }
 
-/// Retained implementation of the limiter v1 envelope used only by the
-/// explicitly approximate Fast-audition profile.
+/// Streaming limiter envelope for Interactive playback.
 pub(crate) struct LimiterEnvelopeState {
     config: Config,
     sample_rate: u32,
@@ -165,6 +166,7 @@ pub(crate) struct LimiterEnvelopeState {
     max_retained_frames: usize,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LimiterEnvelopeCheckpoint {
@@ -178,6 +180,7 @@ struct LimiterEnvelopeCheckpoint {
     max_retained_frames: usize,
 }
 
+#[cfg(test)]
 fn checkpoint_f32(value: &str) -> Result<f32> {
     let bits = value.parse::<u32>().map_err(|_| {
         EngineError::new(
@@ -238,6 +241,7 @@ impl LimiterEnvelopeState {
         self.raw.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn checkpoint(&self) -> Value {
         json!({
             "kind": "limiter-envelope",
@@ -254,6 +258,7 @@ impl LimiterEnvelopeState {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn restore_checkpoint(
         &mut self,
         value: &Value,
@@ -320,8 +325,6 @@ impl LimiterEnvelopeState {
 
     fn sample(&self, channel: usize, frame: usize) -> f32 {
         // An initialized take has deterministic silence before its anchor.
-        // Historical Fast execution always has anchor zero and keeps the same
-        // checked ring accesses for every real retained frame.
         if frame < self.initialized_frame {
             return 0.0;
         }
@@ -347,20 +350,7 @@ impl LimiterEnvelopeState {
         self.process_detected(input, None, &|| false)
     }
 
-    pub(crate) fn process_prepared(
-        &mut self,
-        input: &DecodedAudio,
-        cancelled: &(impl Fn() -> bool + Sync),
-    ) -> Result<DecodedAudio> {
-        static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        let available = *THREADS.get_or_init(|| {
-            std::thread::available_parallelism()
-                .map_or(1, usize::from)
-                .min(16)
-        });
-        self.process_prepared_with_workers(input, cancelled, available)
-    }
-
+    #[cfg(test)]
     fn process_prepared_with_workers(
         &mut self,
         input: &DecodedAudio,
@@ -513,6 +503,7 @@ impl LimiterEnvelopeState {
         output
     }
 
+    #[cfg(test)]
     fn process_detected(
         &mut self,
         input: &DecodedAudio,
@@ -2468,13 +2459,13 @@ mod tests {
     }
 
     #[test]
-    fn fast_and_exact_mastering_differences_are_measured_not_hidden() {
-        fn rendered(mut source: DecodedAudio, limiter: &EffectIr, exact: bool) -> DecodedAudio {
+    fn interactive_and_offline_limiter_peaks_and_loudness_differ() {
+        fn rendered(mut source: DecodedAudio, limiter: &EffectIr, offline: bool) -> DecodedAudio {
             let latency = latency_frames(limiter, source.sample_rate).unwrap();
             let frames = source.frames();
             source.data[0].resize(frames + latency, 0.0);
             source.data[1].resize(frames + latency, 0.0);
-            if exact {
+            if offline {
                 process(&mut source, limiter).unwrap();
             } else {
                 process_audition(&mut source, limiter).unwrap();
@@ -2520,46 +2511,47 @@ mod tests {
                     left.iter().map(|sample| sample * 0.61).collect(),
                 ],
             };
-            let fast = rendered(source.clone(), &limiter, false);
-            let exact = rendered(source, &limiter, true);
-            let fast_measurements = crate::analysis::measurements::measure(&fast, true);
-            let exact_measurements = crate::analysis::measurements::measure(&exact, true);
-            let fast_true_peak = fast_measurements
+            let interactive = rendered(source.clone(), &limiter, false);
+            let offline = rendered(source, &limiter, true);
+            let interactive_measurements =
+                crate::analysis::measurements::measure(&interactive, true);
+            let offline_measurements = crate::analysis::measurements::measure(&offline, true);
+            let interactive_true_peak = interactive_measurements
                 .peak
                 .true_peak
                 .value
                 .as_ref()
                 .unwrap()
                 .value;
-            let exact_true_peak = exact_measurements
+            let offline_true_peak = offline_measurements
                 .peak
                 .true_peak
                 .value
                 .as_ref()
                 .unwrap()
                 .value;
-            let fast_loudness = fast_measurements
+            let interactive_loudness = interactive_measurements
                 .loudness
                 .as_ref()
                 .and_then(|value| value.integrated.value.as_ref())
                 .unwrap()
                 .value;
-            let exact_loudness = exact_measurements
+            let offline_loudness = offline_measurements
                 .loudness
                 .as_ref()
                 .and_then(|value| value.integrated.value.as_ref())
                 .unwrap()
                 .value;
             assert_ne!(
-                fast.data, exact.data,
-                "{name} Fast and Exact PCM must remain distinct"
+                interactive.data, offline.data,
+                "{name} Interactive and offline PCM must remain distinct"
             );
-            assert!(true_peak_4x(&exact.data[0]) <= ceiling * 1.000_001);
-            assert!(fast_true_peak > exact_true_peak);
-            assert!(fast_loudness > exact_loudness);
+            assert!(true_peak_4x(&offline.data[0]) <= ceiling * 1.000_001);
+            assert!(interactive_true_peak > offline_true_peak);
+            assert!(interactive_loudness > offline_loudness);
             eprintln!(
-                "DL4_MODE_METRICS case={name} fast_true_peak_dbtp={fast_true_peak:.6} exact_true_peak_dbtp={exact_true_peak:.6} fast_lufs={fast_loudness:.6} exact_lufs={exact_loudness:.6} fast_clips={} exact_clips={}",
-                fast_measurements.clipping.samples, exact_measurements.clipping.samples,
+                "LIMITER_METRICS case={name} interactive_true_peak_dbtp={interactive_true_peak:.6} offline_true_peak_dbtp={offline_true_peak:.6} interactive_lufs={interactive_loudness:.6} offline_lufs={offline_loudness:.6} interactive_clips={} offline_clips={}",
+                interactive_measurements.clipping.samples, offline_measurements.clipping.samples,
             );
         }
     }

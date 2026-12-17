@@ -8,8 +8,8 @@ import { showScore, type Score } from './model';
 
 const initial: TransportSnapshot = {
   status: { kind: 'busy', label: 'Rendering', detail: '' }, playing: false, position: 0, duration: 0,
-  revision: null, requestedRevision: null, projectPath: '', buildStatus: 'building', mode: 'exact',
-  requestedMode: 'exact', loop: null, ready: false, sampleRate: 48000, clientId: 'web', transportEpoch: 0, takeId: null,
+  revision: null, requestedRevision: null, projectPath: '', buildStatus: 'building', mode: 'offline',
+  requestedMode: 'offline', loop: null, ready: false, sampleRate: 48000, clientId: 'web', transportEpoch: 0, takeId: null,
 };
 
 function buffer(pcm: Stereo, sampleRate: number) {
@@ -107,7 +107,6 @@ export function createWebTransport(domains: Domains, rebuild: () => Promise<void
     ready: Promise.resolve(), subscribe: state.subscribe, getSnapshot: snapshot, currentTime,
     play, pause, seek, rebuild,
     async replay() { pause(); await seek(snapshot().loop?.start ?? replayAt); await play(); },
-    selectMode() { /* Web playback has a single full-buffer mode. */ },
     setLoop(loop) {
       const {playing, duration} = snapshot();
       if (loop && !(0 <= loop.start && loop.start < loop.end && loop.end <= duration)) return;

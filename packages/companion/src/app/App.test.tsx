@@ -5,9 +5,9 @@ import { beforeAll, expect, test, vi } from 'vitest';
 import { formatTime } from '../features/transport/TransportControls';
 import { App } from './App';
 import { createDomains } from '../state/domains';
-import { validateState } from '../data/contract';
+import { playbackProfiles, validateState } from '../data/contract';
 import type { Transport, TransportSnapshot } from '../transport/scheduler.js';
-const authored = validateState({protocol:'excerpt-player-v22',projectPath:'/workspace/song.ts',projectHash:'hash',revision:'revision-1',generation:1,durationSeconds:12,sampleRate:48000,channels:2,initialPlaybackMode:'exact',buildStatus:'ready',renderStatus:'idle',semanticNoop:false,buildError:null});
+const authored = validateState({protocol:'excerpt-player-v23',projectPath:'/workspace/song.ts',projectHash:'hash',revision:'revision-1',generation:1,durationSeconds:12,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',playbackProfiles,buildStatus:'ready',renderStatus:'idle',semanticNoop:false,buildError:null});
 beforeAll(() => {
   window.matchMedia = vi.fn().mockImplementation(() => ({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()}));
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -21,7 +21,7 @@ function fixture() {
   domains.acknowledgeListening({session:'s',project:authored.projectPath,listener:'l',generation:2,adjustments:{piano:{trimDb:-3,mute:false,solo:true}}});
   const listeners = new Set<() => void>();
   let snapshot: TransportSnapshot = {status:{kind:'ready',label:'Playing',detail:'Native audio'},playing:true,position:3,duration:12,revision:'revision-1',requestedRevision:'revision-1',projectPath:authored.projectPath,buildStatus:'ready',mode:'interactive',requestedMode:'interactive',loop:null,ready:true,sampleRate:48000,clientId:'l',transportEpoch:3,takeId:'take'};
-  const transport: Transport = {ready:Promise.resolve(),getSnapshot:()=>snapshot,subscribe:listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};},currentTime:()=>snapshot.position,play:vi.fn(async()=>{}),pause:vi.fn(),seek:vi.fn(async()=>{}),replay:vi.fn(async()=>{}),selectMode:vi.fn(),setLoop:vi.fn(),rebuild:vi.fn(async()=>{}),destroy:vi.fn(async()=>{})};
+  const transport: Transport = {ready:Promise.resolve(),getSnapshot:()=>snapshot,subscribe:listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};},currentTime:()=>snapshot.position,play:vi.fn(async()=>{}),pause:vi.fn(),seek:vi.fn(async()=>{}),replay:vi.fn(async()=>{}),setLoop:vi.fn(),rebuild:vi.fn(async()=>{}),destroy:vi.fn(async()=>{})};
   return {domains,transport,listeners,update:(patch:Partial<TransportSnapshot>)=>{snapshot={...snapshot,...patch};for(const listener of listeners)listener();}};
 }
 test('Strict Mode presentation remount and sidebar preferences preserve listening and transport ownership',async()=>{
@@ -259,7 +259,7 @@ test('Canvas offers a revision-specific rendered listen, locks edits and lets th
   const view=render(<App domains={f.domains} transport={f.transport}/>);
   await user.click(await screen.findByRole('button',{name:'Listen to rendered audio'}));
   expect(f.transport.listenRendered).toHaveBeenCalledOnce();
-  act(()=>f.update({mode:'exact',requestedMode:'exact',playing:true}));
+  act(()=>f.update({mode:'offline',requestedMode:'offline',playing:true}));
   expect(screen.getByText(/Rendered audio · revision-1/)).toHaveTextContent('Live controls and temporary mix changes are off');
   expect(view.container.querySelector('.composition')).toHaveAttribute('inert');
   expect(screen.getByRole('button',{name:'Save variation'})).toBeDisabled();

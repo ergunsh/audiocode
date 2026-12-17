@@ -9,10 +9,14 @@ use crate::dsp::control::Adsr;
 use crate::error::{EngineError, Result};
 use crate::render::audit;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+#[cfg(test)]
 fn invalid(message: &str) -> EngineError {
     EngineError::new("INVALID_CHECKPOINT", message)
 }
@@ -143,6 +147,7 @@ struct SampleVoice {
     detector: f32,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VoiceCheckpoint {
@@ -156,6 +161,7 @@ struct VoiceCheckpoint {
     detector_bits: u32,
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SampleCheckpoint {
@@ -874,12 +880,14 @@ impl SampleProgram {
         self.slot_binding(slot)
             .map(|binding| binding.note_id.as_ref())
     }
+    #[cfg(test)]
     pub(crate) fn slot_start_frame(&self, slot: usize) -> Option<u64> {
         self.voices
             .get(slot)?
             .as_ref()
             .map(|voice| self.events[voice.event].start_frame as u64)
     }
+    #[cfg(test)]
     pub(crate) fn slot_is_released(&self, slot: usize) -> bool {
         self.voices
             .get(slot)
@@ -887,6 +895,7 @@ impl SampleProgram {
             .is_some_and(|voice| voice.choke.is_some() || voice.release_frame.is_some())
     }
 
+    #[cfg(test)]
     pub(crate) fn checkpoint(&self) -> Result<Value> {
         Ok(serde_json::to_value(SampleCheckpoint {
             version: "sample-program-v2".into(),
@@ -929,6 +938,7 @@ impl SampleProgram {
         })?)
     }
 
+    #[cfg(test)]
     pub(crate) fn restore_checkpoint(&mut self, value: &Value, frame: usize) -> Result<()> {
         let state: SampleCheckpoint = serde_json::from_value(value.clone())
             .map_err(|_| invalid("sample checkpoint shape is invalid"))?;

@@ -20,7 +20,24 @@ use serde_json::Value;
 
 pub(crate) const MAX_CHECKPOINT_STATE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Interactive seeks reset retained buffers. Only checkpointed playback needs
+// A live owner retains raw buffers even when no checkpoint can be written.
+// Report admission refusals consistently, including preflight before allocation.
+pub(crate) const MAX_LIVE_STATE_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn check_live_state(bytes: usize, owner: &str) -> Result<()> {
+    if bytes <= MAX_LIVE_STATE_BYTES {
+        return Ok(());
+    }
+    Err(EngineError {
+        code: "RESOURCE_LIMIT",
+        message: format!("{owner} exceeds 16 MiB"),
+        details: Some(serde_json::json!({
+            "reason": "session-state-limit", "requestedBytes": bytes, "limitBytes": MAX_LIVE_STATE_BYTES,
+        })),
+    })
+}
+
+/// Interactive seeks reset retained buffers. Offline range checkpoints need
 /// room for the serialized representation of the same history.
 #[derive(Clone, Copy)]
 pub(crate) enum HistoryStorage {
@@ -29,13 +46,6 @@ pub(crate) enum HistoryStorage {
 }
 
 impl HistoryStorage {
-    pub(crate) fn for_audition(plan: Option<&crate::render::preparation::PlanReservation>) -> Self {
-        match plan {
-            Some(_) => Self::Live,
-            None => Self::Checkpoint,
-        }
-    }
-
     pub(crate) fn stereo_frame_bytes(self, checkpoint_bytes: usize) -> usize {
         match self {
             Self::Live => size_of::<[f32; 2]>(),

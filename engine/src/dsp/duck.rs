@@ -8,19 +8,6 @@ use crate::dsp::eq::EqEffectProcessor;
 use crate::dsp::processor::EffectProcessor;
 use crate::error::{EngineError, Result};
 use crate::ir::types::DuckIr;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DuckCheckpoint {
-    kind: String,
-    version: String,
-    hold_remaining: usize,
-    envelope_bits: String,
-    band: Option<Value>,
-}
-
 fn aligned(program: &DecodedAudio, detector: &DecodedAudio) -> bool {
     program.channels == 2
         && detector.channels == 2
@@ -130,57 +117,6 @@ impl DuckProcessor {
                 program.data[channel][frame] = output as f32;
             }
         }
-        Ok(())
-    }
-
-    pub(crate) fn checkpoint(&self) -> Value {
-        json!({
-            "kind": "duck",
-            "version": "1",
-            "holdRemaining": self.hold_remaining,
-            "envelopeBits": self.envelope.to_bits().to_string(),
-            "band": self.band.as_ref().map(EffectProcessor::checkpoint),
-        })
-    }
-
-    pub(crate) fn restore_checkpoint(&mut self, value: &Value) -> Result<()> {
-        let state: DuckCheckpoint = serde_json::from_value(value.clone()).map_err(|_| {
-            EngineError::new("INVALID_CHECKPOINT", "duck checkpoint state is malformed")
-        })?;
-        if state.kind != "duck"
-            || state.version != "1"
-            || state.hold_remaining > self.hold_frames
-            || state.band.is_some() != self.band.is_some()
-        {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "duck checkpoint topology or hold extent is incompatible",
-            ));
-        }
-        let bits = state.envelope_bits.parse::<u64>().map_err(|_| {
-            EngineError::new(
-                "INVALID_CHECKPOINT",
-                "duck checkpoint envelope bits are malformed",
-            )
-        })?;
-        if bits.to_string() != state.envelope_bits {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "duck checkpoint envelope bits are not canonical",
-            ));
-        }
-        let envelope = f64::from_bits(bits);
-        if !envelope.is_finite() || envelope < 0.0 {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "duck checkpoint envelope is outside its domain",
-            ));
-        }
-        if let (Some(processor), Some(band)) = (&mut self.band, &state.band) {
-            processor.restore_checkpoint(band)?;
-        }
-        self.hold_remaining = state.hold_remaining;
-        self.envelope = envelope;
         Ok(())
     }
 }

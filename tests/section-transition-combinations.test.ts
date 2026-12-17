@@ -1,12 +1,11 @@
+import {checkPlayback} from "./support/playback.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {mkdtemp,readFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {arrange,audioClip,beats,bpm,bus,dB,env,hz,instrument,kick808,master,ms,norm,note,player,project,registry,render,s,sample,saturate,sec,section,sine,standalone,transition} from "../packages/sdk/src/index.js";
-import {prepareProject} from "../packages/sdk/src/runtime.js";
 import {compileProjectIr} from "../packages/sdk/src/ir.js";
-import {NativeDevSession} from "../packages/sdk/src/dev/native-session.js";
 import {channel,inspectWav} from "./audio-helpers.js";
 
 test("section cuts and fades preserve the pre-boundary output of nonlinear and looped sample voices",async t=>{
@@ -37,23 +36,7 @@ test("section cuts and fades preserve the pre-boundary output of nonlinear and l
       const excerpt=await render(authored,"master",{sampleRate,quality:"preview",intent:"preview",range:sec(.91,1.09)});
       const meta=JSON.parse(await readFile(excerpt.manifestPath,"utf8"));
       assert.deepEqual((await readFile(excerpt.path)).subarray(44),wav.bytes.subarray(44+meta.range.startFrame*8,44+meta.range.endFrame*8));
-      const prepared=(await prepareProject(authored)).prepared,expected=wav.bytes.subarray(44);
-      for(const mode of ["fast","exact"] as const){
-        const session=await NativeDevSession.open(prepared,sampleRate,mode);
-        try{
-          let cursor=0,n=0;
-          while(cursor<session.opened.durationFrames){
-            const end=Math.min(cursor+[1,127,511,513,8191][n++%5]!,session.opened.durationFrames);
-            assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-          }
-          const target=Math.round(1.04*sampleRate),seek=await session.seekFrames(target);
-          if(mode==="fast")assert.ok((seek.restoredFrame??0)>0,"restore at the cut boundary");
-          for(let cursor=seek.cursorFrame;cursor<target+997;){
-            const end=Math.min(cursor+8191,target+997);
-            assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;
-          }
-        }finally{await session.close();}
-      }
+      await checkPlayback(authored, sampleRate, wav.bytes.subarray(44), [1.04]);
     }
   }
 });
@@ -70,20 +53,12 @@ test("transition-only edits invalidate audio and retained state while reusing un
   const before=make(false),after=make(true),a=compileProjectIr(before),b=compileProjectIr(after);
   assert.notEqual(a.projectHash,b.projectHash);assert.deepEqual(a.ir.patterns,b.ir.patterns);assert.deepEqual(a.ir.instruments,b.ir.instruments);assert.deepEqual(a.ir.materializations,b.ir.materializations);
   const initial=await render(before,"master",{sampleRate,quality:"preview",intent:"preview"});
-  const initialPrepared=(await prepareProject(before)).prepared;
-  const session=await NativeDevSession.open(initialPrepared,sampleRate,"fast");
-  try{for(let cursor=0;cursor<session.opened.durationFrames;){const end=Math.min(cursor+8191,session.opened.durationFrames);await session.advanceFrames(cursor,end);cursor=end;}}finally{await session.close();}
+  await checkPlayback(before, sampleRate, (await readFile(initial.path)).subarray(44), []);
   const changed=await render(after,"master",{sampleRate,quality:"preview",intent:"preview"});
   assert.notEqual(changed.nativePcmHash,initial.nativePcmHash);assert.equal(changed.cached,false);
   assert.ok(changed.cache.hits.some(value=>value.startsWith("materialization:")),"reuse the unchanged frozen source");
   const again=await render(after,"master",{sampleRate,quality:"preview",intent:"preview"});assert.equal(again.cached,true);assert.equal(again.nativePcmHash,changed.nativePcmHash);
-  const fresh=await NativeDevSession.open((await prepareProject(after)).prepared,sampleRate,"fast");
-  try{
-    const target=Math.round(1.41*sampleRate),seek=await fresh.seekFrames(target);
-    assert.equal(seek.restoredFrame??0,0,"the old transition's checkpoints cannot restore into the edited form");
-    const expected=(await readFile(changed.path)).subarray(44);
-    for(let cursor=seek.cursorFrame;cursor<target+997;){const end=Math.min(cursor+8191,target+997);assert.deepEqual((await fresh.advanceFrames(cursor,end)).bytes.subarray(44),expected.subarray(cursor*8,end*8));cursor=end;}
-  }finally{await fresh.close();}
+  await checkPlayback(after, sampleRate, (await readFile(changed.path)).subarray(44), [1.41]);
 });
 
 test("a later choke cannot change the nonlinear prefix of a section that already cuts",async t=>{
@@ -132,19 +107,7 @@ test("placed sidechains follow section envelopes while ghosts keep their project
       const expected=await render(reference,"reference-music",{sampleRate,tail:"truncate",quality:"preview",intent:"preview"});
       assert.equal(actual.nativePcmHash,expected.nativePcmHash,`${kind} ${sampleRate}: independently captured program and detector PCM`);
       const full=await render(authored(kind),"master",{sampleRate,quality:"preview",intent:"preview"});
-      const pcm=(await readFile(full.path)).subarray(44),prepared=(await prepareProject(authored(kind))).prepared;
-      const session=await NativeDevSession.open(prepared,sampleRate,"fast");
-      try{
-        for(let cursor=0;cursor<session.opened.durationFrames;){
-          const end=Math.min(cursor+8191,session.opened.durationFrames);
-          assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),pcm.subarray(cursor*8,end*8));cursor=end;
-        }
-        const target=Math.round(3.13*sampleRate),seek=await session.seekFrames(target);assert.ok((seek.restoredFrame??0)>0);
-        for(let cursor=seek.cursorFrame;cursor<target+997;){
-          const end=Math.min(cursor+8191,target+997);
-          assert.deepEqual((await session.advanceFrames(cursor,end)).bytes.subarray(44),pcm.subarray(cursor*8,end*8));cursor=end;
-        }
-      }finally{await session.close();}
+      await checkPlayback(authored(kind), sampleRate, (await readFile(full.path)).subarray(44), [3.13]);
     }
   }
 });

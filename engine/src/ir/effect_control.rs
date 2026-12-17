@@ -181,6 +181,7 @@ impl EffectParameter {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn state_identity(&self) -> Value {
         match &self.value {
             PreparedValue::Static(value) => Value::String(value.to_bits().to_string()),

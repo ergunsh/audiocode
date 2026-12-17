@@ -1,7 +1,8 @@
+import type {PlaybackMode} from '../../../sdk/src/dev/playback';
 import type {MixAdjustment,MixReply} from '../data/mix';
-import type { DevState } from '../data/contract';
+import type {DevState} from '../data/contract';
+export type {PlaybackMode};
 export type ListeningPolicy = 'responsive' | 'stable';
-export type PlaybackMode = 'exact' | 'fast' | 'interactive';
 export interface LoopRange { readonly start: number; readonly end: number }
 export interface ChannelLevels {
   readonly revision: string;
@@ -41,7 +42,6 @@ export interface Transport {
   pause(): void;
   seek(position: number): Promise<void>;
   replay(): Promise<void>;
-  selectMode(mode: PlaybackMode): void;
   selectListeningPolicy?(policy: ListeningPolicy): boolean;
   setLoop(range: LoopRange | null, options?: {playFromStart: boolean}): void;
   setMix?(target:Pick<MixAdjustment,'kind'|'id'>,patch:Partial<Pick<MixAdjustment,'trimDb'|'mute'|'solo'>>):void;
@@ -54,7 +54,6 @@ export interface Transport {
   destroy(): Promise<void>;
 }
 export function createTransport(options?: {
-  initialMode?: PlaybackMode;
   listeningPolicyForProject?: (path: string) => ListeningPolicy;
   mixPending?: () => boolean;
   basePath?: string;

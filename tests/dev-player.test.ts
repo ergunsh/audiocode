@@ -31,7 +31,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
   const scheduler = await readFile("packages/companion/src/transport/scheduler.js", "utf8");
   const adapter = await readFile("tests/support/player-dom-adapter.js", "utf8");
   const code = scheduler.replace("export function createTransport", "function createTransport") + adapter;
-  const protocol = code.match(/update\.protocol !== "([^"]+)"/)![1]!;
+  const protocol = "excerpt-player-v23";
   const elements = new Map<string, Element>();
   const element = (id: string) => {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -105,14 +105,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
   let stateListener = (_update: unknown) => {};
   const nativeSampleRate = options.nativeSampleRate ?? 48_000;
   const duration = options.duration ?? 10;
-  const state = { protocol,projectHash:`sha256:${"d".repeat(64)}`, initialPlaybackMode: "exact", revision: "revision-1", durationSeconds: duration, sampleRate: nativeSampleRate, channels: 2, buildStatus: "ready", renderStatus: "idle", limitation: "test" };
-  const exactMode = new Element();
-  exactMode.value = "exact";
-  exactMode.checked = true;
-  const fastMode = new Element();
-  fastMode.value = "fast";
-  const interactiveMode = new Element();
-  interactiveMode.value = "interactive";
+  const state = { protocol,projectHash:`sha256:${"d".repeat(64)}`, initialPlaybackMode: "interactive", playbackProfiles:{interactive:"interactive-audition-v3",offline:"offline-master-v1"}, revision: "revision-1", durationSeconds: duration, sampleRate: nativeSampleRate, channels: 2, buildStatus: "ready", renderStatus: "idle", limitation: "test" };
   const browserWindow = { addEventListener() {}, __audioCodePlaybackDebug: undefined as any, mixPending:false };
   let uuid = 0;
   let transport: any;
@@ -123,7 +116,7 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
     validateMixResponse:validateMixReply,
     exposeTransport: (value: unknown) => { transport = value; },
     window: browserWindow,
-    document: { getElementById: element, querySelectorAll: () => [exactMode, fastMode, interactiveMode], createElement: () => new Element(), addEventListener() {} },
+    document: { getElementById: element, createElement: () => new Element(), addEventListener() {} },
     HTMLInputElement: Element,
     AudioContext: function (options: {sampleRate?: number} = {}) { contextOptions.push(options); return context; },
     AbortController,
@@ -179,8 +172,8 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
         session:{takeId:`sha256:${take.repeat(64)}`},
       }}),
       excerpt: { revision: body.revision, playbackMode: body.playbackMode, playbackProfile: body.playbackProfile, channelPeaks,
-        backend: body.offline ? "exact-render" : "native-session",
-        accuracy: body.playbackMode === "exact" ? "exact" : "approximate", url: `/audio/${index}`, startFrame: Math.round(start * nativeSampleRate),
+        backend: body.playbackMode === "offline" ? "offline-render" : "native-session",
+        url: `/audio/${index}`, startFrame: Math.round(start * nativeSampleRate),
         takeId: body.playbackMode === "interactive" ? `sha256:${take.repeat(64)}` : null,
         transportPolicy: body.playbackMode === "interactive" ? "interactive-reset-v3" : null,
         endFrame: Math.round(end * nativeSampleRate), sampleRate: nativeSampleRate, channels: 2, playbackDurationFrames: duration * nativeSampleRate },
@@ -212,14 +205,12 @@ async function player(options: { duration?: number; nativeSampleRate?: number; d
     debug: () => browserWindow.__audioCodePlaybackDebug,
     sendState: (update: Record<string, unknown>) => stateListener({ ...state, ...update }),
     setContextState: (next: string) => { context.state = next; contextStateListener(); },
-    modes: { exact: exactMode, fast: fastMode, interactive: interactiveMode },
   };
 }
 
 test("channel meters follow the scheduled audio, including split bins, read-ahead, gaps and pause", async () => {
   const ui = await player({nativeSampleRate:48000,deviceSampleRate:44100});
   const kick = '["bus","kick"]';
-  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change"); await settle();
   ui.element("play").fire("click"); await settle();
   assert.equal(ui.transport.channelLevels(),null);
   ui.complete(0,"a",undefined,[["bus","kick",[-10,-30,-60,-5]],["pattern","kick",[-7,-8,-9,-10]]]);
@@ -244,7 +235,6 @@ test("channel meters follow the scheduled audio, including split bins, read-ahea
 
 test("a missing or invalid level projection does not prevent playback", async () => {
   const ui = await player();
-  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change"); await settle();
   ui.element("play").fire("click"); await settle();
   ui.complete(0,"a",undefined,[["bus","kick",[-2,NaN,-9,-10]]]); await settle();
   assert.equal(ui.starts.length,1);
@@ -254,7 +244,6 @@ test("a missing or invalid level projection does not prevent playback", async ()
 
 test("the overview reads each decoded channel once per extent and never leaks mutable bins or a stale take", async () => {
   const ui = await player({loopBuffers: true});
-  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change"); await settle();
   ui.element("play").fire("click"); await settle();
   ui.complete(0); await settle();
   ui.channelsRead[0]![1]![2400] = -0.75;
@@ -278,7 +267,7 @@ test("the overview reads each decoded channel once per extent and never leaks mu
 
 test("player holds the playhead while an excerpt is buffering", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   ui.context.currentTime = 3;
   ui.tick();
@@ -304,7 +293,7 @@ test("seek during a pending excerpt replaces the obsolete epoch and starts newes
   await settle();
   assert.equal(ui.starts.length, 1, "only newest requested audio starts");
   assert.equal(ui.element("status-label").textContent, "Playing");
-  assert.equal(ui.starts[0]!.duration, 2);
+  assert.equal(ui.starts[0]!.duration, .1);
 });
 
 test("an obsolete request failure cannot stop a newer playing source", async () => {
@@ -319,20 +308,22 @@ test("an obsolete request failure cannot stop a newer playing source", async () 
   ui.requests[0]!.reject(new Error("old request failed"));
   await settle();
   assert.equal(ui.element("status-label").textContent, "Playing");
-  ui.context.currentTime = 0.5;
+  ui.context.currentTime = 0.05;
   ui.tick();
-  assert.equal(ui.element("elapsed").textContent, "00:04.500");
+  assert.equal(ui.element("elapsed").textContent, "00:04.050");
 });
 
-test("player schedules six seconds ahead on the audio clock without onended production", async () => {
+test("offline rendering queues the adjacent passage before the current one ends", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   ui.complete(0);
   await settle();
   assert.equal(ui.requests.length, 2, "first decoded source starts the next demand before ending");
   ui.complete(1);
   await settle();
+  assert.equal(ui.requests.length, 2);
+  ui.context.currentTime=2; ui.tick(); await settle();
   assert.equal(ui.requests.length, 3);
   ui.complete(2);
   await settle();
@@ -349,7 +340,7 @@ test("player schedules six seconds ahead on the audio clock without onended prod
 
 test("audio-clock underflow freezes project time and resumes from the exact next frame", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   ui.complete(0);
   await settle();
@@ -371,7 +362,7 @@ test("audio-clock underflow freezes project time and resumes from the exact next
 
 test("seek cancels every ahead-scheduled source before requesting the new epoch", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   ui.complete(0);
   await settle();
@@ -388,13 +379,12 @@ test("seek cancels every ahead-scheduled source before requesting the new epoch"
 
 test("loop coverage wraps on one contiguous audio clock without fades or onended production", async () => {
   const ui = await player();
-  ui.element("loop-start").value = "1";
-  ui.element("loop-end").value = "3";
-  ui.element("loop-enabled").checked = true;
-  ui.element("play").fire("click");
+  ui.transport.setLoop({start:1,end:3});
+  void ui.transport.listenRendered();
   await settle();
   ui.complete(0);
   await settle();
+  ui.context.currentTime=2; ui.tick(); await settle();
   assert.deepEqual(
     ui.starts.slice(0, 3).map(({ when, offset, duration }) => ({ when, offset, duration })),
     [
@@ -415,14 +405,20 @@ for (const rate of [44_100,48_000,96_000]) test(`playback requests a ${rate} Hz 
 
 test("device-rate conversion preserves native-frame coverage and decoded-frame adjacency", async () => {
   const ui = await player({ nativeSampleRate: 44_100, deviceSampleRate: 48_000, decodedFrameAdjustment: -1 });
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
+  const decodedDuration = 95_999 / 48_000;
   for (let index = 0; index < 3; index += 1) {
+    if (index === 2) {
+      assert.equal(ui.requests.length, 2, "rounding cannot trigger a third passage before a slot opens");
+      ui.context.currentTime = decodedDuration;
+      ui.tick();
+      await settle();
+    }
     ui.complete(index);
     await settle();
   }
   assert.equal(ui.context.sampleRate, 48_000);
-  const decodedDuration = 95_999 / 48_000;
   assert.deepEqual(ui.starts.map(({ offset, duration }) => ({ offset, duration })), [
     { offset: 0, duration: decodedDuration },
     { offset: 0, duration: decodedDuration },
@@ -435,7 +431,7 @@ test("device-rate conversion preserves native-frame coverage and decoded-frame a
 
 test("a suspended audio context freezes transport and resumes its existing queue", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   ui.complete(0);
   await settle();
@@ -455,25 +451,25 @@ test("a suspended audio context freezes transport and resumes its existing queue
 
 test("revision activation cancels the complete old ahead queue", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 2; index += 1) {
     ui.complete(index);
     await settle();
   }
-  assert.equal(ui.starts.length, 3);
+  assert.equal(ui.starts.length, 2);
   ui.sendState({ revision: "revision-2", generation: 2, buildStatus: "ready" });
   await settle();
-  ui.complete(3);
+  ui.complete(2);
   await settle();
-  assert.equal(ui.stops.length, 3);
-  assert.equal(ui.requests[3]!.body.revision, "revision-2");
-  assert.equal(ui.starts[3]!.when, 0);
+  assert.equal(ui.stops.length, 2);
+  assert.equal(ui.requests[2]!.body.revision, "revision-2");
+  assert.equal(ui.starts[2]!.when, 0);
 });
 
 test("playback maintenance cannot cancel a candidate while a source save is preparing", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   ui.complete(0);
   await settle();
@@ -494,6 +490,9 @@ test("playback maintenance cannot cancel a candidate while a source save is prep
   }
   ui.complete(candidate);
   await settle();
+  // The playing offline passage advanced beyond the first live packet.
+  assert.equal(ui.requests[candidate+1]!.body.startSeconds,.75);
+  ui.complete(candidate+1); await settle();
   assert.equal(ui.element("playing-revision").textContent, "revision-2");
   assert.equal(ui.element("status-label").textContent, "Playing");
   assert.equal(ui.stops.length, 1);
@@ -503,7 +502,7 @@ test("playback maintenance cannot cancel a candidate while a source save is prep
 
 test("failed candidate preparation resumes the usable old playback queue", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   ui.complete(0);
   await settle();
@@ -523,22 +522,21 @@ test("failed candidate preparation resumes the usable old playback queue", async
   assert.equal(ui.starts.length, 2);
 });
 
-test("mode activation cancels the complete old ahead queue", async () => {
+test("returning to live playback cancels the rendered queue", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 2; index += 1) {
     ui.complete(index);
     await settle();
   }
-  ui.modes.fast.checked = true;
-  ui.modes.fast.fire("change");
+  void ui.transport.retryLive();
   await settle();
-  ui.complete(3);
+  ui.complete(2);
   await settle();
-  assert.equal(ui.stops.length, 3);
-  assert.equal(ui.requests[3]!.body.playbackMode, "fast");
-  assert.match(ui.element("playing-mode").textContent, /^Fast/);
+  assert.equal(ui.stops.length, 2);
+  assert.equal(ui.requests[2]!.body.playbackMode, "interactive");
+  assert.equal(ui.transport.getSnapshot().mode, "interactive");
 });
 
 test("one hundred rapid seeks retain only one cancellable browser demand", async () => {
@@ -560,7 +558,7 @@ test("one hundred rapid seeks retain only one cancellable browser demand", async
 
 test("decoded excerpt and scheduled-source retention stay within declared caps", async () => {
   const ui = await player({ duration: 300 });
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   for (let index = 0; index < 40; index += 1) {
     const requestIndex = ui.requests.length - 1;
@@ -579,8 +577,6 @@ test("decoded excerpt and scheduled-source retention stay within declared caps",
 
 test("a backward Interactive seek retains its newly decoded excerpt when the cache is full", async () => {
   const ui = await player({ duration: 300, deviceSampleRate: 44_100 });
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire("change");
   await settle();
   ui.element("play").fire("click");
   await settle(); ui.complete(0); await settle();
@@ -615,10 +611,12 @@ test("revision duration metadata remains bounded across repeated activation", as
   await settle();
   ui.complete(0);
   await settle();
+  ui.transport.pause();
   for (let revision = 2; revision <= 40; revision += 1) {
     ui.sendState({ revision: `revision-${revision}`, generation: revision, buildStatus: "ready" });
     await settle();
-    ui.complete(ui.requests.length - 1);
+    ui.candidateReady(ui.candidates.length - 1, revision); await settle();
+    ui.complete(ui.requests.length - 1, "b", 0);
     await settle();
   }
   const debug = ui.debug();
@@ -631,8 +629,6 @@ test("revision duration metadata remains bounded across repeated activation", as
 test("Interactive schedules small buffers within 150 ms of the device clock", async () => {
   for (const deviceSampleRate of [44_100, 48_000, 96_000]) {
     const ui = await player({ deviceSampleRate });
-    ui.modes.interactive.checked = true;
-    ui.modes.interactive.fire("change");
     await settle();
     ui.element("play").fire("click");
     await settle();
@@ -652,7 +648,7 @@ test("Interactive schedules small buffers within 150 ms of the device clock", as
       await settle();
     }
     assert(ui.starts.length > 10);
-    assert.equal(ui.element("accuracy").textContent, "Approximate transport state");
+    assert.equal(ui.transport.getSnapshot().mode, "interactive");
     assert.equal(ui.debug().caps.aheadSeconds, 0.15);
     assert(ui.debug().highWater.scheduledSources <= 4);
   }
@@ -662,7 +658,6 @@ test("Interactive schedules small buffers within 150 ms of the device clock", as
 test("a slow cold start primes one adjacent packet, but replay and superseding seeks never wait for it", async () => {
   for (const seek of [false,true]) {
     const ui=await player();
-    ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
     ui.element("play").fire("click");await settle();
     ui.context.currentTime=.1;ui.complete(0);await settle();
     assert.equal(ui.starts.length,0);
@@ -691,7 +686,6 @@ test("a slow cold start primes one adjacent packet, but replay and superseding s
 
 async function responsiveReserve() {
   const ui=await player();
-  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
   ui.element("play").fire("click");await settle();
   ui.complete(0);await settle();ui.complete(1);await settle();
   ui.context.currentTime=.075;ui.tick();await settle();
@@ -811,7 +805,6 @@ test("a live revision cancels an idle packet and applies at the scheduled old bo
 
 test("coalescing a trim prevents idle reads without blocking committed maintenance", async () => {
   const ui=await player();
-  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
   ui.element("play").fire("click");await settle();
   ui.complete(0);await settle();ui.complete(1);await settle();
   ui.setMixPending(true);
@@ -1026,8 +1019,6 @@ test("a long seek uses only adjacent cached frames while the old take is audible
 
 test("Interactive seeks preserve scheduled audio until the latest take is decoded", async () => {
   const ui = await player();
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire("change");
   await settle();
   ui.element("play").fire("click");
   await settle(); ui.complete(0); await settle();
@@ -1053,7 +1044,7 @@ test("Interactive seeks preserve scheduled audio until the latest take is decode
   ui.element("scrubber").value = "0";
   ui.element("scrubber").fire("input"); await settle();
   assert.equal(ui.requests.at(-1)!.body.startSeconds,0,"ordinary seek cannot use another take's origin PCM");
-  assert.equal(ui.element("accuracy").textContent,"Approximate transport state");
+  assert.equal(ui.transport.getSnapshot().mode,"interactive");
 });
 
 
@@ -1062,8 +1053,6 @@ test("Interactive resident loops retain adjacency and keep retiring sources insi
   ui.element("loop-enabled").checked = true;
   ui.element("loop-start").value = "0";
   ui.element("loop-end").value = "0.05";
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire("change"); await settle();
   assert.equal(ui.element("loop-enabled").checked,true);
   ui.element("play").fire("click"); await settle();
   ui.complete(0); await settle();
@@ -1081,7 +1070,6 @@ test("Interactive resident loops retain adjacency and keep retiring sources insi
 
 test("Interactive candidate preparation keeps old maintenance running and joins the native application frame", async () => {
   const ui = await player();
-  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change");
   ui.element("play").fire("click"); await settle();
   ui.complete(0); await settle(); ui.complete(1); await settle();
   ui.sendState({revision:"revision-2", generation:2}); await settle();
@@ -1110,7 +1098,6 @@ test("Interactive candidate preparation keeps old maintenance running and joins 
 
 test("Interactive commit defers the latest seek until native revision ownership is adopted", async () => {
   const ui = await player();
-  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change");
   ui.element("play").fire("click"); await settle();
   ui.complete(0); await settle(); ui.complete(1); await settle();
   ui.sendState({revision:"revision-2",generation:2}); await settle();
@@ -1136,7 +1123,6 @@ test("Interactive edits during resident loops apply at an explicit wrap boundary
   const ui = await player();
   ui.element("loop-enabled").checked = true;
   ui.element("loop-start").value = "0"; ui.element("loop-end").value = ".05";
-  ui.modes.interactive.checked = true; ui.modes.interactive.fire("change");
   ui.element("play").fire("click"); await settle(); ui.complete(0); await settle();
   assert.equal(ui.requests.length,1);
   ui.sendState({revision:"revision-2",generation:2}); await settle();
@@ -1157,8 +1143,6 @@ test("Interactive edits during resident loops apply at an explicit wrap boundary
 
 test("Interactive accepted revision survives an audio-transfer failure and recovers on the new owner", async () => {
   const ui = await player();
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire("change");
   ui.element("play").fire("click");
   await settle();
   ui.complete(0);
@@ -1188,8 +1172,6 @@ test("Interactive accepted revision survives an audio-transfer failure and recov
 
 test("Interactive lost application response reconciles its receipt before requesting more audio", async () => {
   const ui = await player();
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire("change");
   ui.element("play").fire("click");
   await settle(); ui.complete(0);
   await settle(); ui.complete(1);
@@ -1214,8 +1196,6 @@ test("Interactive lost application response reconciles its receipt before reques
 
 test("Interactive device-frame rounding keeps short native buffers advancing without false completion", async () => {
   const ui = await player({nativeSampleRate:48_000,deviceSampleRate:44_100,decodedFrameAdjustment:-1});
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire("change");
   ui.element("play").fire("click");
   await settle();
   let completed = 0;
@@ -1241,8 +1221,6 @@ test("Interactive device-frame rounding keeps short native buffers advancing wit
 
 test("Interactive paused saves prepare the new revision without starting audio", async () => {
   const ui = await player();
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire("change");
   ui.element("play").fire("click");
   await settle(); ui.complete(0);
   await settle(); ui.complete(1);
@@ -1265,7 +1243,6 @@ test("Interactive paused saves prepare the new revision without starting audio",
 
 test("waveform playback starts at the selected point and replaces an active loop with one seek", async () => {
   const ui=await player({loopBuffers:true});
-  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
   ui.transport.setLoop({start:1.25,end:1.31},{playFromStart:true});await settle();
   assert.equal(ui.transport.getSnapshot().playing,true);
   assert.equal(ui.requests.length,1);
@@ -1285,8 +1262,6 @@ test("waveform playback starts at the selected point and replaces an active loop
 
 test("Interactive fractional loop endpoints consume their final device frame", async () => {
   const ui = await player({nativeSampleRate:48_000,deviceSampleRate:44_100,decodedFrameAdjustment:-1});
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire("change");
   ui.element("loop-start").value="0";
   ui.element("loop-end").value="0.05001";
   ui.element("loop-enabled").checked=true;
@@ -1304,7 +1279,6 @@ test("Interactive fractional loop endpoints consume their final device frame", a
 
 test("Interactive loop rounding never replays an extra device frame at its endpoint", async () => {
   const ui = await player({nativeSampleRate:48_000,deviceSampleRate:44_100,decodedFrameAdjustment:-1});
-  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");
   ui.element("loop-start").value="0";ui.element("loop-end").value="0.05001";
   ui.element("loop-enabled").checked=true;ui.element("play").fire("click");
   await settle();ui.complete(0);await settle();
@@ -1321,7 +1295,6 @@ test("Interactive loop rounding never replays an extra device frame at its endpo
 
 test("Interactive loop de-click envelopes span scheduling fragments", async () => {
   const ui=await player();
-  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");
   ui.element("loop-start").value="0";ui.element("loop-end").value="0.0505";
   ui.element("loop-enabled").checked=true;ui.element("play").fire("click");
   await settle();ui.complete(0);await settle();
@@ -1343,7 +1316,7 @@ test("Interactive loop de-click envelopes span scheduling fragments", async () =
 
 test("transport destruction cancels audio demand and rejects late state without reactivation", async () => {
   const ui = await player();
-  ui.element("play").fire("click");
+  void ui.transport.listenRendered();
   await settle();
   ui.complete(0);
   await settle();
@@ -1367,7 +1340,7 @@ test("transport destruction cancels audio demand and rejects late state without 
 });
 
 test('Interactive mix acknowledges before deferred Play and rejects malformed responses until state recovery',async()=>{
-  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  const ui=await player();
   const request=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:-6,mute:false,solo:false}]);await settle();
   assert.equal(ui.mixes.length,1);assert.equal(ui.requests.length,0);
   await ui.transport.play();assert.equal(ui.requests.length,0,'Play waits for the accepted mix');
@@ -1383,7 +1356,7 @@ test('Interactive mix acknowledges before deferred Play and rejects malformed re
 });
 
 test('Interactive live mix bridges the old take to the exact native cursor without stopping queued audio',async()=>{
-  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  const ui=await player();
   ui.element('play').fire('click');await settle();ui.complete(0);await settle();ui.complete(1);await settle();
   const stops=ui.stops.length,request=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:-6,mute:false,solo:false}]);await settle();
   assert.equal(ui.mixes.length,1);const boundary=ui.requests[1]!.body.endSeconds;ui.completeMix(0,Math.round(boundary*48000));await settle();
@@ -1397,7 +1370,7 @@ test('Interactive live mix bridges the old take to the exact native cursor witho
 });
 
 test('Interactive reset leaves room to demand audio before a fragmented take drains',async()=>{
-  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  const ui=await player();
   ui.element('play').fire('click');await settle();ui.complete(0);await settle();ui.complete(1);await settle();
   const reset=ui.transport.applyMix(0,[]);await settle();ui.completeMix(0,7200);await settle();
   ui.context.currentTime=.058;ui.complete(2,'b');await reset;await settle();
@@ -1413,7 +1386,7 @@ test('Interactive reset leaves room to demand audio before a fragmented take dra
 test('Interactive mix rebases cached loops under the old mix and adopts at a loop boundary',async()=>{
  for(const loopEnd of [.05,.01]){
   const ui=await player();ui.element('loop-enabled').checked=true;ui.element('loop-start').value='0';ui.element('loop-end').value=String(loopEnd);
-  ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();ui.element('play').fire('click');await settle();ui.complete(0);await settle();
+  ui.element('play').fire('click');await settle();ui.complete(0);await settle();
   const request=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:0,mute:true,solo:false}]);await settle();
   assert.equal(ui.mixes.length,0,'native cursor is rebased before a mix command');assert(Math.abs(ui.requests[1]!.body.endSeconds-loopEnd)<1e-9);
   ui.complete(1,'c');await settle();assert.equal(ui.mixes.length,1);ui.completeMix(0,Math.round(loopEnd*48000));await settle();
@@ -1425,7 +1398,7 @@ test('Interactive mix rebases cached loops under the old mix and adopts at a loo
 });
 
 test('a newer authored revision does not invalidate an accepted mix on the still-active native owner',async()=>{
-  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  const ui=await player();
   ui.element('play').fire('click');await settle();ui.complete(0);await settle();ui.complete(1);await settle();
   const stops=ui.stops.length;
   const request=ui.transport.applyMix(0,[{kind:'bus',id:'main',trimDb:0,mute:true,solo:false}]);await settle();
@@ -1450,7 +1423,6 @@ for (const listeningPolicy of ["responsive", "stable"] as const) test(`${listeni
  for(const nativeSampleRate of [44100,48000,96000])for(const duration of [.01,1/nativeSampleRate]){
   const ui=await player({nativeSampleRate,deviceSampleRate:44100});
   assert.equal(ui.transport.selectListeningPolicy(listeningPolicy),true);
-  ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');
   ui.element('loop-start').value='0';ui.element('loop-end').value=String(duration);ui.element('loop-enabled').checked=true;
   ui.element('play').fire('click');await settle();ui.complete(0);await settle();
   for(let i=0;i<20;i++){ui.context.currentTime+=.033;ui.tick();await settle();
@@ -1476,7 +1448,7 @@ for (const listeningPolicy of ["responsive", "stable"] as const) test(`${listeni
 });
 
 test("Interactive lost application and receipt remain visibly uncertain until explicit reconnect", async () => {
-  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");ui.element("play").fire("click");
+  const ui=await player();ui.element("play").fire("click");
   await settle();ui.complete(0);await settle();ui.complete(1);await settle();ui.sendState({revision:"revision-2"});
   await settle();ui.candidateReady(0,2);await settle();const application=ui.requests.length-1;
   ui.requests[application]!.reject(Error("Response lost"));await settle();
@@ -1490,7 +1462,7 @@ test("Interactive lost application and receipt remain visibly uncertain until ex
 });
 
 test('a preview arriving while the mix read waits on PCM keeps the old audio playing',async()=>{
-  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  const ui=await player();
   ui.element('play').fire('click');await settle();ui.complete(0);await settle();
   assert.equal(ui.requests.length,2);
   const stops=ui.stops.length;
@@ -1507,7 +1479,7 @@ test('a preview arriving while the mix read waits on PCM keeps the old audio pla
 });
 
 test('a refused stale mix snapshot read cannot pause otherwise valid native playback',async()=>{
-  const ui=await player();ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
+  const ui=await player();
   ui.element('play').fire('click');await settle();ui.complete(0);await settle();ui.complete(1);await settle();
   const before=ui.transport.getSnapshot(),stops=ui.stops.length;
   const read=ui.transport.readMix(),rejected=assert.rejects(read,{code:'STALE_MIX'});await settle();
@@ -1523,7 +1495,6 @@ test("Canvas keeps a discardable reserve and replaces only unplayed frames after
   for (const delay of [.01, .04, .09]) {
     const ui=await player();
     ui.sendState({canvas:{}});
-    ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
     ui.element("play").fire("click");await settle();
     ui.complete(0);await settle();ui.complete(1);await settle();
     assert.equal(ui.requests.length,3);
@@ -1553,7 +1524,6 @@ test("Canvas keeps a discardable reserve and replaces only unplayed frames after
 test("Stable Canvas keeps playing through a 180 ms stall without replaying a late edit", async () => {
   const ui=await player();
   ui.sendState({canvas:{}});
-  ui.modes.interactive.checked=true;ui.modes.interactive.fire("change");await settle();
   assert.ok(ui.transport.selectListeningPolicy("stable"));
   ui.transport.setLoop({start:0,end:10});
   await ui.transport.play();await settle();
@@ -1581,7 +1551,6 @@ test("Stable Canvas keeps playing through a 180 ms stall without replaying a lat
 
 test("Interactive ended notification replenishes lead before the next UI tick", async () => {
   const ui = await player();
-  ui.modes.interactive.checked = true;ui.modes.interactive.fire("change");await settle();
   ui.element("play").fire("click");await settle();ui.complete(0);await settle();
   ui.complete(1);await settle();
   assert.equal(ui.requests.length,2);
@@ -1599,7 +1568,6 @@ test("Stable listening keeps the larger lead bounded and cannot change during pl
   for (const nativeSampleRate of [44_100, 48_000, 96_000]) {
     const ui = await player({nativeSampleRate});
     assert.equal(ui.transport.selectListeningPolicy('stable'), true);
-    ui.modes.interactive.checked = true; ui.modes.interactive.fire('change'); await settle();
     ui.element('play').fire('click'); await settle();
     let completed = 0, maximumLead = 0;
     for (let step = 0; step < 80; step++) {
@@ -1623,7 +1591,6 @@ test("Stable listening keeps the larger lead bounded and cannot change during pl
 
 test('Stable live mix joins the fully queued old take at the native cursor',async()=>{
  const ui=await player();assert.equal(ui.transport.selectListeningPolicy('stable'),true);
- ui.modes.interactive.checked=true;ui.modes.interactive.fire('change');await settle();
  ui.element('play').fire('click');await settle();
  let completed=0;
  while(completed<ui.requests.length){ui.complete(completed++);await settle();}
@@ -1647,8 +1614,6 @@ test('Stable live mix joins the fully queued old take at the native cursor',asyn
 
 test('a long Interactive loop replays its native take within the decoded buffer limits', async () => {
   const ui = await player({loopBuffers: true});
-  ui.modes.interactive.checked = true;
-  ui.modes.interactive.fire('change');
   await settle();
   ui.element('loop-start').value = '0';
   ui.element('loop-end').value = '4';
@@ -1687,7 +1652,6 @@ test('a long Interactive loop replays its native take within the decoded buffer 
 const latencyFailure = {code:"RESOURCE_LIMIT", message:"Interactive algorithmic lead exceeds 50 ms", details:{reason:"session-latency-limit"}};
 test("an initial live mix refusal offers offline playback and a saved edit returns to live audio", async () => {
   const ui = await player({duration:2});
-  ui.transport.selectMode("interactive");
   const read = ui.transport.readMix();
   await settle();
   ui.mixes[0]!.resolve({ok:false, json:async()=>({error:latencyFailure})});
@@ -1695,10 +1659,12 @@ test("an initial live mix refusal offers offline playback and a saved edit retur
   assert.equal(ui.transport.getSnapshot().liveLimit,latencyFailure.message);
   void ui.transport.listenRendered();
   await settle();
-  assert.equal(ui.requests[0]!.body.offline,true);
+  assert.equal(ui.requests[0]!.body.playbackMode,"offline");
+  assert.equal(ui.requests[0]!.body.playbackProfile,"offline-master-v1");
+  assert.equal("offline" in ui.requests[0]!.body,false);
   assert.equal(ui.requests[0]!.body.revision,"revision-1");
   ui.complete(0); await settle();
-  assert.equal(ui.transport.getSnapshot().mode,"exact");
+  assert.equal(ui.transport.getSnapshot().mode,"offline");
   assert.equal(ui.starts.length,1);
   await assert.rejects(ui.transport.readMix(),/requires the current ready project/);
   ui.sendState({buildStatus:"error",buildError:{message:"invalid save"}});
@@ -1718,7 +1684,6 @@ test("an initial live mix refusal offers offline playback and a saved edit retur
 
 test("a failed live revision preserves the prior take and renders only the requested revision on demand", async () => {
   const ui = await player({duration:2});
-  ui.transport.selectMode("interactive");
   void ui.transport.play(); await settle();
   ui.complete(0); await settle();
   ui.sendState({revision:"revision-2",generation:2});
@@ -1728,7 +1693,7 @@ test("a failed live revision preserves the prior take and renders only the reque
   assert.equal(ui.transport.getSnapshot().liveLimit,latencyFailure.message);
   assert.equal(ui.transport.getSnapshot().playing,true);
   assert.equal(ui.transport.getSnapshot().revision,"revision-1");
-  assert.equal(ui.requests.some(request=>request.body.offline),false);
+  assert.equal(ui.requests.some(request=>request.body.playbackMode==="offline"),false);
   ui.transport.pause();
   void ui.transport.play(); await settle();
   assert.equal(ui.transport.getSnapshot().playing,true);
@@ -1736,17 +1701,16 @@ test("a failed live revision preserves the prior take and renders only the reque
   void ui.transport.listenRendered(); await settle();
   const next=ui.requests.at(-1)!;
   assert.equal(next.body.revision,"revision-2");
-  assert.equal(next.body.offline,true);
+  assert.equal(next.body.playbackMode,"offline");
   ui.complete(ui.requests.length-1);await settle();
   assert.equal(ui.transport.getSnapshot().revision,"revision-2");
-  assert.equal(ui.transport.getSnapshot().mode,"exact");
+  assert.equal(ui.transport.getSnapshot().mode,"offline");
   assert.equal(ui.transport.getSnapshot().playing,true);
   await ui.transport.destroy();
 });
 
 test("other resource failures stay visible without an offline recovery suggestion", async () => {
   const ui=await player();
-  ui.transport.selectMode("interactive");
   void ui.transport.play();await settle();
   ui.requests[0]!.resolve({ok:false,json:async()=>({error:{code:"RESOURCE_LIMIT",message:"all workers busy"}})});
   await settle();
@@ -1758,16 +1722,15 @@ test("other resource failures stay visible without an offline recovery suggestio
 
 test("returning from a rendered loop reopens live playback even with decoded audio on hand", async () => {
   const ui=await player({duration:2});
-  ui.transport.selectMode("interactive");
   ui.transport.setLoop({start:0,end:.05});
   void ui.transport.play(); await settle();
   ui.complete(0); await settle();
   void ui.transport.listenRendered(); await settle();
   const offline=ui.requests.length-1;
-  assert.equal(ui.requests[offline]!.body.offline,true);
+  assert.equal(ui.requests[offline]!.body.playbackMode,"offline");
   assert.equal(ui.requests[offline]!.body.endSeconds,.05);
   ui.complete(offline); await settle();
-  assert.equal(ui.transport.getSnapshot().mode,"exact");
+  assert.equal(ui.transport.getSnapshot().mode,"offline");
   void ui.transport.retryLive(); await settle();
   assert.equal(ui.requests[offline+1]!.body.playbackMode,"interactive");
   ui.complete(offline+1,"b"); await settle();
@@ -1779,7 +1742,6 @@ test("returning from a rendered loop reopens live playback even with decoded aud
 
 test("a failed offline comparison leaves the live take selectable and exposes the error", async () => {
   const ui=await player({duration:2});
-  ui.transport.selectMode("interactive");
   void ui.transport.play();await settle();
   ui.complete(0);await settle();
   void ui.transport.listenRendered();await settle();
@@ -1791,5 +1753,63 @@ test("a failed offline comparison leaves the live take selectable and exposes th
   void ui.transport.play();await settle();
   assert.equal(ui.transport.getSnapshot().playing,true);
   assert.equal(ui.transport.getSnapshot().revision,"revision-1");
+  await ui.transport.destroy();
+});
+
+test("a profile or backend mismatch cannot substitute live audio for a render or vice versa", async () => {
+  for (const mode of ["interactive", "offline"]) {
+    for (const mismatch of ["playbackProfile", "backend"]) {
+      const ui = await player();
+      if (mode === "interactive") void ui.transport.play();
+      else void ui.transport.listenRendered();
+      await settle();
+      const request = ui.requests[0]!;
+      const {revision, transportEpoch, playbackMode, playbackProfile} = request.body;
+      assert.equal(playbackMode, mode);
+      assert.equal(playbackProfile, mode === "interactive" ? "interactive-audition-v3" : "offline-master-v1");
+      assert(!("offline" in request.body));
+      request.resolve({ok:true,json:async()=>({ok:true,revision,transportEpoch,excerpt:{
+        revision,playbackMode,playbackProfile,
+        startFrame:0,endFrame:Math.round(request.body.endSeconds * 48_000),
+        sampleRate:48_000,channels:2,playbackDurationFrames:480_000,url:"/audio/0",
+        backend:mode === "interactive" ? "native-session" : "offline-render",
+        takeId:mode === "interactive" ? "sha256:" + "a".repeat(64) : null,
+        transportPolicy:mode === "interactive" ? "interactive-reset-v3" : null,
+        [mismatch]:mismatch === "playbackProfile" ? "obsolete-profile" : mode === "interactive" ? "offline-render" : "native-session",
+      }})});
+      await settle();
+      assert.equal(ui.transport.getSnapshot().status.kind, "error");
+      assert.match(ui.transport.getSnapshot().status.detail, mismatch === "playbackProfile"
+        ? /requested playback profile/ : mode === "interactive" ? /Interactive response/ : /offline master/);
+      assert.equal(ui.transport.getSnapshot().liveLimit, undefined);
+      assert.equal(ui.starts.length, 0);
+      assert.equal(ui.requests.length, 1);
+      await ui.transport.destroy();
+    }
+  }
+});
+
+test("a short rendered loop reuses its authored PCM without live fades or clock gaps", async () => {
+  const ui = await player();
+  ui.transport.setLoop({start:0,end:.01});
+  void ui.transport.listenRendered();
+  await settle();
+  ui.complete(0); await settle();
+  for (let index = 0; index < 12; index++) {
+    ui.context.currentTime += .033;
+    ui.tick(); await settle();
+    assert(ui.transport.currentTime() >= 0 && ui.transport.currentTime() <= .01);
+  }
+  assert.equal(ui.requests.length, 1);
+  assert(ui.starts.length > 4);
+  for (const [index, item] of ui.starts.entries()) {
+    assert.equal(item.source.loop, true);
+    assert.equal(item.source.loopEnd, .01);
+    assert.equal(item.source.gain, ui.context.destination);
+    if (index) {
+      const previous = ui.starts[index - 1]!;
+      assert(Math.abs(previous.when + previous.duration - item.when) < 1e-9);
+    }
+  }
   await ui.transport.destroy();
 });

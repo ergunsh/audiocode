@@ -1,12 +1,12 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { startArrangementLoader, validateParts, validateTimeline } from './arrangement';
 import { createDomains } from '../state/domains';
-import { validateState } from './contract';
+import { playbackProfiles, validateState } from './contract';
 
 const hash='hash';
 const parts={version:'companion-parts-v1',projectHash:hash,nodes:[{key:'["pattern","p"]',kind:'pattern',id:'p',origins:[{kind:'authored',authoredId:'p'}],audiblePath:true,directToMaster:true}],edges:[],lanes:[{key:'["pattern","p"]',role:'part',sources:['["pattern","p"]'],noteData:'available'}]};
 const timeline={version:'companion-timeline-v1',projectHash:hash,sampleRate:48000,offset:0,startFrame:0,endFrame:48000,spans:[],nextOffset:null,graphExtentFromPreparedPlan:false};
-const state=(revision:string,generation:number)=>validateState({protocol:'excerpt-player-v22',projectPath:'/song.ts',projectHash:hash,revision,generation,durationSeconds:1,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',buildStatus:'ready',renderStatus:'idle',semanticNoop:false,buildError:null});
+const state=(revision:string,generation:number)=>validateState({protocol:'excerpt-player-v23',projectPath:'/song.ts',projectHash:hash,revision,generation,durationSeconds:1,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',playbackProfiles,buildStatus:'ready',renderStatus:'idle',semanticNoop:false,buildError:null});
 afterEach(()=>vi.unstubAllGlobals());
 test('metadata boundary rejects stale identity, unbounded pages and dangling routes',()=>{
   expect(validateParts(parts,hash).lanes).toHaveLength(1);
@@ -38,4 +38,16 @@ test('one session loader rejects late obsolete responses and reprojects semantic
   const count=pending.length;domains.acceptAuthored(state('new',3));expect(pending).toHaveLength(count);
   loader.destroy();expect(domains.arrangement.getSnapshot().status).toBe('idle');
   expect(pending.at(-1)!.signal.aborted).toBe(true);
+});
+
+test('the project snapshot requires matching live and rendered playback profiles',()=>{
+  const ready=state('current',1);
+  expect(ready.playbackProfiles).toEqual({interactive:'interactive-audition-v3',offline:'offline-master-v1'});
+  for(const incompatible of [
+    {protocol:'excerpt-player-v22'},
+    {initialPlaybackMode:'offline'},
+    {playbackProfiles:{interactive:playbackProfiles.interactive}},
+    {playbackProfiles:{...playbackProfiles,offline:'unsupported'}},
+    {playbackProfiles:{...playbackProfiles,other:'unsupported'}},
+  ]) expect(()=>validateState({...ready,...incompatible})).toThrow(/invalid project snapshot/);
 });

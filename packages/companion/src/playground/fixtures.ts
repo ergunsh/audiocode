@@ -123,7 +123,7 @@ export function previewClock(score:Arrangement) {
     setLoop:loop => update(loop ? {loop,position:loop.start} : {loop:null}),
     play:async () => update({playing:true}), pause:() => update({playing:false}),
     replay:async () => update({position:0,playing:true}),
-    selectMode:() => {},rebuild:async () => {},destroy:async () => {},
+    rebuild:async () => {},destroy:async () => {},
   };
   function tick(seconds:number,limit:number) {
     const {position,loop} = state.getSnapshot();

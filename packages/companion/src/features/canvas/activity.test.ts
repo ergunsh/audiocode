@@ -1,10 +1,10 @@
 import {afterEach, expect, test, vi} from 'vitest';
 import {act, renderHook} from '@testing-library/react';
-import {validateWorkspace, type DevState, type WorkspaceState} from '@/data/contract';
+import {playbackProfiles, validateWorkspace, type DevState, type WorkspaceState} from '@/data/contract';
 import {useSongActivity} from './activity';
 
-const song: DevState = {protocol:'excerpt-player-v22',projectPath:'/project.ts',projectHash:'hash',take:1,
-  generation:1,revision:'r1',durationSeconds:4,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',
+const song: DevState = {protocol:'excerpt-player-v23',projectPath:'/project.ts',projectHash:'hash',take:1,
+  generation:1,revision:'r1',durationSeconds:4,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',playbackProfiles,
   buildStatus:'ready',renderStatus:'idle',semanticNoop:false,buildError:null};
 type Props = {source:DevState; progress?:WorkspaceState['progress']; playable:boolean};
 const mount = (initialProps:Props) => renderHook(

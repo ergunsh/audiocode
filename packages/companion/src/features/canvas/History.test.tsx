@@ -2,7 +2,7 @@ import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {expect,test,vi} from 'vitest';
 import {useState} from 'react';
 import {soundLabel,validHistory,type CanvasHistoryItem,type CanvasSnapshot} from '../../../../sdk/src/canvas';
-import type {DevState} from '@/data/contract';
+import {playbackProfiles,type DevState} from '@/data/contract';
 import {useAudition} from './audition';
 import {History} from './History';
 import {Surface} from './Surface';
@@ -41,8 +41,8 @@ test('one visible save, older versions in History, return to draft with undo int
     </>;
   }
   const state:DevState={canvas,canvasHistory:[earlier],generation:1,buildStatus:'ready',
-    protocol:'excerpt-player-v22',projectPath:'/song.ts',projectHash:'hash',revision:'r1',
-    durationSeconds:20,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',
+    protocol:'excerpt-player-v23',projectPath:'/song.ts',projectHash:'hash',revision:'r1',
+    durationSeconds:20,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',playbackProfiles,
     renderStatus:'idle',semanticNoop:false,buildError:null};
   const click=(name:string|RegExp)=>fireEvent.click(screen.getByRole('button',{name}));
   try {

@@ -284,6 +284,7 @@ impl OversampledShaper {
         a[0]
     }
 
+    #[cfg(test)]
     pub(super) fn reconstruction_frames(&self) -> usize {
         // Sum the complete history supports through the multirate cascade,
         // with inclusive endpoint/phase padding. This includes stored slots
@@ -291,6 +292,7 @@ impl OversampledShaper {
         self.latency() * 2 + 2
     }
 
+    #[cfg(test)]
     /// Temporary worker state only. The caller must process at least
     /// reconstruction_frames() actual inputs before using output or state.
     pub(super) fn discard_history_at(&mut self, frames: usize) {
@@ -385,6 +387,7 @@ fn invalid(message: &str) -> EngineError {
     EngineError::new("INVALID_CHECKPOINT", message)
 }
 impl History {
+    #[cfg(test)]
     fn checkpoint(&self) -> HistoryCheckpoint {
         HistoryCheckpoint {
             cursor: self.cursor,
@@ -421,6 +424,7 @@ impl History {
     }
 }
 impl OversampledShaper {
+    #[cfg(test)]
     pub(crate) fn checkpoint(&self) -> Value {
         serde_json::to_value(KernelCheckpoint {
             kind: "nonlinear-kernel".into(),
@@ -433,6 +437,7 @@ impl OversampledShaper {
         })
         .expect("integer-only nonlinear state serializes")
     }
+    #[cfg(test)]
     pub(crate) fn restore_checkpoint(
         &mut self,
         state: &Value,

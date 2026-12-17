@@ -83,12 +83,6 @@ test('typed native mix bridge validates acknowledged takes, real PCM, revisions 
         assert.ok(Object.isFrozen(changed.mixState)&&Object.isFrozen(changed.removedMixTargets));
       } finally {await Promise.all([owner.close(),reference.close()]);}
     }
-    const exact=await NativeDevSession.open(base,48000,'exact');
-    try {
-      assert.equal(exact.opened.mixState,null);
-      assert.equal((await exact.advanceFrames(0,2400)).channelPeaks,undefined);
-      await assert.rejects(exact.applyMix(base.projectHash,0,[point]),{code:'UNSUPPORTED_MIX_MODE'});
-    } finally {await exact.close();}
   } finally {await rm(root,{recursive:true,force:true});}
 });
 

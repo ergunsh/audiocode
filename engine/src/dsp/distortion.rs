@@ -6,8 +6,11 @@ use crate::dsp::shaper::SaturationKind as Kind;
 use crate::error::{EngineError, Result};
 use crate::ir::effect_control::{EffectParameter, EffectUnit};
 use crate::ir::types::EffectIr;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Soft => "soft",
@@ -23,6 +26,7 @@ struct Dry {
     cursor: usize,
     initialized: bool,
 }
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DryCheckpoint {
@@ -48,6 +52,7 @@ impl Dry {
         self.cursor = (self.cursor + 1) % self.samples.len();
         out
     }
+    #[cfg(test)]
     fn checkpoint(&self) -> DryCheckpoint {
         DryCheckpoint {
             cursor: self.cursor,
@@ -55,6 +60,7 @@ impl Dry {
             sample_bits: self.samples.iter().map(|x| x.to_bits()).collect(),
         }
     }
+    #[cfg(test)]
     fn restore(&mut self, state: DryCheckpoint, frames: usize, last: u32) -> Result<()> {
         if state.cursor != frames % self.samples.len()
             || state.initialized != (frames > 0)
@@ -83,6 +89,7 @@ impl Dry {
 #[derive(Clone)]
 pub(crate) struct DistortionState {
     kind: Kind,
+    #[cfg(test)]
     amount: f64,
     mix: f32,
     curve: Option<Curve>,
@@ -103,6 +110,7 @@ struct Automation {
     mix: EffectParameter,
     sample_rate: u32,
     shaping_latency: usize,
+    #[cfg(test)]
     identity: Value,
 }
 
@@ -114,6 +122,7 @@ pub(crate) struct PreparedWorkspace {
     curves: Vec<Curve>,
     mixes: Vec<f32>,
 }
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Checkpoint {
@@ -132,6 +141,7 @@ struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     automation: Option<Value>,
 }
+#[cfg(test)]
 fn invalid(message: &str) -> EngineError {
     EngineError::new("INVALID_CHECKPOINT", message)
 }
@@ -196,6 +206,7 @@ impl DistortionState {
             .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "nonlinear extent is too large"))?;
         Ok(Self {
             kind,
+            #[cfg(test)]
             amount,
             mix,
             curve: active.then(|| Curve::new(kind, amount)),
@@ -454,24 +465,7 @@ impl DistortionState {
         Ok(())
     }
 
-    /// Process a prepared input block using independent finite FIR histories.
-    /// Returns additional effect frames actually processed for reconstruction.
-    pub(crate) fn process_prepared(
-        &mut self,
-        left: &mut [f32],
-        right: &mut [f32],
-        absolute_start: usize,
-        cancelled: &(impl Fn() -> bool + Sync),
-    ) -> Result<usize> {
-        static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        let available = *THREADS.get_or_init(|| {
-            std::thread::available_parallelism()
-                .map_or(1, usize::from)
-                .min(16)
-        });
-        self.process_prepared_with_workers(left, right, absolute_start, cancelled, available)
-    }
-
+    #[cfg(test)]
     fn process_prepared_with_workers(
         &mut self,
         left: &mut [f32],
@@ -616,6 +610,7 @@ impl DistortionState {
         Ok(extra_frames)
     }
 
+    #[cfg(test)]
     pub(crate) fn checkpoint(&self) -> Value {
         super::prepared_control::checkpoint(
             serde_json::to_value(Checkpoint {
@@ -645,6 +640,7 @@ impl DistortionState {
                 .flat_map(|a| [a.drive.control(), a.mix.control()]),
         )
     }
+    #[cfg(test)]
     pub(crate) fn restore(&mut self, value: &Value, frame: usize) -> Result<()> {
         let value = super::prepared_control::restore(
             value,
@@ -761,12 +757,14 @@ impl DistortionState {
                 .as_ref()
                 .map(|k| k[0].shaping_latency())
                 .unwrap_or(0);
+            #[cfg(test)]
             let identity = serde_json::json!({"drive":drive.state_identity(), "mix":mix.state_identity(), "sampleRate":sample_rate});
             state.automation = Some(Automation {
                 drive,
                 mix,
                 sample_rate,
                 shaping_latency,
+                #[cfg(test)]
                 identity,
             });
         }

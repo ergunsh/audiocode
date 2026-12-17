@@ -174,7 +174,7 @@ mod cache_tests {
     }
 
     #[test]
-    fn section_checkpoint_binds_every_source_envelope_and_restores_across_its_cut() {
+    fn section_source_envelopes_preserve_pcm_across_partitioned_cuts() {
         let _serial = CACHE_TEST_LOCK.lock().unwrap();
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/section-transition-state-project.ir.json");
@@ -190,11 +190,11 @@ mod cache_tests {
         for frame in [0, 48_000, 72_000, 96_000, 96_001, 140_000] {
             let mut original = open_arrangement_execution(&project, 48_000, 0, &mut cache).unwrap();
             original.advance_with_taps(frame).unwrap();
-            let state = original.capture_checkpoint(frame).unwrap();
-            let mut restored = open_arrangement_execution(&project, 48_000, 0, &mut cache).unwrap();
-            restored.restore_checkpoint(&state, frame).unwrap();
+            let mut split = open_arrangement_execution(&project, 48_000, 0, &mut cache).unwrap();
+            split.advance_with_taps(frame / 2).unwrap();
+            split.advance_with_taps(frame - frame / 2).unwrap();
             let expected = original.advance_with_taps(997).unwrap();
-            let actual = restored.advance_with_taps(997).unwrap();
+            let actual = split.advance_with_taps(997).unwrap();
             assert_eq!(
                 encode_planar_pcm(&actual.sum),
                 encode_planar_pcm(&expected.sum)
@@ -211,33 +211,13 @@ mod cache_tests {
                     encode_planar_pcm(audio)
                 );
             }
-            for (path, value) in [
-                ("/layers/0/outputEnvelope/fadeOut/0", json!(1)),
-                ("/layers/0/outputEnvelope/cut", Value::Null),
-                ("/layers/1/outputEnvelope/cut", json!(1)),
-                ("/clips/0/outputEnvelope/fadeOut/1", json!(1)),
-                ("/clips/0/outputEnvelope", Value::Null),
-                ("/version", json!("arrangement-session-v1")),
-            ] {
-                let mut forged = state.clone();
-                *forged
-                    .pointer_mut(path)
-                    .expect("generated fixture owns each envelope field") = value;
-                let mut fresh =
-                    open_arrangement_execution(&project, 48_000, 0, &mut cache).unwrap();
-                assert_eq!(
-                    fresh.restore_checkpoint(&forged, frame).unwrap_err().code,
-                    "INVALID_CHECKPOINT",
-                    "{path} at {frame}"
-                );
-            }
         }
         drop(cache);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn parallel_sources_preserve_ordered_pcm_taps_gains_chokes_and_complete_state() {
+    fn parallel_sources_preserve_ordered_pcm_taps_gains_and_chokes() {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/playable-parallel-sources.ir.json");
         let (project, _, _) = load_project(&fixture).unwrap();
@@ -283,15 +263,6 @@ mod cache_tests {
                         encode_planar_pcm(&expected.playable_taps[id])
                     );
                 }
-                let frame = parallel.cursor;
-                let checkpoint = parallel.capture_checkpoint(frame).unwrap();
-                assert_eq!(checkpoint, serial.capture_checkpoint(frame).unwrap());
-                let blocks = parallel.scratch.sources.parallel_blocks;
-                let mut restored = open_playable_session(&project, rate, 19, &mut cache).unwrap();
-                restored.scratch.sources.workers = 4;
-                restored.scratch.sources.parallel_blocks = blocks;
-                restored.restore_checkpoint(&checkpoint, frame).unwrap();
-                parallel = restored;
             }
             assert!(parallel.scratch.sources.parallel_blocks > 0);
             assert_eq!(serial.scratch.sources.parallel_blocks, 0);
@@ -299,7 +270,7 @@ mod cache_tests {
     }
 
     #[test]
-    fn choke_groups_checkpoint_idle_and_active_slots_without_weakening_linkage() {
+    fn choke_groups_preserve_pcm_across_partitioned_idle_and_active_slots() {
         let fixture =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/playable-choke.ir.json");
         let (project, _, _) = load_project(&fixture).unwrap();
@@ -307,29 +278,13 @@ mod cache_tests {
         for frame in [0, 1, 100, 500, 24_000, 96_000] {
             let mut original = open_playable_session(&project, 48_000, 0, &mut cache).unwrap();
             original.advance(frame).unwrap();
-            let state = original.capture_checkpoint(frame).unwrap();
-            let mut restored = open_playable_session(&project, 48_000, 0, &mut cache).unwrap();
-            restored.restore_checkpoint(&state, frame).unwrap();
+            let mut split = open_playable_session(&project, 48_000, 0, &mut cache).unwrap();
+            split.advance(frame / 2).unwrap();
+            split.advance(frame - frame / 2).unwrap();
             assert_eq!(
                 encode_planar_pcm(&original.advance(37).unwrap()),
-                encode_planar_pcm(&restored.advance(37).unwrap()),
+                encode_planar_pcm(&split.advance(37).unwrap()),
             );
-            if frame == 1 {
-                let mut forged = state.clone();
-                let slot = forged["layers"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .flat_map(|layer| layer["allocator"]["slots"].as_array_mut().unwrap())
-                    .find(|slot| !slot["noteId"].is_null())
-                    .unwrap();
-                slot["chokeGroup"] = json!("wrong-group");
-                let mut fresh = open_playable_session(&project, 48_000, 0, &mut cache).unwrap();
-                assert_eq!(
-                    fresh.restore_checkpoint(&forged, frame).unwrap_err().code,
-                    "INVALID_CHECKPOINT"
-                );
-            }
         }
     }
 
@@ -2652,7 +2607,7 @@ impl PlayableLayer {
             .or(self.program.source_end())
     }
 
-    fn state_bytes_bound(&self, prepared: bool) -> Result<usize> {
+    fn state_bytes_bound(&self) -> Result<usize> {
         let mut binding_bytes = 0;
         let mut note_id_bytes = 0;
         for event in self.values.values() {
@@ -2684,12 +2639,8 @@ impl PlayableLayer {
             .ok_or_else(|| {
                 EngineError::new("RESOURCE_LIMIT", "allocator state bound is too large")
             })?;
-        let program = if prepared {
-            self.program.prepared_state_bytes_bound(binding_bytes)?
-        } else {
-            self.program.checkpoint_state_bytes_bound(binding_bytes)?
-        };
-        program
+        self.program
+            .prepared_state_bytes_bound(binding_bytes)?
             .checked_add(allocator)
             .and_then(|value| value.checked_add(self.tap_id.len().saturating_mul(6)))
             .and_then(|value| value.checked_add(self.instrument_id.len().saturating_mul(6)))
@@ -3342,27 +3293,6 @@ pub(crate) struct PlayableSession {
     cursor: usize,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PlayableLayerCheckpoint {
-    pattern_id: String,
-    instrument_id: String,
-    event_index: usize,
-    event_count: usize,
-    allocator: Value,
-    program: Value,
-    output_envelope: Option<SectionEnvelope>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PlayableSessionCheckpoint {
-    version: String,
-    frame: usize,
-    sample_rate: u32,
-    layers: Vec<PlayableLayerCheckpoint>,
-}
-
 fn expected_layer_event_index(layer: &PlayableLayer, frame: usize) -> usize {
     let logical_end = layer.event_end().map_or(frame, |end| frame.min(end));
     layer
@@ -3370,101 +3300,12 @@ fn expected_layer_event_index(layer: &PlayableLayer, frame: usize) -> usize {
         .partition_point(|event| event.frame < logical_end as u64)
 }
 
-fn playable_voice_state_is_consistent(layer: &PlayableLayer, slot: usize) -> bool {
-    let allocator_id = layer.allocator.note_id(slot).map(CanonicalEventId::as_str);
-    let program_id = layer.program.slot_note_id(slot);
-    let base = allocator_id == program_id
-        && layer.allocator.slot_is_active(slot) == program_id.is_some()
-        && layer.allocator.slot_is_releasing(slot) == layer.program.slot_is_released(slot)
-        && layer.allocator.slot_onset_frame(slot) == layer.program.slot_start_frame(slot)
-        && layer.allocator.slot_detector_bits(slot)
-            == layer.program.slot_detector_level(slot).map(f32::to_bits)
-        && layer.allocator.slot_choke_group(slot)
-            == program_id.and_then(|_| layer.choke_group.as_ref().map(ChokeGroupId::as_str));
-    let Some(id) = program_id else {
-        return base;
-    };
-    let Some(expected) = layer.values.get(id) else {
-        return false;
-    };
-    let Some(binding) = layer.program.slot_binding(slot) else {
-        return false;
-    };
-    base && binding.note_id == expected.id
-        && binding.frequency_hz.to_bits() == expected.frequency_hz.to_bits()
-        && binding.velocity.to_bits() == expected.velocity.to_bits()
-        && binding.gate.to_bits() == (expected.gate as f32).to_bits()
-        && binding.random_seed == expected.random_seed
-        && binding.parameters.as_ref() == expected.parameters.as_ref()
-}
-
-fn capture_playable_layer(layer: &PlayableLayer, frame: usize) -> Result<PlayableLayerCheckpoint> {
-    let expected = expected_layer_event_index(layer, frame);
-    if layer.event_index != expected {
-        return Err(EngineError::new(
-            "INVALID_CHECKPOINT",
-            "playable checkpoint event cursor differs from its exact frame",
-        ));
-    }
-    for slot in 0..layer.allocator.max_voices() {
-        if !playable_voice_state_is_consistent(layer, slot) {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "playable checkpoint allocator and voice pool diverged",
-            ));
-        }
-    }
-    Ok(PlayableLayerCheckpoint {
-        pattern_id: layer.tap_id.clone(),
-        instrument_id: layer.instrument_id.clone(),
-        event_index: layer.event_index,
-        event_count: layer.timed.len(),
-        allocator: layer.allocator.checkpoint()?,
-        program: layer.program.checkpoint()?,
-        output_envelope: layer.output_envelope.clone(),
-    })
-}
-
-fn restore_playable_layer(
-    layer: &mut PlayableLayer,
-    state: PlayableLayerCheckpoint,
-    frame: usize,
-) -> Result<()> {
-    let expected = expected_layer_event_index(layer, frame);
-    if state.pattern_id != layer.tap_id
-        || state.instrument_id != layer.instrument_id
-        || state.event_count != layer.timed.len()
-        || state.event_index != expected
-        || state.output_envelope != layer.output_envelope
-    {
-        return Err(EngineError::new(
-            "INVALID_CHECKPOINT",
-            "playable checkpoint layer linkage or event cursor is incompatible",
-        ));
-    }
-    layer
-        .allocator
-        .restore_checkpoint(&state.allocator, frame)?;
-    layer.program.restore_checkpoint(&state.program, frame)?;
-    for slot in 0..layer.allocator.max_voices() {
-        if !playable_voice_state_is_consistent(layer, slot) {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "playable checkpoint allocator and voice pool linkage is incompatible",
-            ));
-        }
-    }
-    layer.event_index = state.event_index;
-    Ok(())
-}
-
 fn layer_state_bytes_bound<'a>(
     mut layers: impl Iterator<Item = &'a PlayableLayer>,
-    prepared: bool,
 ) -> Result<usize> {
     layers.try_fold(1024_usize, |total, layer| {
         total
-            .checked_add(layer.state_bytes_bound(prepared)?)
+            .checked_add(layer.state_bytes_bound()?)
             .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "timeline state bound is too large"))
     })
 }
@@ -3481,11 +3322,7 @@ impl PlayableSession {
     }
 
     pub(crate) fn prepared_state_bytes_bound(&self) -> Result<usize> {
-        layer_state_bytes_bound(self.layers.iter(), true)
-    }
-
-    pub(crate) fn checkpoint_state_bytes_bound(&self) -> Result<usize> {
-        layer_state_bytes_bound(self.layers.iter(), false)
+        layer_state_bytes_bound(self.layers.iter())
     }
 
     pub(crate) fn latency_frames(&self) -> usize {
@@ -3546,53 +3383,6 @@ impl PlayableSession {
             playable_taps,
             clip_taps: BTreeMap::new(),
         })
-    }
-
-    pub(crate) fn capture_checkpoint(&self, frame: usize) -> Result<Value> {
-        if self.cursor != frame {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "playable checkpoint frame differs from its session cursor",
-            ));
-        }
-        Ok(serde_json::to_value(PlayableSessionCheckpoint {
-            version: "playable-session-v1".into(),
-            frame,
-            sample_rate: self.sample_rate,
-            layers: self
-                .layers
-                .iter()
-                .map(|layer| capture_playable_layer(layer, frame))
-                .collect::<Result<Vec<_>>>()?,
-        })?)
-    }
-
-    pub(crate) fn restore_checkpoint(&mut self, value: &Value, frame: usize) -> Result<()> {
-        if self.cursor != 0 {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "playable restore requires a fresh session",
-            ));
-        }
-        let state: PlayableSessionCheckpoint =
-            serde_json::from_value(value.clone()).map_err(|_| {
-                EngineError::new("INVALID_CHECKPOINT", "playable checkpoint shape is invalid")
-            })?;
-        if state.version != "playable-session-v1"
-            || state.frame != frame
-            || state.sample_rate != self.sample_rate
-            || state.layers.len() != self.layers.len()
-        {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "playable checkpoint version, frame, rate, or layer extent is incompatible",
-            ));
-        }
-        for (layer, checkpoint) in self.layers.iter_mut().zip(state.layers) {
-            restore_playable_layer(layer, checkpoint, frame)?;
-        }
-        self.cursor = frame;
-        Ok(())
     }
 }
 
@@ -3660,7 +3450,6 @@ fn instrument_voice_state_reservation(
     tempo: &TempoMap,
     sample_rate: u32,
     placement: PlayablePlacement<'_>,
-    prepared: bool,
 ) -> Result<usize> {
     let instrument = project
         .instruments
@@ -3675,8 +3464,7 @@ fn instrument_voice_state_reservation(
     let timed = schedule_placed_events(&placed, tempo, sample_rate)?;
     let slots = reachable_voice_slots(instrument, &architecture, &timed, sample_rate);
     let per_voice = match architecture {
-        VoiceTemplate::Synth(spec) if prepared => spec.prepared_voice_state_bytes()?,
-        VoiceTemplate::Synth(spec) => spec.voice_state_bytes_bound()?,
+        VoiceTemplate::Synth(spec) => spec.prepared_voice_state_bytes()?,
         VoiceTemplate::Sample(_) => 1024,
     };
     per_voice
@@ -3688,7 +3476,6 @@ fn instrument_voice_state_reservation(
 pub(crate) fn playable_session_voice_state_reservation(
     project: &ProjectIr,
     sample_rate: u32,
-    prepared: bool,
 ) -> Result<usize> {
     let playable = project
         .standalone
@@ -3704,7 +3491,6 @@ pub(crate) fn playable_session_voice_state_reservation(
                 &tempo,
                 sample_rate,
                 PlayablePlacement::OneShot,
-                prepared,
             )?)
             .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "playable state is too large"))
     })
@@ -4145,29 +3931,6 @@ struct SessionClip {
     gain: f32,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SessionClipCheckpoint {
-    clip_id: String,
-    start_frame: usize,
-    end_frame: usize,
-    target_structural_hash: String,
-    cursor: usize,
-    state: Option<Value>,
-    output_envelope: Option<SectionEnvelope>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ArrangementSessionCheckpoint {
-    version: String,
-    frame: usize,
-    sample_rate: u32,
-    layers: Vec<PlayableLayerCheckpoint>,
-    ghost_layers: Vec<PlayableLayerCheckpoint>,
-    clips: Vec<SessionClipCheckpoint>,
-}
-
 /// Retained arrangement scheduler for the effect-free dev-session boundary.
 /// Its playable and clip state advances only with adjacent source frames.
 pub(crate) struct ArrangementSession {
@@ -4225,26 +3988,10 @@ impl ArrangementSession {
     }
 
     pub(crate) fn prepared_state_bytes_bound(&self) -> Result<usize> {
-        let bytes = layer_state_bytes_bound(self.layers.iter().chain(&self.ghost_layers), true)?;
+        let bytes = layer_state_bytes_bound(self.layers.iter().chain(&self.ghost_layers))?;
         self.clips.iter().try_fold(bytes, |total, clip| {
             total
                 .checked_add(clip.execution.prepared_state_bytes_bound()?)
-                .and_then(|value| value.checked_add(clip.placement.clip_id.len().saturating_mul(6)))
-                .and_then(|value| value.checked_add(1024))
-                .ok_or_else(|| {
-                    EngineError::new(
-                        "RESOURCE_LIMIT",
-                        "arrangement clip state bound is too large",
-                    )
-                })
-        })
-    }
-
-    pub(crate) fn checkpoint_state_bytes_bound(&self) -> Result<usize> {
-        let bytes = layer_state_bytes_bound(self.layers.iter().chain(&self.ghost_layers), false)?;
-        self.clips.iter().try_fold(bytes, |total, clip| {
-            total
-                .checked_add(clip.execution.checkpoint_state_bytes_bound()?)
                 .and_then(|value| value.checked_add(clip.placement.clip_id.len().saturating_mul(6)))
                 .and_then(|value| value.checked_add(1024))
                 .ok_or_else(|| {
@@ -4427,140 +4174,6 @@ impl ArrangementSession {
             playable_taps,
             clip_taps,
         })
-    }
-
-    pub(crate) fn capture_checkpoint(&self, frame: usize) -> Result<Value> {
-        if self.cursor != frame {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "arrangement checkpoint frame differs from its session cursor",
-            ));
-        }
-        let clips = self
-            .clips
-            .iter()
-            .map(|clip| {
-                let duration = clip
-                    .placement
-                    .end_frame
-                    .saturating_sub(clip.placement.start_frame);
-                let cursor = frame
-                    .saturating_sub(clip.placement.start_frame)
-                    .min(duration);
-                if clip.execution.cursor() != cursor {
-                    return Err(EngineError::new(
-                        "INVALID_CHECKPOINT",
-                        "arrangement checkpoint clip cursor differs from its placement frame",
-                    ));
-                }
-                let state = if cursor == 0 {
-                    None
-                } else {
-                    Some(
-                        serde_json::from_slice(
-                            &clip.execution.capture_complete_checkpoint(cursor)?,
-                        )
-                        .map_err(|_| {
-                            EngineError::new(
-                                "INVALID_CHECKPOINT",
-                                "arrangement clip checkpoint is not valid JSON",
-                            )
-                        })?,
-                    )
-                };
-                Ok(SessionClipCheckpoint {
-                    clip_id: clip.placement.clip_id.clone(),
-                    start_frame: clip.placement.start_frame,
-                    end_frame: clip.placement.end_frame,
-                    target_structural_hash: clip.execution.target_structural_hash().to_owned(),
-                    cursor,
-                    state,
-                    output_envelope: clip.placement.output_envelope.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(serde_json::to_value(ArrangementSessionCheckpoint {
-            version: "arrangement-session-v2".into(),
-            frame,
-            sample_rate: self.sample_rate,
-            layers: self
-                .layers
-                .iter()
-                .map(|layer| capture_playable_layer(layer, frame))
-                .collect::<Result<Vec<_>>>()?,
-            ghost_layers: self
-                .ghost_layers
-                .iter()
-                .map(|layer| capture_playable_layer(layer, frame))
-                .collect::<Result<Vec<_>>>()?,
-            clips,
-        })?)
-    }
-
-    pub(crate) fn restore_checkpoint(&mut self, value: &Value, frame: usize) -> Result<()> {
-        if self.cursor != 0 {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "arrangement restore requires a fresh session",
-            ));
-        }
-        let state: ArrangementSessionCheckpoint =
-            serde_json::from_value(value.clone()).map_err(|_| {
-                EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "arrangement checkpoint shape is invalid",
-                )
-            })?;
-        if state.version != "arrangement-session-v2"
-            || state.frame != frame
-            || state.sample_rate != self.sample_rate
-            || state.layers.len() != self.layers.len()
-            || state.ghost_layers.len() != self.ghost_layers.len()
-            || state.clips.len() != self.clips.len()
-        {
-            return Err(EngineError::new(
-                "INVALID_CHECKPOINT",
-                "arrangement checkpoint version, frame, rate, or extent is incompatible",
-            ));
-        }
-        for (layer, checkpoint) in self.layers.iter_mut().zip(state.layers) {
-            restore_playable_layer(layer, checkpoint, frame)?;
-        }
-        for (layer, checkpoint) in self.ghost_layers.iter_mut().zip(state.ghost_layers) {
-            restore_playable_layer(layer, checkpoint, frame)?;
-        }
-        for (clip, checkpoint) in self.clips.iter_mut().zip(state.clips) {
-            let duration = clip
-                .placement
-                .end_frame
-                .saturating_sub(clip.placement.start_frame);
-            let expected_cursor = frame
-                .saturating_sub(clip.placement.start_frame)
-                .min(duration);
-            if checkpoint.clip_id != clip.placement.clip_id
-                || checkpoint.start_frame != clip.placement.start_frame
-                || checkpoint.end_frame != clip.placement.end_frame
-                || checkpoint.target_structural_hash != clip.execution.target_structural_hash()
-                || checkpoint.cursor != expected_cursor
-                || checkpoint.output_envelope != clip.placement.output_envelope
-                || clip.execution.cursor() != 0
-                || (checkpoint.state.is_none() != (expected_cursor == 0))
-            {
-                return Err(EngineError::new(
-                    "INVALID_CHECKPOINT",
-                    "arrangement checkpoint clip linkage or cursor is incompatible",
-                ));
-            }
-            if let Some(graph_state) = checkpoint.state {
-                clip.execution.restore_complete_checkpoint(
-                    &serde_json::to_vec(&graph_state)?,
-                    expected_cursor,
-                )?;
-            }
-        }
-        self.cursor = frame;
-        self.last_clip_frames = 0;
-        Ok(())
     }
 }
 
@@ -4910,7 +4523,6 @@ pub(crate) fn open_arrangement_execution(
 pub(crate) fn arrangement_session_voice_state_reservation(
     project: &ProjectIr,
     sample_rate: u32,
-    prepared: bool,
 ) -> Result<usize> {
     let arrangement = project
         .arrangements
@@ -4958,7 +4570,6 @@ pub(crate) fn arrangement_session_voice_state_reservation(
                         &source.cycle_beats.denominator,
                     )?,
                 },
-                prepared,
             )?;
             total = total.checked_add(voices).ok_or_else(|| {
                 EngineError::new("RESOURCE_LIMIT", "arrangement voice extent is too large")
@@ -4991,7 +4602,6 @@ pub(crate) fn arrangement_session_voice_state_reservation(
                     )?,
                     frames: ghost_frames,
                 },
-                prepared,
             )?;
             total = total.checked_add(voices).ok_or_else(|| {
                 EngineError::new("RESOURCE_LIMIT", "arrangement voice extent is too large")
