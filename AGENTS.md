@@ -26,3 +26,6 @@ fresh model evaluations are separate. See [README.md](README.md) for prerequisit
 Keep music authoring instructions in `consumer/`. Edit those sources and rebuild
 the SDK when testing installed guides. Generated `dist/` and `dist-tests/` files
 are local outputs.
+
+To resume guidance improvements, start with the [local handoff](docs/frictions/guidance-improvements.md).
+It identifies the separate guidance and evaluation stashes and the open audio access issue.
