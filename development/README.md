@@ -4,6 +4,7 @@ Keep internal development documents here. Put proposals, audits and acceptance c
 
 ## Backlog
 
+- [Evaluate how AudioCode influences sound selection](backlog/sound-selection.md) · To evaluate
 - [Simplify playback and rendering to two paths](backlog/playback-and-rendering.md)
 - [Keep more songs playable interactively](backlog/adaptive-interactive-playback.md)
 - [Canvas live playback handoff](backlog/canvas-live-playback-handoff.md) · Release blocker
