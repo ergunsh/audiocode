@@ -2,6 +2,19 @@
 
 **Open · 20 December 2026**
 
+Implement **incremental edits in the running native playback session**.
+For each Companion gesture, identify what changed since the playing
+revision and send just those changes to the engine. Validate and apply
+them together at a specific audio frame. For example, turning the bass
+cutoff knob should update the filter on sounding and future bass notes
+while the drums, other voices and reverb tail continue uninterrupted.
+
+The current pattern cache speeds up compilation. Companion can still
+build a complete replacement session for that same knob turn. Track
+which edits require that fallback and why.
+
+## Latency target
+
 Get **p95 below 100 ms for every Companion edit type** during playback.
 Measure from the browser input event to the first frame of the requested
 native audio scheduled to play on the Web Audio clock. Report device output
