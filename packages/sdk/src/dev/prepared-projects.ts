@@ -1,10 +1,10 @@
 import {createHash} from 'node:crypto';
-import {createReadStream} from 'node:fs';
-import {stat} from 'node:fs/promises';
+import {open,stat} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import type {EvaluatedProject} from './evaluate.js';
 
 const MAX_ENTRIES=32,MAX_BYTES=16*1024*1024,MAX_INPUT_BYTES=64*1024*1024,MAX_FILES=2056;
+const FILE_BATCH=8;
 interface Entry {value:EvaluatedProject;files:readonly string[];signature:string;bytes:number}
 // Only immutable evaluation records are retained: no workers, audio or watchers.
 // Every activation hashes the current watched inputs and compiler artifacts.
@@ -17,24 +17,45 @@ export class PreparedProjects {
   async #freshSources(files:readonly string[],freshBefore:number):Promise<boolean>{
     let total=0;
     try{
-      for(const path of files){
-        const info=await stat(path);
-        if(!info.isFile()||(total+=info.size)>MAX_INPUT_BYTES||Math.max(info.mtimeMs,info.ctimeMs)>=freshBefore)return false;
+      for(let i=0;i<files.length;i+=FILE_BATCH){
+        const infos=await Promise.all(files.slice(i,i+FILE_BATCH).map(path=>stat(path)));
+        for(const info of infos){
+          if(!info.isFile()||(total+=info.size)>MAX_INPUT_BYTES||Math.max(info.mtimeMs,info.ctimeMs)>=freshBefore)return false;
+        }
       }
       return true;
     }catch{return false;}
   }
   async #signature(files:readonly string[]):Promise<string|null>{
-    const hash=createHash('sha256');let total=0,readTotal=0;
+    const hash=createHash('sha256');let total=0;
+    // Hash files independently so I/O can overlap. Fold the digests in
+    // sorted path order, retaining the existing byte and freshness limits.
+    const digest=async(path:string)=>{
+      let info;try{info=await stat(path);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return 'missing';throw error;}
+      if(!info.isFile()||(total+=info.size)>MAX_INPUT_BYTES)return null;
+      const fileHash=createHash('sha256'),file=await open(path,'r');
+      try{
+        const buffer=Buffer.allocUnsafe(Math.min(info.size,256*1024));
+        let remaining=info.size;
+        while(remaining>0){
+          const {bytesRead}=await file.read(buffer,0,Math.min(buffer.length,remaining));
+          if(!bytesRead)return null;
+          fileHash.update(buffer.subarray(0,bytesRead));
+          remaining-=bytesRead;
+        }
+      }finally{await file.close();}
+      const after=await stat(path);
+      if(after.size!==info.size||after.mtimeMs!==info.mtimeMs||after.ctimeMs!==info.ctimeMs||after.ino!==info.ino||after.dev!==info.dev)return null;
+      return fileHash.digest('hex');
+    };
     try{
-      for(const path of files){
-        hash.update(JSON.stringify(path));
-        let info;try{info=await stat(path);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT'){hash.update(':missing;');continue;}throw error;}
-        if(!info.isFile()||(total+=info.size)>MAX_INPUT_BYTES)return null;
-        hash.update(`:file:${info.size}:`);let read=0;
-        for await(const bytes of createReadStream(path)){read+=bytes.length;readTotal+=bytes.length;if(readTotal>MAX_INPUT_BYTES)return null;hash.update(bytes);}
-        const after=await stat(path);if(read!==info.size||after.size!==info.size||after.mtimeMs!==info.mtimeMs||after.ctimeMs!==info.ctimeMs)return null;
-        hash.update(';');
+      for(let i=0;i<files.length;i+=FILE_BATCH){
+        const batch=files.slice(i,i+FILE_BATCH);
+        // Drain the batch even on failure. The validation slot owns all
+        // open file handles until each reader finishes its cleanup.
+        const signatures=await Promise.all(batch.map(path=>digest(path).catch(()=>null)));
+        if(signatures.includes(null))return null;
+        hash.update(JSON.stringify([batch,signatures]));
       }
       return hash.digest('hex');
     }catch{return null;}
@@ -45,9 +66,10 @@ export class PreparedProjects {
   async get(path:string,roots:readonly string[],variant?:string):Promise<EvaluatedProject|undefined>{
     const key=this.#key(path,roots,variant),entry=this.#entries.get(key);if(!entry||this.#reading>=2)return;
     this.#reading++;try{
-    if(!await this.#artifacts(entry.value)||await this.#signature(entry.files)!==entry.signature){this.#remove(key);return;}
+    const valid=await this.#artifacts(entry.value)&&await this.#signature(entry.files)===entry.signature;
     // A newer evaluation may have replaced this entry during the file reads.
     if(this.#entries.get(key)!==entry)return;
+    if(!valid){this.#remove(key);return;}
     this.#entries.delete(key);this.#entries.set(key,entry);return entry.value;
     }finally{this.#reading--;}
   }

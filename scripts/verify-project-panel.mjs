@@ -195,7 +195,8 @@ async function verifyListening(policy) {
     if(policy==="responsive"){
       const before=await mark();
       await save(2,true);
-      await waitFor('document.querySelector(".listening-notice button")?.textContent==="Listen to rendered audio"');
+      const renderButton=".listening-notice button:first-of-type";
+      await waitFor(`document.querySelector("${renderButton}")?.textContent==="Listen to rendered audio"`);
       const refused=await evaluate(`(async()=>{
         const {rows}=await ${observer}.snapshot();
         const r=rows.requests.slice(${before.requests}).find(r=>r.candidateStatus?.error);
@@ -209,7 +210,7 @@ async function verifyListening(policy) {
       assert.equal(continuing.take,restored.take);
       assert.equal(continuing.revision,restored.revision);
       const render=await mark();
-      await browser("click",".listening-notice button");
+      await browser("click",renderButton);
       const rendered=await heardSince(render,"offline","render");
       assert.equal(rendered.revision,refused.revision);
       assert((await evaluate('document.querySelector(".listening-notice").innerText')).includes(rendered.revision));

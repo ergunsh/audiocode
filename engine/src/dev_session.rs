@@ -22,9 +22,8 @@ use crate::ir::plan::compile_plan;
 use crate::ir::types::BusInputIr;
 use crate::render::engine::{
     ArrangementSession, ArrangementSessionBlock, PlayableSession, SourceTapSelection,
-    arrangement_duration_frames, arrangement_session_voice_state_reservation, graph_tail_frames,
-    open_arrangement_execution, open_playable_session, playable_duration_frames,
-    playable_session_voice_state_reservation, prepare_graph_execution, resolve_duration,
+    arrangement_duration_frames, graph_tail_frames, open_arrangement_execution,
+    open_playable_session, playable_duration_frames, prepare_graph_execution, resolve_duration,
 };
 use crate::render::manifest::engine_profile;
 use crate::render::request::{RenderOptions, validate_render_options};
@@ -205,6 +204,7 @@ impl SourceSession {
             parse_args(env::args().skip(2).collect())?,
             crate::audio::playback_cache::SharedPlaybackCache::default(),
             0,
+            &|| Ok(()),
         )
     }
 
@@ -214,7 +214,9 @@ impl SourceSession {
         options: BTreeMap<String, String>,
         assets: crate::audio::playback_cache::SharedPlaybackCache,
         active_bytes: usize,
+        check_current: &dyn Fn() -> Result<()>,
     ) -> Result<Self> {
+        check_current()?;
         let ir_path = required_path(&options, "--ir")?;
         let target = required(&options, "--target")?;
         let project_root = required_path(&options, "--project-root")?;
@@ -248,7 +250,9 @@ impl SourceSession {
         assets.begin_session(resource_budget_bytes, active_bytes)?;
         require_absolute_root(&project_root, "project root")?;
         require_absolute_root(&artifact_root, "artifact root")?;
-        let (project, mut project_value, project_hash) = load_prepared_project(&ir_path)?;
+        let (project, mut project_value, project_hash) =
+            crate::render::manifest::with_engine_profile(|| load_prepared_project(&ir_path))?;
+        check_current()?;
         let render_options: RenderOptions = serde_json::from_slice(&fs::read(options_path)?)?;
         validate_render_options(&render_options)?;
         if target != project.roots.master {
@@ -344,6 +348,7 @@ impl SourceSession {
         let note_compatibility_hash = revision::note_compatibility_hash(&mut project_value)?;
         reservation.reserve(value_bytes(&project_value)?)?;
         reservation.reserve(crate::render::preparation::source_event_bytes(&project)?)?;
+        check_current()?;
         let mut cache = CacheContext::new(
             &artifact_root,
             &project.schema_version,
@@ -440,14 +445,6 @@ impl SourceSession {
                         "playable session routing must include every source in canonical order",
                     ));
                 }
-                cache
-                    .preparation
-                    .as_mut()
-                    .expect("session reservation")
-                    .reserve_state(playable_session_voice_state_reservation(
-                        &project,
-                        render_options.sample_rate,
-                    )?)?;
                 let duration_frames =
                     playable_duration_frames(&project, render_options.sample_rate)?;
                 let session = open_playable_session(
@@ -467,14 +464,6 @@ impl SourceSession {
                 )
             }
             "arrangement" => {
-                cache
-                    .preparation
-                    .as_mut()
-                    .expect("session reservation")
-                    .reserve_state(arrangement_session_voice_state_reservation(
-                        &project,
-                        render_options.sample_rate,
-                    )?)?;
                 let duration_frames =
                     arrangement_duration_frames(&project, render_options.sample_rate)?;
                 let session = open_arrangement_execution(
@@ -503,6 +492,7 @@ impl SourceSession {
             .take()
             .expect("prepared session reservation");
         drop(cache);
+        check_current()?;
         let source_state_bytes_bound = match &backend {
             SourceBackend::Graph(execution) => execution.prepared_state_bytes_bound()?,
             SourceBackend::Playable(session) => session.prepared_state_bytes_bound()?,
@@ -937,7 +927,7 @@ impl SourceSession {
             self.cursor = anchor;
             self.source_cursor = source_anchor;
             self.processing_cursor = anchor;
-            self.meters.reset(anchor);
+            self.meters.reset_for_seek(anchor, target);
             let mut source_frames = 0;
             let mut effect_frames = 0;
             let mut timeline_frames = 0;
@@ -945,7 +935,13 @@ impl SourceSession {
             let mut limiter_frames = 0;
             while self.cursor < target {
                 let end = target.min(self.cursor + self.max_advance());
-                let work = self.advance_impl(self.cursor, end, request_id, cancelled)?;
+                let work = self
+                    .advance_impl(self.cursor, end, request_id, cancelled, false)
+                    .inspect_err(|_| {
+                        // A cancelled warmup can leave the cursor before the
+                        // destination bin. Never advance meters from the future.
+                        self.meters.reset_for_seek(self.cursor, self.cursor);
+                    })?;
                 source_frames += work.source_frames;
                 effect_frames += work.effect_frames;
                 timeline_frames += work.timeline_frames;
@@ -970,6 +966,12 @@ impl SourceSession {
             ));
         }
         let selecting = has_selection(&self.direct_solo, self.source_cursor);
+        let meter_sources = self
+            .meters
+            .needs_block(self.source_cursor + frames, self.source_latency_frames);
+        // A direct, unselected warmup only consumes the sum. Routed taps
+        // (including sidechains) and active solos must still run as usual.
+        let retain_taps = meter_sources || self.route.is_some() || selecting;
         let (mut block, timeline_work, clip_work) = match &mut self.backend {
             SourceBackend::Graph(execution) => {
                 if execution.cursor() != self.source_cursor {
@@ -1002,7 +1004,11 @@ impl SourceSession {
                 let sources = session.advance_sources(
                     frames,
                     Some(&self.source_gains.patterns),
-                    SourceTapSelection::Interactive,
+                    if retain_taps {
+                        SourceTapSelection::Interactive
+                    } else {
+                        SourceTapSelection::None
+                    },
                 )?;
                 (
                     RouteSourceBlock {
@@ -1025,7 +1031,7 @@ impl SourceSession {
                     sum,
                     playable_taps,
                     clip_taps,
-                } = session.advance_with_source_gains(frames, &self.source_gains, true)?;
+                } = session.advance_with_source_gains(frames, &self.source_gains, retain_taps)?;
                 (
                     RouteSourceBlock {
                         sum,
@@ -1037,7 +1043,7 @@ impl SourceSession {
                 )
             }
         };
-        {
+        if meter_sources {
             let meters = &mut self.meters;
             let routed = self
                 .route
@@ -1111,6 +1117,7 @@ impl SourceSession {
         end: usize,
         request_id: &str,
         cancelled: &Mutex<BTreeSet<String>>,
+        emit: bool,
     ) -> Result<AdvanceResult> {
         if start != self.cursor {
             return Err(EngineError::new(
@@ -1128,14 +1135,16 @@ impl SourceSession {
                 "session advance must be non-empty, inside the project, and within the framed payload bound",
             ));
         }
-        let mut audio = DecodedAudio {
+        // Seek warmup runs the identical DSP and lookahead but never emits
+        // packets. Avoid collecting, encoding and metering discarded output.
+        let mut audio = emit.then(|| DecodedAudio {
             channels: 2,
             sample_rate: self.sample_rate,
             data: vec![
                 Vec::with_capacity(end - start),
                 Vec::with_capacity(end - start),
             ],
-        };
+        });
         let mut source_frames = 0_usize;
         let mut timeline_frames = 0_usize;
         let mut clip_frames = 0_usize;
@@ -1237,7 +1246,9 @@ impl SourceSession {
             let emitted_end = end + route_latency;
             let copy_start = block_start.max(emitted_start);
             let copy_end = block_end.min(emitted_end);
-            if copy_start < copy_end {
+            if let Some(audio) = &mut audio
+                && copy_start < copy_end
+            {
                 let local_start = copy_start - block_start;
                 let local_end = copy_end - block_start;
                 audio.data[0].extend_from_slice(&processed.data[0][local_start..local_end]);
@@ -1245,7 +1256,10 @@ impl SourceSession {
             }
             self.processing_cursor = block_end;
         }
-        if audio.frames() != end - start {
+        if audio
+            .as_ref()
+            .is_some_and(|audio| audio.frames() != end - start)
+        {
             return Err(EngineError::new(
                 "SESSION_DISCONTINUITY",
                 "native route emitted a discontinuous project range",
@@ -1255,10 +1269,12 @@ impl SourceSession {
         Ok(AdvanceResult {
             start,
             end,
-            channel_peaks: Some(self.meters.finish(end)),
-            wav: {
+            channel_peaks: emit.then(|| self.meters.finish(end)),
+            wav: if let Some(audio) = audio {
                 let _timing = crate::render::audit::ScopeTimer::new("encoding");
                 encode_wav(&audio, "wav-f32")?
+            } else {
+                Vec::new()
             },
             source_frames,
             timeline_frames,
@@ -1291,7 +1307,7 @@ impl SourceSession {
         cancelled: &Mutex<BTreeSet<String>>,
     ) -> Result<AdvanceResult> {
         let _timing = crate::render::audit::ScopeTimer::new("advance");
-        self.advance_impl(start, end, request_id, cancelled)
+        self.advance_impl(start, end, request_id, cancelled, true)
     }
 }
 

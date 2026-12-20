@@ -315,8 +315,9 @@ async function publishNativeInput(path: string, contents: string): Promise<void>
       await handle.close();
     }
     await rename(temporary, path);
-  } finally {
+  } catch (error) {
     await rm(temporary, { force: true });
+    throw error;
   }
 }
 
@@ -335,7 +336,7 @@ export async function writePreparedRenderOptions(
   return optionsPath;
 }
 
-function preparedInput(artifact: Omit<Materialized, "ir">): PreparedProject {
+function preparedInput(artifact: Omit<Materialized, "ir" | "canonicalJson">): PreparedProject {
   return {
     projectHash: artifact.projectHash,
     irPath: artifact.irPath,
@@ -376,7 +377,7 @@ async function lockfile(project: AudioProject, ctx: Required<ProjectExecutionCon
 
 export const nativeEnginePath = resolveNativeEngine;
 
-async function materializeIr(project: AudioProject, forPlayback = false): Promise<{ ir: ProjectIR; projectHash: string; irPath: string; provenance: CompilerProvenance; ctx: Required<ProjectExecutionContext> }> {
+async function materializeIr(project: AudioProject, forPlayback = false): Promise<{ ir: ProjectIR; canonicalJson: string; projectHash: string; irPath: string; provenance: CompilerProvenance; ctx: Required<ProjectExecutionContext> }> {
   const ctx = context(project);
   const locked = await lockfile(project, ctx);
   const clipMetadata = new Map<Buffer, {frames: number; sampleRate: number}>();
@@ -415,7 +416,7 @@ async function materializeIr(project: AudioProject, forPlayback = false): Promis
   await publishNativeInput(irPath, `${artifact.canonicalJson}\n`);
   const provenance = compilerProvenance(artifact);
   if (!provenance) throw new AudioCodeError("INVALID_IR", "compiler identity provenance is missing");
-  return { ir: artifact.ir, projectHash: artifact.projectHash, irPath, provenance, ctx };
+  return { ir: artifact.ir, canonicalJson: artifact.canonicalJson, projectHash: artifact.projectHash, irPath, provenance, ctx };
 }
 
 async function invoke(args: string[], signal?: AbortSignal): Promise<unknown> {
@@ -641,10 +642,16 @@ export type EffectPreview = (values: Values, onPublished?: Published) => Promise
 // Only a generated Canvas with a single explicitly bound, literal effect
 // can reuse the immutable compiled score. A new source evaluation discards it.
 // Keep the native validation, project hash and revision handshake identical.
-function bindPreview(base: Materialized, id: string, hash: string): EffectPreview | undefined {
-  const effect = base.ir.effects[id];
+function bindPreview({ir, canonicalJson, ctx, provenance}: Materialized, id: string, hash: string): EffectPreview | undefined {
+  const effect = ir.effects[id];
   if (effect?.type !== "wasm-v1" || effect.structuralHash !== hash ||
-      Object.keys(base.ir.assets).length || effect.parameters.some(p => "kind" in p.value)) return;
+      Object.keys(ir.assets).length || effect.parameters.some(p => "kind" in p.value)) return;
+  // The full canonical object includes its ID and structural hash. Only
+  // splice an unambiguous match, and always start from the original bytes.
+  const original = canonicalStringify(effect);
+  const at = canonicalJson.indexOf(original);
+  if (at < 0 || canonicalJson.lastIndexOf(original) !== at) return;
+  const before = canonicalJson.slice(0, at), after = canonicalJson.slice(at + original.length);
   return async (values, onPublished) => {
     const parameters = effect.parameters.map(p => {
       const n = values[p.key];
@@ -655,11 +662,11 @@ function bindPreview(base: Materialized, id: string, hash: string): EffectPrevie
     });
     const semantic = {type:effect.type,wasm:effect.wasm,parameters,maxTail:effect.maxTail};
     const updated = {...semantic,id,structuralHash:semanticHash(semantic)};
-    const canonical = canonicalStringify({...base.ir,effects:{...base.ir.effects,[id]:updated}});
+    const canonical = before + canonicalStringify(updated) + after;
     const projectHash = binaryHash(canonical);
-    const irPath = resolve(base.ctx.artifactRoot, "build", `${projectHash.slice(7)}.ir.json`);
+    const irPath = resolve(ctx.artifactRoot, "build", `${projectHash.slice(7)}.ir.json`);
     await publishNativeInput(irPath, `${canonical}\n`);
-    return prepareMaterialized({ctx:base.ctx,projectHash,irPath,provenance:{...base.provenance,projectHash}},onPublished);
+    return prepareMaterialized({ctx,projectHash,irPath,provenance:{...provenance,projectHash}},onPublished);
   };
 }
 
@@ -674,7 +681,7 @@ export async function prepareProject(project: AudioProject, onPublished?: Publis
   return result;
 }
 
-async function prepareMaterialized(artifact: Omit<Materialized,"ir">, onPublished?: Published): Promise<PreparedProjectResult> {
+async function prepareMaterialized(artifact: Omit<Materialized,"ir" | "canonicalJson">, onPublished?: Published): Promise<PreparedProjectResult> {
   const prepared = preparedInput(artifact);
   // Native candidate preparation can run concurrently with validation.
   // The coordinator cannot publish or commit an unvalidated project.

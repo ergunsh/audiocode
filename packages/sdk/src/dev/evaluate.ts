@@ -5,6 +5,29 @@ import type { BuildResult, DevRenderPlan, PreparedProject } from "../runtime.js"
 import { AudioCodeError } from "../units.js";
 
 const childPath = fileURLToPath(new URL("./evaluate-child.js", import.meta.url));
+const forkEvaluator = () => fork(childPath, [], {execArgv:[],stdio:["ignore","ignore","ignore","ipc"]});
+
+// A standby has never imported a score. It can be consumed only once.
+export function warmEvaluator() {
+  const child = forkEvaluator();
+  let available = true;
+  const discard = () => {
+    if (!available) return;
+    available = false;
+    child.kill("SIGKILL");
+  };
+  child.once("error", discard);
+  child.send("warm", error => { if (error) discard(); });
+  return {
+    close: discard,
+    take() {
+      if (!available || !child.connected || child.killed) return;
+      available = false;
+      child.off("error", discard);
+      return child;
+    },
+  };
+}
 
 export interface EvaluatedProject {
   readonly songTitle?: string;
@@ -43,12 +66,12 @@ export class EvaluationSession {
     this.#child = undefined;
   }
 
-  run(projectPath:string, watchRoots:readonly string[], signal?:AbortSignal, preview?:Values) {
+  run(projectPath:string, watchRoots:readonly string[], signal?:AbortSignal, preview?:Values, fresh?:ChildProcess) {
     clearTimeout(this.#timer);
     const selection = JSON.stringify([projectPath, watchRoots]);
     if (!preview || this.#cancel || this.#selection !== selection) this.close();
     this.#selection = selection;
-    const child = this.#child ?? fork(childPath, [], {execArgv:[],stdio:["ignore","ignore","ignore","ipc"]});
+    const child = this.#child ?? fresh ?? forkEvaluator();
     if (!this.#child) {
       this.#child = child;
       child.once("exit",()=>{ if (this.#child === child) this.#child = undefined; });
@@ -72,7 +95,7 @@ export class EvaluationSession {
       const cancel = () => finish(new AudioCodeError("CANCELLED","project evaluation was superseded"));
       const reply = (raw: unknown) => {
         try {
-          if (preview && raw && typeof raw === "object" && "published" in raw) {
+          if ((preview || this.onPublished) && raw && typeof raw === "object" && "published" in raw) {
             this.onPublished?.(raw.published as PreparedProject);
             return;
           }
@@ -88,7 +111,7 @@ export class EvaluationSession {
       child.once("error",failed).once("exit",exited).on("message",reply);
       if (signal?.aborted) return cancel();
       signal?.addEventListener("abort",cancel,{once:true});
-      child.send({projectPath,watchRoots,preview},error=>{ if(error) failed(error); });
+      child.send({projectPath,watchRoots,preview,publishSource:!!this.onPublished},error=>{ if(error) failed(error); });
     });
   }
 }

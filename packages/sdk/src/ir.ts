@@ -1059,14 +1059,17 @@ function compiledLayer(
 ): CompiledLayer {
   const compiled = compiledInstrument(instrument, context);
   const patternKind = layer instanceof TriggerPattern ? "trigger-pattern" as const : "note-pattern" as const;
+  // The pattern hash uses source order. The note hashes use playback order
+  // but share the exact same reduced beats and resolved parameter bindings.
+  const normalized = events.map((event) => ({
+    onset: beatRationalFrom(event.onsetBeats.n, event.onsetBeats.d),
+    duration: beatRationalFrom(event.durationBeats.n, event.durationBeats.d),
+    pitch: event.pitch.midi, velocity: event.velocity, gate: event.gate,
+    articulation: event.articulation, parameters: resolvedEventParameters(event, instrument), variant: event.variant,
+    ...(event.sampleIndex === undefined ? {} : { sampleIndex: event.sampleIndex }),
+  }));
   const identity = semanticHash({
-    events: events.map((event) => ({
-      onset: beatRationalFrom(event.onsetBeats.n, event.onsetBeats.d),
-      duration: beatRationalFrom(event.durationBeats.n, event.durationBeats.d),
-      pitch: event.pitch.midi, velocity: event.velocity, gate: event.gate,
-      articulation: event.articulation, parameters: resolvedEventParameters(event, instrument), variant: event.variant,
-      ...(event.sampleIndex === undefined ? {} : { sampleIndex: event.sampleIndex }),
-    })),
+    events: normalized,
     instrument: compiled.id,
     explicitId: layer._explicitId,
     ...(namespace ? { placement: namespace } : {}),
@@ -1086,11 +1089,10 @@ function compiledLayer(
       if (cross !== 0n) return cross < 0n ? -1 : 1;
       return left.event.pitch.midi - right.event.pitch.midi || left.index - right.index;
     });
-  const irEvents = ordered.map(({ event }, index) => {
-    const onset = beatRationalFrom(event.onsetBeats.n, event.onsetBeats.d);
-    const duration = beatRationalFrom(event.durationBeats.n, event.durationBeats.d);
+  const irEvents = ordered.map(({ event, index: sourceIndex }, index) => {
+    const { onset, duration, parameters } = normalized[sourceIndex]!;
     return Object.freeze({
-      id: `note-${semanticHash({ patternIdentity: identity, onset, pitch: event.pitch.midi, occurrence: index, event: { duration, velocity: event.velocity, gate: event.gate, articulation: event.articulation, parameters: resolvedEventParameters(event, instrument), variant: event.variant, ...(event.sampleIndex === undefined ? {} : { sampleIndex: event.sampleIndex }) } }).slice(7, 31)}`,
+      id: `note-${semanticHash({ patternIdentity: identity, onset, pitch: event.pitch.midi, occurrence: index, event: { duration, velocity: event.velocity, gate: event.gate, articulation: event.articulation, parameters, variant: event.variant, ...(event.sampleIndex === undefined ? {} : { sampleIndex: event.sampleIndex }) } }).slice(7, 31)}`,
       onset,
       pitch: Object.freeze({ midi: event.pitch.midi, frequencyHz: event.pitch.frequency.value }),
       occurrenceIndex: index,

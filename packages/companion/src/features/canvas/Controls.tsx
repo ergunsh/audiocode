@@ -232,4 +232,11 @@ export const ControlView = memo(function ControlView(props:EditorProps) {
     </div>;
     case 'Steps': return <Steps {...props} control={control} values={resolved}/>;
   }
+}, (a,b) => {
+  // The editor passes the whole score's values. A drag on another part
+  // leaves this control's bindings, reset points and audible values intact.
+  if(a.control!==b.control || a.change!==b.change || a.step!==b.step)return false;
+  if(a.values===b.values && a.initial===b.initial && a.applied===b.applied)return true;
+  return keysFor(a.control).every(key=>a.values[key]===b.values[key] &&
+    a.initial[key]===b.initial[key] && a.applied?.[key]===b.applied?.[key]);
 });

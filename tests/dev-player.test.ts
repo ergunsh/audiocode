@@ -866,6 +866,25 @@ test("coalescing a trim prevents idle reads without blocking committed maintenan
   await ui.transport.destroy();
 });
 
+test("Canvas trims can use the native cursor without fetching surplus or seeking back", async () => {
+  const ui=await player();
+  ui.sendState({canvas:{}});
+  await ui.transport.play(); await settle();
+  ui.setMixPending(true);
+  ui.complete(0); await settle(); ui.complete(1); await settle();
+  assert.equal(ui.requests.length,2);
+  const change=ui.transport.applyMix(0,[]); await settle();
+  assert.equal(ui.mixes.length,1,"apply directly at the end of the old queue");
+  ui.completeMix(0,7200); await settle();
+  assert.equal(ui.requests[2]!.body.startSeconds,.15);
+  ui.complete(2,"b"); await change; await settle();
+  ui.setMixPending(false);
+  ui.context.currentTime=.075; ui.tick(); await settle();
+  assert.equal(ui.starts[2]!.when,.15);
+  assert.deepEqual(ui.stops,[]);
+  await ui.transport.destroy();
+});
+
 test("a loop or pause drops idle work, while normal playback promotes it without a second request", async () => {
   for (const action of ["loop","pause","advance"]) {
     const ui=await responsiveReserve();
@@ -1568,6 +1587,62 @@ test("Canvas keeps a discardable reserve and replaces only unplayed frames after
   }
 });
 
+test("Canvas uses measured packet time for a quick edit and keeps the old queue until decode", async () => {
+  for (const delay of [.055,.09]) {
+    const ui=await player();
+    ui.sendState({canvas:{}});
+    ui.transport.setLoop({start:0,end:4});
+    await ui.transport.play(); await settle();
+    ui.complete(0); await settle();
+    ui.context.currentTime=.02; ui.complete(1); await settle();
+    ui.sendState({revision:"revision-2",canvas:{}}); await settle();
+    ui.candidateReady(0,2); await settle();
+    ui.context.currentTime=.04; ui.complete(2); await settle();
+    const {applicationFrame,applyGeneration}=ui.requests[3]!.body;
+    assert.equal(applyGeneration,2);
+    const lead=applicationFrame/48000-ui.context.currentTime;
+    assert(lead>=.065 && lead<=.075,"20 ms per 100 ms packet predicts a 70 ms seek");
+    ui.context.currentTime+=delay; ui.tick(); await settle();
+    assert.deepEqual(ui.stops,[]);
+    const firstNew=ui.starts.length;
+    ui.complete(3,"b",applicationFrame); await settle();
+    const first=ui.starts[firstNew]!;
+    assert(first.when>=ui.context.currentTime && first.when<=.15);
+    assert(Math.abs(first.when-first.offset-applicationFrame/48000)<1e-9);
+    assert(Math.abs(ui.requests[4]!.body.startSeconds-(applicationFrame/48000+.1))<1e-9,
+      "the next packet is adjacent even when the replacement was late");
+    await ui.transport.destroy();
+  }
+});
+
+test("a stalled quick Canvas edit catches up with adjacent audio across the old reserve", async () => {
+  const ui=await player();
+  ui.sendState({canvas:{}});
+  ui.transport.setLoop({start:0,end:4});
+  await ui.transport.play(); await settle();
+  ui.complete(0); await settle();
+  ui.context.currentTime=.02; ui.complete(1); await settle();
+  ui.sendState({revision:"revision-2",canvas:{}}); await settle();
+  ui.candidateReady(0,2); await settle();
+  ui.context.currentTime=.04; ui.complete(2); await settle();
+  const frame=ui.requests[3]!.body.applicationFrame;
+  for(let i=0;i<18;i++) {ui.context.currentTime+=.01; ui.tick(); await settle();}
+  assert(ui.transport.currentTime()>frame/48000+.1,"old audio has outlived the first replacement");
+  ui.complete(3,"b",frame); await settle();
+  assert.equal(Math.round(ui.requests[4]!.body.startSeconds*48000),frame+4800);
+  assert.deepEqual(ui.stops,[]);
+  ui.context.currentTime+=.02; ui.tick(); await settle();
+  const firstNew=ui.starts.length;
+  ui.complete(4,"b"); await settle();
+  const first=ui.starts[firstNew]!;
+  assert.equal(Math.round((first.when-first.offset)*48000),frame+4800);
+  assert.equal(Math.max(...ui.stopTimes.values()),first.when);
+  assert.equal(Math.round(ui.requests[5]!.body.startSeconds*48000),frame+9600);
+  assert.equal(ui.debug().highWater.pendingDemands,1);
+  assert(ui.debug().highWater.scheduledSources<=4);
+  await ui.transport.destroy();
+});
+
 test("Stable Canvas keeps playing through a 180 ms stall without replaying a late edit", async () => {
   const ui=await player();
   ui.sendState({canvas:{}});
@@ -1768,6 +1843,43 @@ test("a drained queue resumes from a late old packet before committing a cold op
   ui.complete(2); await settle();
   assert.equal(ui.requests[3]!.body.applyGeneration,2);
   assert.equal(ui.requests[3]!.body.applicationFrame,12000);
+  await ui.transport.destroy();
+});
+
+test("repeated cold Canvas edits adapt to the measured open without interrupting the loop", async () => {
+  const ui=await player();
+  ui.sendState({canvas:{}});
+  ui.transport.setLoop({start:0,end:4});
+  await ui.transport.play(); await settle();
+  let completed=0;
+  const refill=async(take:string)=>{
+    while (completed<ui.requests.length && !ui.requests[completed]!.body.applyGeneration) {
+      ui.complete(completed++,take); await settle();
+    }
+  };
+  await refill("a");
+  for (const [index,take,next] of [[0,"a","b"],[1,"b","c"]] as const) {
+    const generation=index+2;
+    ui.sendState({revision:`revision-${generation}`,generation,canvas:{}}); await settle();
+    ui.candidates[index]!.resolve({ok:true,json:async()=>({ok:true,generation,status:{state:"reinitialize"}})});
+    await settle(); await refill(take);
+    const frame=ui.requests[completed]!.body.applicationFrame;
+    const lead=frame/48000-ui.context.currentTime;
+    if(index===0) assert.equal(lead,.35);
+    else assert(lead>.18 && lead<.28,"the prior open took 180 ms including transfer and decode");
+    for(let i=0;i<9;i++) {ui.context.currentTime+=.02; ui.tick(); await settle();}
+    ui.complete(completed++,next,frame); await settle();
+    while (ui.context.currentTime<frame/48000+.02) {
+      ui.context.currentTime+=.02; ui.tick(); await settle(); await refill(next);
+    }
+    assert.equal(ui.transport.getSnapshot().revision,`revision-${generation}`);
+  }
+  for(let i=1;i<ui.starts.length;i++){
+    const prior=ui.starts[i-1]!;
+    assert(Math.abs(ui.starts[i]!.when-prior.when-prior.duration)<1e-9);
+  }
+  assert.equal(ui.debug().highWater.pendingDemands,1);
+  assert(ui.debug().highWater.scheduledSources<=4);
   await ui.transport.destroy();
 });
 

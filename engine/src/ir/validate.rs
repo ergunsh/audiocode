@@ -1982,8 +1982,7 @@ fn validate_arrangement_project(
     let placements = super::arrangement::layout(project)?;
     let mut maximum_end = BeatTime::ZERO;
     let mut maximum_release = 0.0_f64;
-    let mut alias_targets = BTreeMap::<&String, &String>::new();
-    let mut validated_graphs = BTreeSet::new();
+    let mut voices = VoiceValidation::default();
     // Validate every serialized clip and every section-local clip reference,
     // including base definitions retained only as variation provenance. An
     // unused malformed record must not become a way around the native trust
@@ -2068,12 +2067,8 @@ fn validate_arrangement_project(
                             "section layer cycle must be positive",
                         ));
                     }
-                    let (_, release) = validate_playable_source(
-                        project,
-                        &source.source,
-                        &mut alias_targets,
-                        &mut validated_graphs,
-                    )?;
+                    let (_, release) =
+                        validate_playable_source(project, &source.source, &mut voices)?;
                     maximum_release = maximum_release.max(release);
                 }
                 for clip_id in &section_ir.clips {
@@ -2120,12 +2115,8 @@ fn validate_arrangement_project(
                             "ghost detector cycle must be positive",
                         ));
                     }
-                    let (_, release) = validate_playable_source(
-                        project,
-                        &source.source,
-                        &mut alias_targets,
-                        &mut validated_graphs,
-                    )?;
+                    let (_, release) =
+                        validate_playable_source(project, &source.source, &mut voices)?;
                     let signature = (
                         source.source.instrument.clone(),
                         source.source.gain_db.to_bits(),
@@ -2501,11 +2492,9 @@ fn validate_playable_project(project: &ProjectIr) -> Result<()> {
     }
     let mut maximum_release = 0.0_f64;
     let mut maximum_end = BeatTime::ZERO;
-    let mut alias_targets = BTreeMap::<&String, &String>::new();
-    let mut validated_graphs = BTreeSet::new();
+    let mut voices = VoiceValidation::default();
     for source in &playable.sources {
-        let (end, release) =
-            validate_playable_source(project, source, &mut alias_targets, &mut validated_graphs)?;
+        let (end, release) = validate_playable_source(project, source, &mut voices)?;
         if end > maximum_end {
             maximum_end = end;
         }
@@ -2537,11 +2526,11 @@ fn validate_playable_project(project: &ProjectIr) -> Result<()> {
         ));
     }
     // Aliases are the union over every layer's voice graph.
-    if project.aliases.len() != alias_targets.len()
+    if project.aliases.len() != voices.alias_targets.len()
         || project
             .aliases
             .iter()
-            .any(|(alias, node)| alias_targets.get(alias) != Some(&node))
+            .any(|(alias, node)| voices.alias_targets.get(alias) != Some(&node))
     {
         return Err(EngineError::new(
             "INVALID_IR",
@@ -2551,6 +2540,48 @@ fn validate_playable_project(project: &ProjectIr) -> Result<()> {
     Ok(())
 }
 
+// These proofs are local to one immutable project. Do not retain compiled
+// graphs here: repeated instruments can share a graph but bind it differently.
+#[derive(Default)]
+struct VoiceValidation<'a> {
+    alias_targets: BTreeMap<&'a String, &'a String>,
+    graphs: BTreeSet<&'a String>,
+    // Pitched sample patterns additionally require a player root note.
+    instruments: BTreeMap<(&'a String, bool), ValidatedVoice>,
+}
+
+struct ValidatedVoice {
+    release: f64,
+    sample_count: Option<usize>,
+}
+
+impl ValidatedVoice {
+    fn check_selection(&self, pattern: &PatternIr) -> Result<()> {
+        if let Some(count) = self.sample_count {
+            if pattern
+                .events
+                .iter()
+                .any(|event| event.sample_index.is_none_or(|index| index >= count))
+            {
+                return Err(EngineError::new(
+                    "INVALID_VARIANT_INDEX",
+                    "sample event selection is missing or outside its bank",
+                ));
+            }
+        } else if pattern
+            .events
+            .iter()
+            .any(|event| event.sample_index.is_some())
+        {
+            return Err(EngineError::new(
+                "INVALID_VARIANT_INDEX",
+                "synthesis events cannot select sample entries",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Validates one playable layer: its instrument, its voice-template graph, and
 /// its pattern. Returns the layer's maximum note end in beats and its amplitude
 /// release in seconds, and collects the graph's aliases so the caller can check
@@ -2558,8 +2589,7 @@ fn validate_playable_project(project: &ProjectIr) -> Result<()> {
 fn validate_playable_source<'a>(
     project: &'a ProjectIr,
     source: &super::types::PlayableSourceIr,
-    alias_targets: &mut BTreeMap<&'a String, &'a String>,
-    validated_graphs: &mut BTreeSet<&'a String>,
+    voices: &mut VoiceValidation<'a>,
 ) -> Result<(BeatTime, f64)> {
     let instrument = project.instruments.get(&source.instrument).ok_or_else(|| {
         EngineError::new("INVALID_IR", "playable source refers to missing instrument")
@@ -2695,39 +2725,34 @@ fn validate_playable_source<'a>(
             "pattern/instrument linkage is inconsistent",
         ));
     }
+    let pitched = pattern.kind == "note-pattern";
+    let key = (&instrument.id, pitched);
+    if let Some(voice) = voices.instruments.get(&key) {
+        voice.check_selection(pattern)?;
+        return Ok((extent, voice.release));
+    }
     // Establish acyclic topology before the recursive voice compiler runs.
-    let plan = if validated_graphs.contains(&graph.id) {
+    let plan = if voices.graphs.contains(&graph.id) {
         None
     } else {
         Some(compile_plan(graph, &graph.root)?)
     };
     let template = compile_voice_template(graph, instrument)?;
-    if let VoiceTemplate::Sample(sample) = &template {
+    let sample_count = if let VoiceTemplate::Sample(sample) = &template {
         validate_sample_sources(project, sample)?;
-        if pattern.kind == "note-pattern" {
+        if pitched {
             sample.require_pitch()?;
         }
-        for event in &pattern.events {
-            if event
-                .sample_index
-                .is_none_or(|index| index >= sample.sources.len())
-            {
-                return Err(EngineError::new(
-                    "INVALID_VARIANT_INDEX",
-                    "sample event selection is missing or outside its bank",
-                ));
-            }
-        }
-    } else if pattern
-        .events
-        .iter()
-        .any(|event| event.sample_index.is_some())
-    {
-        return Err(EngineError::new(
-            "INVALID_VARIANT_INDEX",
-            "synthesis events cannot select sample entries",
-        ));
-    }
+        Some(sample.sources.len())
+    } else {
+        None
+    };
+    let release = template.release_seconds();
+    let voice = ValidatedVoice {
+        release,
+        sample_count,
+    };
+    voice.check_selection(pattern)?;
     let mut parameter_reads = BTreeSet::new();
     for node in graph.nodes.values() {
         validate_parameter_reads(&node.parameters, instrument, &mut parameter_reads)?;
@@ -2796,7 +2821,8 @@ fn validate_playable_source<'a>(
             ));
         }
         for (alias, node) in &graph.aliases {
-            if alias_targets
+            if voices
+                .alias_targets
                 .insert(alias, node)
                 .is_some_and(|previous| previous != node)
             {
@@ -2806,9 +2832,10 @@ fn validate_playable_source<'a>(
                 ));
             }
         }
-        validated_graphs.insert(&graph.id);
+        voices.graphs.insert(&graph.id);
     }
-    Ok((extent, template.release_seconds()))
+    voices.instruments.insert(key, voice);
+    Ok((extent, release))
 }
 
 /// The number a declared or bound parameter value carries. A `scalar`
@@ -3550,15 +3577,41 @@ mod tests {
         let source =
             serde_json::from_value(value["standalone"]["playable"]["sources"][0].clone()).unwrap();
         let project = serde_json::from_value(value).unwrap();
-        let mut aliases = BTreeMap::new();
-        let mut graphs = BTreeSet::new();
+        let mut voices = VoiceValidation::default();
         assert_eq!(
-            validate_playable_source(&project, &source, &mut aliases, &mut graphs)
+            validate_playable_source(&project, &source, &mut voices)
                 .unwrap_err()
                 .code,
             "INVALID_ROUTE_CYCLE"
         );
-        assert!(graphs.is_empty());
+        assert!(voices.graphs.is_empty());
+    }
+
+    #[test]
+    fn shared_instrument_proof_still_checks_later_sample_selections_and_pitch() {
+        let fixture = include_str!("../../tests/fixtures/sample-player-bank.ir.json");
+        for (pitched, code) in [(false, "INVALID_VARIANT_INDEX"), (true, "INVALID_PITCH")] {
+            let mut value: Value = serde_json::from_str(fixture).unwrap();
+            value["patterns"]["next"] = value["patterns"]["sample-part"].clone();
+            value["patterns"]["next"]["id"] = json!("next");
+            if pitched {
+                // This trigger bank has no root note.
+                value["patterns"]["next"]["kind"] = json!("note-pattern");
+            } else {
+                value["patterns"]["next"]["events"][0]["sampleIndex"] = json!(999);
+            }
+            let project: ProjectIr = serde_json::from_value(value).unwrap();
+            let mut source = project.standalone.playable.as_ref().unwrap().sources[0].clone();
+            let mut voices = VoiceValidation::default();
+            validate_playable_source(&project, &source, &mut voices).unwrap();
+            source.pattern = "next".into();
+            assert_eq!(
+                validate_playable_source(&project, &source, &mut voices)
+                    .unwrap_err()
+                    .code,
+                code
+            );
+        }
     }
 
     #[test]
@@ -3583,12 +3636,10 @@ mod tests {
             let project: ProjectIr = serde_json::from_value(value).unwrap();
             let first = serde_json::from_value(first).unwrap();
             let second = serde_json::from_value(second).unwrap();
-            let mut aliases = BTreeMap::new();
-            let mut graphs = BTreeSet::new();
-            validate_playable_source(&project, &first, &mut aliases, &mut graphs).unwrap();
-            assert_eq!(graphs.len(), 1);
-            let error =
-                validate_playable_source(&project, &second, &mut aliases, &mut graphs).unwrap_err();
+            let mut voices = VoiceValidation::default();
+            validate_playable_source(&project, &first, &mut voices).unwrap();
+            assert_eq!(voices.graphs.len(), 1);
+            let error = validate_playable_source(&project, &second, &mut voices).unwrap_err();
             assert_eq!(
                 error.code,
                 if invalid_instrument {

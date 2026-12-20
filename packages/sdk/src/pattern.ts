@@ -55,7 +55,7 @@ import { patternControlSpec, type PatternControlOptions } from "./pattern-contro
 // still unique within any one query result — a property the timeline/note
 // scheduler depends on to pair NoteOn with NoteOff.
 
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import type { Bars, Beats, Cycles, Ms, Norm } from "./units.js";
 import { AudioCodeError, norm } from "./units.js";
 import type { Rational, RationalJson } from "./rational.js";
@@ -249,7 +249,7 @@ function overlappingCycles(span: RSpan): { from: bigint; to: bigint } | null {
 }
 
 function shortHash(input: string): string {
-  return `e${createHash("sha256").update(input).digest("hex").slice(0, 16)}`;
+  return `e${hash("sha256", input, "hex").slice(0, 16)}`;
 }
 
 function leafEventId(leafPath: string, start: Rational, end: Rational): string {
@@ -275,12 +275,8 @@ function restrictToSpan(events: readonly RawEvent[], span: RSpan): RawEvent[] {
 
 function uniform(seed: number, randomStreamId: string, operatorPath: string, key: string, salt: string): number {
   const canonical = `${seed}|${randomStreamId}|${operatorPath}|${key}|${salt}`;
-  const digest = createHash("sha256").update(canonical).digest();
-  let value = 0n;
-  for (let i = 0; i < 8; i += 1) {
-    const byte = digest[i];
-    value = (value << 8n) | BigInt(byte ?? 0);
-  }
+  const digest = hash("sha256", canonical, "buffer");
+  const value = new DataView(digest.buffer, digest.byteOffset, 8).getBigUint64(0);
   return Number(value) / 18446744073709551616; // 2^64
 }
 
@@ -352,19 +348,24 @@ function resolveOffsetCycles(offset: OffsetJson, ctx: QueryContext): Rational {
   }
 }
 
-// Maps a child event queried over its own natural cycle [c, c+1) into slot
-// `slot` of `slotCount` equal divisions of cycle c: t -> c + (slot + (t -
-// c)) / slotCount. Used identically by `seq` (slot = child index) and
-// `euclid` (slot = active step index).
-function mapIntoSlot(event: RawEvent, c: bigint, slot: number, slotCount: Rational): RawEvent {
-  const cRat = rational(c);
-  const slotRat = rational(BigInt(slot));
-  const map = (t: Rational) => ratAdd(cRat, ratDiv(ratAdd(slotRat, ratSub(t, cRat)), slotCount));
-  const start = map(event.start);
-  const end = map(event.end);
-  assertRationalLimits(start, "pattern.slot.start");
-  assertRationalLimits(end, "pattern.slot.end");
-  return { id: event.id, start, end, value: event.value };
+// Slot j of n in cycle c maps t to c + (j + t - c) / n. Compute the
+// common offset once and reduce each coordinate just once. Without a
+// mapped clock only the jitter scale is needed, shared by every slot.
+function slotQuery(rc: RecurCtx, n: bigint, events: RawEvent[]) {
+  const scale = rational(1n, n);
+  const shared = rc.ctx.clock ? undefined : affineClock(rc, scale);
+  return (child: PatternNodeIr, span: RSpan, c: bigint, j: number, path: string, seed: number) => {
+    const offset = c * (n - 1n) + BigInt(j);
+    const context = shared ?? affineClock(rc, scale, rational(offset, n));
+    const raw = queryNode(child, span, context, path, seed);
+    const map = (t: Rational) => rational(t.n + offset * t.d, n * t.d);
+    for (const e of restrictToSpan(raw, span)) {
+      const start = map(e.start), end = map(e.end);
+      assertRationalLimits(start, "pattern.slot.start");
+      assertRationalLimits(end, "pattern.slot.end");
+      events.push({ id: e.id, start, end, value: e.value });
+    }
+  };
 }
 
 function bjorklundFlags(pulses: number, steps: number, rotation: number): readonly boolean[] {
@@ -502,17 +503,16 @@ function queryNode(node: PatternNodeIr, span: RSpan, rc: RecurCtx, path: string,
       const range = overlappingCycles(span);
       const n = node.children.length;
       if (!range || n === 0) return [];
-      const nRat = rational(BigInt(n));
       const childPath = `${path}.seq`;
       const events: RawEvent[] = [];
+      const slot = slotQuery(rc, BigInt(n), events);
       for (let c = range.from; c <= range.to; c += 1n) {
         chargeBudget(rc.budget);
         const cycleSpan: RSpan = { start: rational(c), end: rational(c + 1n) };
         for (let j = 0; j < n; j += 1) {
           const child = node.children[j];
           if (!child) continue;
-          const raw = queryNode(child, cycleSpan, affineClock(rc, ratDiv(RAT_ONE, nRat), ratAdd(ratMul(rational(c), ratSub(RAT_ONE, ratDiv(RAT_ONE, nRat))), ratDiv(rational(j), nRat))), `${childPath}.${j}`, seed);
-          for (const e of restrictToSpan(raw, cycleSpan)) events.push(mapIntoSlot(e, c, j, nRat));
+          slot(child, cycleSpan, c, j, `${childPath}.${j}`, seed);
         }
       }
       return events;
@@ -662,16 +662,15 @@ function queryNode(node: PatternNodeIr, span: RSpan, rc: RecurCtx, path: string,
       const range = overlappingCycles(span);
       if (!range) return [];
       const childPath = `${path}.euclid`;
-      const stepsRat = rational(BigInt(node.steps));
       const events: RawEvent[] = [];
+      const slot = slotQuery(rc, BigInt(node.steps), events);
       for (let c = range.from; c <= range.to; c += 1n) {
         chargeBudget(rc.budget);
         const cycleSpan: RSpan = { start: rational(c), end: rational(c + 1n) };
         for (let i = 0; i < node.steps; i += 1) {
           if (!flags[i]) continue;
           chargeBudget(rc.budget);
-          const raw = queryNode(node.child, cycleSpan, affineClock(rc, ratDiv(RAT_ONE, stepsRat), ratAdd(ratMul(rational(c), ratSub(RAT_ONE, ratDiv(RAT_ONE, stepsRat))), ratDiv(rational(i), stepsRat))), `${childPath}.${i}`, seed);
-          for (const e of restrictToSpan(raw, cycleSpan)) events.push(mapIntoSlot(e, c, i, stepsRat));
+          slot(node.child, cycleSpan, c, i, `${childPath}.${i}`, seed);
         }
       }
       return events;

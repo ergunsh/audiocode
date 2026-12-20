@@ -53,11 +53,17 @@ impl VoiceIndex {
             )?,
         )?)?;
         let mut events = Vec::with_capacity(count);
+        // The per-layer scratch charge above covers both the active vector
+        // header and this index. Keep the original layer order for ties.
+        let mut choke_layers = Vec::new();
         let mut active: Vec<Vec<Option<usize>>> = layers
             .iter()
             .map(|layer| vec![None; layer.allocator.max_voices()])
             .collect();
         for (layer_index, layer) in layers.iter().enumerate() {
+            if layer.choke_group.is_some() {
+                choke_layers.push(layer_index);
+            }
             for (event_index, event) in layer.timed.iter().enumerate() {
                 if layer.event_end().is_none_or(|end| event.frame < end as u64) {
                     events.push((event.frame, layer_index, event_index));
@@ -78,7 +84,7 @@ impl VoiceIndex {
             let end = begin + events[begin..].partition_point(|event| event.0 == frame);
             // As in ordinary rendering, every group choke precedes this frame's
             // canonical per-layer NoteOff/NoteOn sequence. No new note chokes itself.
-            for layer_index in 0..layers.len() {
+            for &layer_index in &choke_layers {
                 if layers[layer_index]
                     .event_end()
                     .is_some_and(|end| frame >= end as u64)

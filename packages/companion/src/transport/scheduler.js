@@ -43,7 +43,10 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
     && (!loop || loop.end - loop.start > interactiveAhead() + RESERVE_THRESHOLD + PACKET_SECONDS)
     && !activating && !commitBridge && !pendingAdoption && !mixPending()
     && state.buildStatus === "ready" && (changingLength() || (!preparingCandidate && state.revision === activeRevision));
-  const readFullPackets = () => interactiveCanvas() || (advanced && canReadAhead() && audioContext.currentTime >= readAheadAt);
+  // During a coalesced trim let playback reach the native cursor. Reading
+  // beyond the scheduled lead would force a seek just to apply the mix.
+  const readFullPackets = () => interactiveCanvas() ? !mixPending()
+    : advanced && canReadAhead() && audioContext.currentTime >= readAheadAt;
   const minimumMaintenance = () => activeMode === "offline" ? OFFLINE_CHUNK_SECONDS
     : listeningPolicy === "stable" && !loopRange() ? interactiveAhead() / (MAX_SCHEDULED_SOURCES - 1) : .02;
   let audioContext;
@@ -54,6 +57,8 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
   let readAheadAt = 0;
   let pressureUntil = 0;
   let canvasPacketCost = 0;
+  let canvasSeekCost = 0;
+  let canvasOpenCost = 0;
   let extraBuffer = 0;
   let slowPackets = 0;
   let healthyPackets = 0;
@@ -68,7 +73,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
   function observeDelivery(ratio) {
     // Carry a recent high estimate across rapid edits. A new take may not
     // have delivered a full adjacent packet when the next gesture arrives.
-    if (interactiveCanvas()) canvasPacketCost = Math.max(.9 * canvasPacketCost, ratio);
+    if (interactiveCanvas()) canvasPacketCost = Math.max(.9 * canvasPacketCost, Math.min(1,ratio));
     if (ratio >= .75) pressureUntil = audioContext.currentTime + 1;
     if (ratio > 1) {
       healthyPackets = 0;
@@ -501,6 +506,9 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
   }
 
   function applicationBoundary(queuedEnd, duration) {
+    if (mixCommit && nativeCursor?.revision === activeRevision
+        && nativeCursor.takeId === currentTakes.get(targetKey(activeRevision, activeMode))
+        && nativeCursor.frame === Math.round(queuedEnd * state.sampleRate)) return queuedEnd;
     const resident = containing(queuedEnd);
     // Completing a partial packet must never commit the discardable margin
     // to the old owner. Use the same explicit rebase as a cached replay.
@@ -518,17 +526,21 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
 
   // Keep the full safety margin while the renderer works. Target an earlier
   // boundary only on a linear run of same-rate audio, away from loop edges.
-  function replacementBoundary(queuedEnd, duration) {
+  function canSlideBoundary(queuedEnd, duration) {
     const loop = loopRange();
-    if (!interactiveCanvas() || !playing || !scheduled.length
-        || (loop && (queuedEnd >= loop.end - .003 || currentTime() < loop.start + .003))
-        || retiring.length || duration <= queuedEnd || state.sampleRate !== audioContext.sampleRate
-        || scheduled.some((item,index) => item.loopPeriod || item.entry.revision !== activeRevision
+    return interactiveCanvas() && playing && scheduled.length > 0
+        && (!loop || (queuedEnd < loop.end - .003 && currentTime() >= loop.start + .003))
+        && !retiring.length && duration > queuedEnd && state.sampleRate === audioContext.sampleRate
+        && !scheduled.some((item,index) => item.loopPeriod || item.entry.revision !== activeRevision
           || (index && Math.abs(scheduled[index-1].projectEnd - item.projectStart) > 1e-9)
-          || item.entry.takeId !== scheduled.at(-1).entry.takeId)) return queuedEnd;
+          || item.entry.takeId !== scheduled.at(-1).entry.takeId);
+  }
+
+  function replacementBoundary(queuedEnd, duration) {
+    if (!canSlideBoundary(queuedEnd, duration)) return queuedEnd;
     // Responsive can aim closer to the playhead. The old queue stays intact
     // until decode, and queueReplacement advances the cut on late delivery.
-    const lead = listeningPolicy === "stable" ? .065 : .032;
+    const lead = Math.max(listeningPolicy === "stable" ? .065 : .032, seekLead());
     const target = Math.ceil((currentTime() + lead) * state.sampleRate) / state.sampleRate;
     return queuedEnd - target > .01 ? target : queuedEnd;
   }
@@ -668,11 +680,17 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
     } else if (playing) maintainPlayback();
   }
 
-  // Budget for the 250 ms seek warmup, first packet and delivery jitter.
-  // A fresh worker also needs time to open. Only decoded coverage grows,
-  // never the Web Audio scheduling limit or the decoded cache itself.
-  const seekLead = () => Math.min(STABLE + PACKET_SECONDS, PACKET_SECONDS + .45 * canvasPacketCost);
-  const reopenLead = () => Math.min(STABLE + 3 * PACKET_SECONDS, STABLE + .5 * canvasPacketCost);
+  // Warmup plus the first packet renders 350 ms of sound. For quick
+  // replacements we can aim at the expected decode time, keeping the old
+  // queue intact until then. Slower workers still need a buffered handoff.
+  const seekLead = () => Math.max(canvasSeekCost, .35 * canvasPacketCost);
+  const bufferedSeekLead = () => Math.min(STABLE + PACKET_SECONDS, Math.max(seekLead() + .05,
+    canvasPacketCost >= .5 ? PACKET_SECONDS + .45 * canvasPacketCost : 0));
+  // Learn the additional open cost separately. Keep the conservative
+  // budget on a first open or when adjacent reads are already expensive.
+  const reopenLead = () => Math.min(STABLE + 3 * PACKET_SECONDS,
+    !canvasOpenCost || canvasPacketCost >= .5 ? STABLE + .5 * canvasPacketCost
+      : Math.max(canvasOpenCost + .085, RESPONSIVE + .45 * canvasPacketCost));
   let lastEditReopened = false;
   async function coverInitialization(candidate, lead, buffered) {
     const epoch = transportEpoch;
@@ -723,8 +741,10 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
         body:JSON.stringify({clientId, revision:candidate.revision, action}),
       });
       let reply = await metadata("prepare");
+      let pollDelay = 8;
       while (reply.status?.state === "preparing") {
-        await new Promise(resolve => setTimeout(resolve, candidate.canvas ? 8 : 25));
+        await new Promise(resolve => setTimeout(resolve, pollDelay));
+        if (!candidate.canvas) pollDelay = Math.min(25, pollDelay * 2);
         if (closed || state.revision !== candidate.revision || requestedMode !== "interactive") throw new SupersededError("candidate was superseded");
         reply = await metadata("status");
       }
@@ -739,8 +759,8 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
       // while the extra packets are arriving. Waiting for them all before
       // starting the bridge can exhaust a responsive queue.
       activating = true;
-      const buffered = reinitialize || (interactiveCanvas() && seekLead() > RESPONSIVE);
-      const lead = reinitialize ? reopenLead() : buffered ? seekLead() : .225;
+      const buffered = reinitialize || (interactiveCanvas() && seekLead() > RESPONSIVE - .03);
+      const lead = reinitialize ? reopenLead() : buffered ? bufferedSeekLead() : .225;
       if (buffered && playing) {
         commitBridge = {revision:activeRevision, buffered, takeId:currentTakes.get(targetKey(activeRevision, activeMode)),
           start:currentTime(), end:Math.min(currentTime() + lead, loop?.end ?? activeDuration)};
@@ -752,7 +772,16 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
       if (!initializing || !pending || pending.start - currentTime() >= lead) discardReserve();
       if (pending) await pending.promise;
       if (closed || state.revision !== candidate.revision || requestedMode !== "interactive") throw new SupersededError("candidate was superseded");
-      if (buffered) bridgeFromCache(sourceGeneration);
+      // The pending packet may have consumed most of a short queue. Use
+      // its decoded frames for safety without delaying a quick replacement
+      // or crossing the loop end to request another packet.
+      if (!buffered && playing && interactiveCanvas()
+          && (scheduled.at(-1)?.contextEnd ?? 0) - audioContext.currentTime < seekLead() + .03) {
+        commitBridge = {revision:activeRevision, buffered:true, takeId:currentTakes.get(targetKey(activeRevision, activeMode)),
+          start:currentTime(), end:Math.min(currentTime() + RESPONSIVE, loop?.end ?? activeDuration)};
+        bridgeFromCache(sourceGeneration);
+      }
+      if (commitBridge?.buffered) bridgeFromCache(sourceGeneration);
       if (initializing) await coverInitialization(candidate, lead, buffered);
       if (closed || state.revision !== candidate.revision || state.buildStatus !== "ready"
           || requestedMode !== "interactive") throw new SupersededError("candidate was superseded");
@@ -766,15 +795,33 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
       const applicationFrame = Math.max(0, Math.round(destination * state.sampleRate));
       const extend = !buffered && (initializing || nativeCursor?.frame !== applicationFrame)
         && oldBoundary + PACKET_SECONDS < nextDuration;
-      commitBridge = {revision:activeRevision, buffered, takeId:currentTakes.get(targetKey(activeRevision, activeMode)),
-        start:currentTime(), end:oldBoundary, extend};
+      // Only a linear, same-rate Canvas cut can slide past its target.
+      // Allow enough old PCM for one adjacent catch-up read on a stall,
+      // leaving at least 40 ms of that neighbour available at adoption.
+      const sliding = extend && queuedEnd < oldBoundary + PACKET_SECONDS && canSlideBoundary(queuedEnd,nextDuration)
+        && oldBoundary + 2 * PACKET_SECONDS < Math.min(nextDuration, loop?.end ?? activeDuration);
+      commitBridge = {revision:activeRevision, buffered:buffered || sliding, takeId:currentTakes.get(targetKey(activeRevision, activeMode)),
+        start:currentTime(), end:oldBoundary, extend, sliding};
       bridgeFromCache(sourceGeneration);
       const epoch = ++transportEpoch;
-      const entry = await demand(currentTime(), candidate.revision, "interactive", epoch, true, reply.generation, applicationFrame, undefined, excerpt => { accepted = excerpt; });
+      const started = audioContext.currentTime;
+      let entry = await demand(currentTime(), candidate.revision, "interactive", epoch, true, reply.generation, applicationFrame, undefined, excerpt => { accepted = excerpt; });
       if (epoch !== transportEpoch || requestedMode !== "interactive") throw new SupersededError("candidate transport was superseded");
+      if (playing && interactiveCanvas()) {
+        const cost = Math.min(audioContext.currentTime - started, STABLE + (reinitialize ? 3 : 1) * PACKET_SECONDS);
+        if (reinitialize) canvasOpenCost = Math.max(cost, .8 * canvasOpenCost);
+        else canvasSeekCost = Math.max(cost, .8 * canvasSeekCost);
+      }
       lastEditReopened = reinitialize;
       unconfirmedMix=false;
-      if (playing) queueReplacement(candidate, entry, oldBoundary);
+      if (sliding && commitBridge.extended && !deferredTransport
+          && currentTime() + .022 >= entry.end && (scheduled.at(-1)?.projectEnd ?? playhead) >= entry.end) {
+        // The cut (12 ms ahead, with at least 10 ms left) has missed the
+        // first packet. A read at its exact end avoids another full seek.
+        entry = await demand(entry.end, candidate.revision, "interactive", epoch);
+        if (epoch !== transportEpoch || requestedMode !== "interactive") throw new SupersededError("candidate transport was superseded");
+        queueReplacement(candidate, entry, entry.start, true);
+      } else if (playing) queueReplacement(candidate, entry, oldBoundary);
       else {
         adoptTarget(candidate, "interactive", entry.duration);
         setStatus("ready", "Paused", `${activeRevision} · Interactive ready at ${formatTime(currentTime())}`);
@@ -1147,6 +1194,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
     const beforeCursor = commitBridge && position < commitBridge.end - 1e-9;
     if (!beforeCursor && (left >= .075 || (commitBridge && !commitBridge.mix && !commitBridge.extend))) return;
     const limit = beforeCursor ? commitBridge.end
+      : commitBridge?.sliding ? commitBridge.end + 2 * PACKET_SECONDS - .04
       : commitBridge?.extend ? commitBridge.end + PACKET_SECONDS : Infinity;
     if (position >= limit - 1e-9) return;
     const entry = excerpts.find(row => identityMatches(row,activeRevision,activeMode)
@@ -1270,7 +1318,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
     const cursor = nativeCursor.frame / state.sampleRate;
     const pressure = !loop && !interactiveCanvas() && audioContext.currentTime < pressureUntil;
     // Replenish the discardable startup margin between cold edits.
-    const cold = lastEditReopened && interactiveCanvas() && !mixPending();
+    const cold = lastEditReopened && interactiveCanvas();
     const threshold = cold ? reopenLead() - RESPONSIVE : RESERVE_THRESHOLD + (pressure ? PACKET_SECONDS * 3 : 0);
     if (cursor >= end - 1 / state.sampleRate || cursor < tail.projectEnd - 1e-9
       || cursor - tail.projectEnd > threshold || tail.contextEnd - audioContext.currentTime < .075
@@ -1301,7 +1349,7 @@ export function createTransport({ listeningPolicyForProject = () => "responsive"
     const loop = loopRange();
     sourceGeneration += 1;
     advanced = false;
-    canvasPacketCost = 0;
+    canvasPacketCost = canvasSeekCost = canvasOpenCost = 0;
     resetDelivery();
     // Keep an immediate post-seek trim on the fresh native cursor. For
     // these first two lead windows maintenance still fills all usable lead.

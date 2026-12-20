@@ -29,17 +29,16 @@ function write(input: string | Uint8Array) {
 
 // Only the synchronous SHA-256 calls used by canonical.ts and pattern.ts.
 // The digest comes from the same Rust sha2 library used to verify the IR.
-export function createHash(name: string) {
+const hexBytes = Array.from({length: 256}, (_, i) => i.toString(16).padStart(2, '0'));
+export function hash(name: string, input: string | Uint8Array, encoding: 'hex' | 'buffer' = 'hex') {
   if (name !== 'sha256') throw new AudioCodeError('INVALID_HASH', 'Expected SHA-256');
-  return {
-    update(input: string | Uint8Array) {
-      write(input);
-      const ptr = engine.sha256();
-      const bytes = new Uint8Array(engine.memory.buffer, ptr, 32).slice();
-      return { digest: (hex?: string) => hex === 'hex'
-        ? Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('') : bytes };
-    },
-  };
+  write(input);
+  const ptr = engine.sha256();
+  const bytes = new Uint8Array(engine.memory.buffer, ptr, 32);
+  if (encoding === 'buffer') return bytes.slice();
+  let text = '';
+  for (const byte of bytes) text += hexBytes[byte];
+  return text;
 }
 
 type Pointers = [number, number];

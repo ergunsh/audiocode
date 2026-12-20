@@ -59,6 +59,27 @@ test("replacing watch ownership preserves a save pending after evaluation", asyn
   }
 });
 
+test("a same-size import change retires the old dependency and watches the new one", async () => {
+  const root = await mkdtemp(join(tmpdir(), "audiocode-watch-imports-"));
+  const entry = join(root, "song.ts");
+  const old = join(root, "old.ts");
+  const next = join(root, "new.ts");
+  const received: string[][] = [];
+  const watcher = new DevFileWatcher(paths => received.push([...paths]));
+  try {
+    await Promise.all([entry, old, next].map(path => writeFile(path, "export default 1;")));
+    await watcher.replace([entry, old]);
+    await watcher.replace([entry, next]);
+    await watcher.replace([next, entry]);
+    await Promise.all([old, next].map(path => writeFile(path, "export default 220;")));
+    await delay(500);
+    assert.deepEqual(received, [[next]]);
+  } finally {
+    watcher.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("watch discovery follows multiline imports and re-exports recursively", async () => {
   const root = await mkdtemp(join(tmpdir(), "audiocode-watch-multiline-"));
   try {

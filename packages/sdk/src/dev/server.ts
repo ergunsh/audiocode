@@ -1,5 +1,5 @@
 import { CanvasHistory } from "./canvas-history.js";
-import { validValues, type CanvasHistoryItem, type CanvasSnapshot } from "../canvas.js";
+import { validValues, type CanvasHistoryItem, type CanvasSnapshot, type Values } from "../canvas.js";
 import { stableStringify } from "../canonical.js";
 import { hasAcknowledgement } from "./canvas-feedback.js";
 import { canvasSpec, keepChoice, openCanvas } from "./canvas.js";
@@ -454,6 +454,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
   const sendState = (): void => {
     refreshResourceUsage();
     state.sequence += 1;
+    if (!eventClients.size) return;
     const payload = `id: ${state.sequence}\nevent: state\ndata: ${JSON.stringify(state)}\n\n`;
     for (const client of eventClients) client.write(payload);
   };
@@ -566,7 +567,11 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       if (signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt was superseded after native preparation");
       const range = await session.value.normalizeRange(startSeconds, endSeconds);
       if (signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt was superseded before seek");
-      const seek = await session.value.seekFrames(range.startFrame);
+      // Native normalization has already confirmed the cursor. Adjacent
+      // packets and a just-applied revision need no second IPC round trip.
+      const seek = range.cursorFrame === range.startFrame
+        ? {cursorFrame: range.cursorFrame, initialization: null}
+        : await session.value.seekFrames(range.startFrame);
       if (restart) {
         revisionApplication = {
           classification: "initialize-group", generation: restart.generation,
@@ -750,6 +755,43 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     sendState();
   };
 
+  const holdingTake = () => !!state.comparing || (!!state.canvas && (Object.keys(state.canvas.kept).length > 0 ||
+    stableStringify(state.canvas.initial) !== stableStringify(state.canvas.values)));
+
+  // Start native work as soon as the compiler publishes the IR. Only the
+  // selected listener's idle slot may be used, and only the validated revision
+  // can claim it. Failed speculation falls back to the regular prepare request.
+  async function evaluateEdit(nextGeneration: number, signal: AbortSignal, preview?: Values) {
+    const listener = embedded?.listenerId;
+    const owner = listener && (preview || !holdingTake()) ? nativeSessions.get(listener) : undefined;
+    const current = () => !closed && !signal.aborted && generation === nextGeneration &&
+      listener !== undefined && nativeSessions.get(listener) === owner && !owner?.candidate;
+    let pending: Promise<PreparedProject | undefined> | undefined;
+    if (owner && !owner.candidate && owner.revision === latest.id) {
+      evaluator.onPublished = prepared => {
+        if (pending || !current() || owner.revision !== latest.id ||
+            prepared.projectHash === latest.projectHash || prepared.projectRoot !== latest.prepared.projectRoot ||
+            prepared.artifactRoot !== latest.prepared.artifactRoot) return;
+        pending = owner.value.prepareRevision(prepared, nextGeneration).then(() => prepared, () => undefined);
+      };
+    }
+    try {
+      const evaluated = await evaluate(projectPath, watchRoots, signal, preview);
+      const prepared = await pending;
+      const claim = () => {
+        if (owner && prepared && current() &&
+            latest.generation === nextGeneration && latest.projectHash === prepared.projectHash &&
+            latest.prepared.irPath === prepared.irPath && latest.prepared.projectRoot === prepared.projectRoot &&
+            latest.prepared.artifactRoot === prepared.artifactRoot) {
+          owner.candidate = {revision: latest.id, generation: nextGeneration};
+        }
+      };
+      return {evaluated, claim};
+    } finally {
+      if (generation === nextGeneration) evaluator.onPublished = undefined;
+    }
+  }
+
   function beginRebuild(paths: readonly string[]): number {
     if (closed) return generation;
     const startedAt = performance.now();
@@ -772,21 +814,23 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     state.changedFiles = Object.freeze([...paths]);
     state.semanticNoop = false;
     sendState();
-    void evaluate(projectPath, watchRoots, controller.signal).then(async (evaluated) => {
+    void evaluateEdit(nextGeneration, controller.signal).then(async ({evaluated, claim}) => {
       if (closed || controller.signal.aborted || nextGeneration !== generation) return;
       evaluationController = undefined;
       const changed = authored.prepared.projectHash !== evaluated.prepared.projectHash;
       // Never replace a decision in progress or start playing a new take
       // over a finished round. Keep watching the newest source while waiting.
-      if (state.comparing || state.canvas && (Object.keys(state.canvas.kept).length ||
-          stableStringify(state.canvas.initial) !== stableStringify(state.canvas.values))) {
+      if (holdingTake()) {
         await watcher.replace(evaluated.watchFiles);
         if (closed || nextGeneration !== generation) return;
         incoming = evaluated;
         state.incoming = evaluated.takeNote ?? "";
         state.buildStatus = "ready";
         sendState();
-      } else await applyRevision(nextGeneration, evaluated);
+      } else {
+        await applyRevision(nextGeneration, evaluated);
+        claim();
+      }
       if (changed && !closed && nextGeneration === generation) embedded?.onTake?.(startedAt);
     }).catch((error: unknown) => {
       if (closed || controller.signal.aborted || nextGeneration !== generation) return;
@@ -877,39 +921,21 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             // save preempts this child and always wins, even on a semantic no-op.
             const controller = new AbortController();
             evaluationController = controller;
-            // Prepare only this listener's idle Interactive candidate slot.
             // Reserve a monotonic generation even if validation later fails.
             const nextGeneration = ++generation;
-            const owner = embedded && nativeSessions.get(embedded.listenerId);
-            let preparation: Promise<void> | undefined;
-            let pendingHash: string | undefined;
-            evaluator.onPublished = prepared => {
-              if (preparation || !owner || !current() || controller.signal.aborted ||
-                  owner.candidate || owner.revision !== latest.id ||
-                  prepared.projectHash === latest.projectHash || prepared.projectRoot !== latest.prepared.projectRoot ||
-                  prepared.artifactRoot !== latest.prepared.artifactRoot) return;
-              pendingHash = prepared.projectHash;
-              preparation = owner.value.prepareRevision(prepared, nextGeneration).catch(() => {pendingHash = undefined;});
-            };
             const cancel = () => { if (!response.writableEnded) controller.abort(); };
             response.once("close", cancel);
             try {
-              const next = await evaluate(projectPath, watchRoots, controller.signal, values);
-              if (preparation) await preparation;
+              const {evaluated: next, claim} = await evaluateEdit(nextGeneration, controller.signal, values);
               if (!current() || controller.signal.aborted || !next.canvas ||
                 stableStringify(next.canvas) !== stableStringify(canvasSpec(snapshot))) {
                 throw new AudioCodeError("UNKNOWN_REVISION", "Canvas was replaced");
               }
-              if (owner && pendingHash === next.prepared.projectHash) {
-                owner.candidate = {revision:"revision-" + nextGeneration, generation:nextGeneration};
-              }
               await applyRevision(nextGeneration, next, {...snapshot, values});
+              claim();
             } finally {
               response.off("close", cancel);
-              if (evaluationController === controller) {
-                evaluator.onPublished = undefined;
-                evaluationController = undefined;
-              }
+              if (evaluationController === controller) evaluationController = undefined;
             }
           }
           json(response, 200, {ok:true, generation:state.generation, canvas:state.canvas});

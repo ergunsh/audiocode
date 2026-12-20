@@ -2908,13 +2908,15 @@ test("project coordinator serves validated Canvas variations from one source gen
     const first=await preview();
     assert.notEqual(first.prepared.projectHash,original.prepared.projectHash);
     assert.deepEqual((await preview()).prepared,first.prepared);
-    assert.deepEqual(publications,[first.prepared.projectHash]);
+    assert.deepEqual(publications,[original.prepared.projectHash,first.prepared.projectHash,first.prepared.projectHash]);
     await rm(first.prepared.irPath);
     assert.deepEqual((await preview()).prepared,first.prepared);
-    assert.equal(publications.length,2);
+    assert.equal(publications.length,4);
+    assert.equal(publications.at(-1),first.prepared.projectHash);
     await writeFile(file,source.replace("bpm(120)","bpm(121)"));
     const changed=await evaluateProject(file,[],undefined,undefined,session);
     assert.notEqual(changed.prepared.projectHash,original.prepared.projectHash);
+    assert.equal(publications.at(-1),changed.prepared.projectHash);
     assert.notEqual((await preview()).prepared.projectHash,first.prepared.projectHash);
     const controller=new AbortController();
     const pending=evaluateProject(file,[],controller.signal,controls,session);

@@ -39,7 +39,8 @@ pub(crate) struct DevPreparation {
 /// Internal coordinator preparation shares native IR validation, while retaining
 /// the ordinary build summary and complete read-only estimate/asset inspection.
 pub(crate) fn prepare(command: EstimateCommand) -> Result<DevPreparation> {
-    let (project, project_hash, options) = load_request(&command)?;
+    let (project, project_hash, options) =
+        crate::render::manifest::with_engine_profile(|| load_request(&command))?;
     let build = build::summarize(&project, project_hash.clone())?;
     let estimate = crate::render::engine::estimate_plan(
         &project,

@@ -31,9 +31,15 @@ impl Meters {
         self.bin_count * size_of::<f32>()
     }
 
-    pub(super) fn reset(&mut self, frame: usize) {
-        self.start = frame;
+    pub(super) fn reset_for_seek(&mut self, anchor: usize, target: usize) {
+        // Only the partial 20 ms bin straddling the destination and downstream
+        // lookahead can contribute to the first audible packet.
+        self.start = anchor.max(target - target % self.step);
         self.rows.clear();
+    }
+
+    pub(super) fn needs_block(&self, end: usize, latency: usize) -> bool {
+        end > self.start + latency
     }
 
     pub(super) fn record(
@@ -45,6 +51,9 @@ impl Meters {
         latency: usize,
         solo: AuditionGain,
     ) {
+        if !self.needs_block(start + audio.frames(), latency) {
+            return;
+        }
         // The samples already include authored levels and listening trim/mute.
         // Source solo is applied on the way into the mix, after the source tap.
         let rows = self.rows.entry(kind).or_default();
@@ -139,7 +148,7 @@ mod tests {
                 AuditionGain::default(),
             );
             let anchor = 8 * step + step / 2;
-            meters.reset(anchor);
+            meters.reset_for_seek(anchor, anchor);
             audio.data[0][0] = 1.0; // Discard the prefix after the seek.
             meters.record(
                 MixKind::Bus,

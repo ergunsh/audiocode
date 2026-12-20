@@ -43,6 +43,22 @@ const slider=(name:string)=>screen.getByRole('slider',{name});
 const button=(name:string)=>screen.getByRole('button',{name});
 const values=()=>screen.getAllByRole('slider').map(s=>s.getAttribute('aria-valuetext')?.split(' · ')[0]);
 
+test('a dial keeps its current reset point and edit handler across changes to another part',()=>{
+  const first=vi.fn(),next=vi.fn();
+  const view=(bass:number,home:number,change:(patch:Values)=>void)=>
+    <ControlView control={group} step={-1} values={{...initial,bass}}
+      initial={{...initial,tone:home}} change={change}/>;
+  const {rerender}=render(view(1,50,first));
+  rerender(view(2,50,first));
+  rerender(view(2,25,first));
+  fireEvent.doubleClick(slider('Tone'));
+  expect(first).toHaveBeenCalledWith({tone:25});
+  rerender(view(3,25,next));
+  fireEvent.keyDown(slider('Pitch'),{key:'ArrowUp'});
+  expect(next).toHaveBeenCalledWith({pitch:12});
+  expect(first).toHaveBeenCalledTimes(1);
+});
+
 test('grouped knobs edit independently and share undo and redo without shuffle controls',()=>{
   render(<Editor/>);
   expect(screen.queryAllByRole('button',{name:/shuffle|lock/i})).toHaveLength(0);

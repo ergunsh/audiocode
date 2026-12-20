@@ -4,7 +4,7 @@
 // route through here. Three near-identical copies of this logic previously
 // existed, which is how a number could be hashed one way and written another.
 
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { AudioCodeError } from "./units.js";
 
 /**
@@ -100,7 +100,7 @@ export function stableStringify(value: unknown): string {
 
 /** Byte identity for native source files, without JSON encoding. */
 export function binaryHash(bytes: Uint8Array | string): string {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  return `sha256:${hash("sha256", bytes, "hex")}`;
 }
 
 export function semanticHash(value: unknown): string {

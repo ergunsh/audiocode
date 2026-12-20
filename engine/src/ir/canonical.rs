@@ -41,8 +41,15 @@ pub(crate) fn sha256_prefixed(bytes: &[u8]) -> String {
 /// exact canonical bytes into the digest instead of allocating a sorted copy
 /// and serialized string for every project open or compatibility check.
 pub(crate) fn project_digest(value: &Value) -> Result<String> {
+    use std::io::{BufWriter, Write};
+    // JSON emits individual punctuation and string fragments. Feed SHA-256
+    // full blocks without retaining a second serialization of the project.
     let mut digest = Sha256::new();
-    serde_json::to_writer(&mut digest, value)?;
+    {
+        let mut writer = BufWriter::with_capacity(8192, &mut digest);
+        serde_json::to_writer(&mut writer, value)?;
+        writer.flush()?;
+    }
     Ok(format!("sha256:{:x}", digest.finalize()))
 }
 

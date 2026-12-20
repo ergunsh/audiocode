@@ -3155,6 +3155,17 @@ fn compile_playable_layer(
     let timed = schedule_placed_events(&placed, tempo_map, sample_rate)?;
     let max_voices = reachable_voice_slots(instrument, &architecture, &timed, sample_rate);
     if let Some(reservation) = &mut object_cache.preparation {
+        // Use the very schedule and template that will own the voice pool.
+        // Charge before allocating this layer. Reservations accumulate across
+        // all sources (including ghost detectors) until final reconciliation.
+        let per_voice = match &architecture {
+            VoiceTemplate::Synth(spec) => spec.prepared_voice_state_bytes()?,
+            VoiceTemplate::Sample(_) => 1024,
+        };
+        reservation.reserve_state(super::preparation::multiply(
+            super::preparation::add(per_voice, 1024)?,
+            max_voices,
+        )?)?;
         // Application inspects only the live pool and builds bounded move
         // descriptors, including candidate NoteOff Arc identities.
         reservation.reserve(super::preparation::add(
@@ -3488,60 +3499,6 @@ pub(crate) fn open_playable_session(
         layers,
         sample_rate,
         cursor: 0,
-    })
-}
-
-// Preflight uses the same native placement, clock and reachability proof as
-// allocation. Final admission additionally charges bindings, alignment/routes.
-fn instrument_voice_state_reservation(
-    project: &ProjectIr,
-    source: &crate::ir::types::PlayableSourceIr,
-    tempo: &TempoMap,
-    sample_rate: u32,
-    placement: PlayablePlacement<'_>,
-) -> Result<usize> {
-    let instrument = project
-        .instruments
-        .get(&source.instrument)
-        .ok_or_else(|| EngineError::new("INVALID_IR", "session instrument is missing"))?;
-    let graph = project
-        .dsp_graphs
-        .get(&instrument.graph)
-        .ok_or_else(|| EngineError::new("INVALID_IR", "session instrument graph is missing"))?;
-    let architecture = compile_voice_template(graph, instrument)?;
-    let placed = place_playable_events(project, source, tempo, sample_rate, placement, None)?;
-    let timed = schedule_placed_events(&placed, tempo, sample_rate)?;
-    let slots = reachable_voice_slots(instrument, &architecture, &timed, sample_rate);
-    let per_voice = match architecture {
-        VoiceTemplate::Synth(spec) => spec.prepared_voice_state_bytes()?,
-        VoiceTemplate::Sample(_) => 1024,
-    };
-    per_voice
-        .checked_add(1024)
-        .and_then(|bytes| bytes.checked_mul(slots))
-        .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "session voice state is too large"))
-}
-
-pub(crate) fn playable_session_voice_state_reservation(
-    project: &ProjectIr,
-    sample_rate: u32,
-) -> Result<usize> {
-    let playable = project
-        .standalone
-        .playable
-        .as_ref()
-        .ok_or_else(|| EngineError::new("INVALID_IR", "playable source lacks metadata"))?;
-    let tempo = compile_tempo_map(project)?;
-    playable.sources.iter().try_fold(0_usize, |total, source| {
-        total
-            .checked_add(instrument_voice_state_reservation(
-                project,
-                source,
-                &tempo,
-                sample_rate,
-                PlayablePlacement::OneShot,
-            )?)
-            .ok_or_else(|| EngineError::new("RESOURCE_LIMIT", "playable state is too large"))
     })
 }
 
@@ -4570,97 +4527,6 @@ pub(crate) fn open_arrangement_execution(
         last_clip_frames: 0,
         latency_frames: source_latency,
     })
-}
-
-pub(crate) fn arrangement_session_voice_state_reservation(
-    project: &ProjectIr,
-    sample_rate: u32,
-) -> Result<usize> {
-    let arrangement = project
-        .arrangements
-        .get(&project.roots.arrangement)
-        .ok_or_else(|| EngineError::new("INVALID_IR", "arrangement root is missing"))?;
-    let tempo = compile_tempo_map(project)?;
-    let placements = crate::ir::arrangement::layout(project)?;
-    let ghost_frames = arrangement_duration_frames(project, sample_rate)?;
-    let mut total = 0_usize;
-    let mut scheduled_patterns = BTreeSet::new();
-    for item in &arrangement.items {
-        let crate::ir::types::ArrangementItemIr::Section {
-            section,
-            instance_id,
-            local_overrides,
-            ..
-        } = item
-        else {
-            continue;
-        };
-        let effective = local_overrides
-            .first()
-            .map(|value| value.replacement_section.as_str())
-            .unwrap_or(section.as_str());
-        let definition = project
-            .sections
-            .get(effective)
-            .ok_or_else(|| EngineError::new("INVALID_IR", "effective section is missing"))?;
-        for source in &definition.sources {
-            scheduled_patterns.insert(source.source.pattern.as_str());
-            let voices = instrument_voice_state_reservation(
-                project,
-                &source.source,
-                &tempo,
-                sample_rate,
-                PlayablePlacement::Section {
-                    instance_id,
-                    offset: placements[instance_id].start,
-                    length: parse_beat(
-                        &definition.length_beats.numerator,
-                        &definition.length_beats.denominator,
-                    )?,
-                    cycle: parse_beat(
-                        &source.cycle_beats.numerator,
-                        &source.cycle_beats.denominator,
-                    )?,
-                },
-            )?;
-            total = total.checked_add(voices).ok_or_else(|| {
-                EngineError::new("RESOURCE_LIMIT", "arrangement voice extent is too large")
-            })?;
-        }
-    }
-    let mut ghost_patterns = BTreeSet::new();
-    for bus in project.buses.values() {
-        let Some(duck) = bus.duck.as_ref() else {
-            continue;
-        };
-        let DuckSourceIr::GhostPattern { sources } = &duck.source else {
-            continue;
-        };
-        for source in sources {
-            if scheduled_patterns.contains(source.source.pattern.as_str())
-                || !ghost_patterns.insert(source.source.pattern.as_str())
-            {
-                continue;
-            }
-            let voices = instrument_voice_state_reservation(
-                project,
-                &source.source,
-                &tempo,
-                sample_rate,
-                PlayablePlacement::Ghost {
-                    cycle: parse_beat(
-                        &source.cycle_beats.numerator,
-                        &source.cycle_beats.denominator,
-                    )?,
-                    frames: ghost_frames,
-                },
-            )?;
-            total = total.checked_add(voices).ok_or_else(|| {
-                EngineError::new("RESOURCE_LIMIT", "arrangement voice extent is too large")
-            })?;
-        }
-    }
-    Ok(total)
 }
 
 pub(crate) fn arrangement_duration_frames(project: &ProjectIr, sample_rate: u32) -> Result<usize> {
@@ -6302,6 +6168,7 @@ fn bus_latency_frames(
     sample_rate: u32,
     cache: &mut BTreeMap<String, usize>,
     visiting: &mut BTreeSet<String>,
+    timeline_latency: &mut Option<usize>,
 ) -> Result<usize> {
     if let Some(latency) = cache.get(bus_id) {
         return Ok(*latency);
@@ -6320,14 +6187,26 @@ fn bus_latency_frames(
     for input in &bus.inputs {
         let latency = match input {
             BusInputIr::Bus { bus } => {
-                bus_latency_frames(project, bus, sample_rate, cache, visiting)?
+                bus_latency_frames(project, bus, sample_rate, cache, visiting, timeline_latency)?
             }
-            BusInputIr::Send { source, .. } => {
-                bus_latency_frames(project, source, sample_rate, cache, visiting)?
-            }
+            BusInputIr::Send { source, .. } => bus_latency_frames(
+                project,
+                source,
+                sample_rate,
+                cache,
+                visiting,
+                timeline_latency,
+            )?,
             BusInputIr::Arrangement { .. }
             | BusInputIr::Playable { .. }
-            | BusInputIr::Clip { .. } => timeline_source_latency_frames(project)?,
+            | BusInputIr::Clip { .. } => {
+                // Every tap shares the same project-wide origin. Compute it on
+                // first use, preserving error order and skipping unrelated routes.
+                match *timeline_latency {
+                    Some(frames) => frames,
+                    None => *timeline_latency.insert(timeline_source_latency_frames(project)?),
+                }
+            }
             BusInputIr::Graph { graph, root } => {
                 crate::dsp::graph_timing::latency_frames(&compile_plan(
                     project.dsp_graphs.get(graph).ok_or_else(|| {
@@ -6352,6 +6231,7 @@ fn bus_latency_frames(
             sample_rate,
             cache,
             visiting,
+            timeline_latency,
         )?);
     }
     visiting.remove(bus_id);
@@ -6387,6 +6267,7 @@ fn target_latency_frames(project: &ProjectIr, target: &str, sample_rate: u32) ->
         sample_rate,
         &mut BTreeMap::new(),
         &mut BTreeSet::new(),
+        &mut None,
     )?;
     if target == project.roots.master {
         bus_latency

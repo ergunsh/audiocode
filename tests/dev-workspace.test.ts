@@ -262,6 +262,33 @@ test('listener mix memory is bounded, immutable and never silently evicts active
   bank.retainProjects(new Set(['0']));assert.equal(bank.size,1);assert.equal(bank.hasExperiments,false);
 });
 
+test('a warmed evaluator loads the latest imported module exactly once per process',async()=>{
+  const {EvaluationSession,warmEvaluator}=await import('../packages/sdk/src/dev/evaluate.js');
+  const root=await mkdtemp(join(tmpdir(),'audiocode-warm-source-'));
+  const sdk=new URL('../packages/sdk/src/index.js',import.meta.url).href;
+  const entry=join(root,'song.ts'), dependency=join(root,'frequency.ts');
+  const session=new EvaluationSession();
+  const spare=warmEvaluator();
+  try {
+    await writeFile(entry,`import {standalone,sine,hz,sec} from ${JSON.stringify(sdk)};
+      import frequency from './frequency.ts';
+      export default standalone(sine(hz(frequency)),{duration:sec(1)});`);
+    await writeFile(dependency,'export default 220;');
+    const first=await session.run(entry,[]);
+    await writeFile(dependency,'export default 440;');
+    const child=spare.take();
+    assert.ok(child);
+    assert.equal(spare.take(),undefined);
+    const edited=await session.run(entry,[],undefined,undefined,child);
+    assert.notEqual(edited.prepared.projectHash,first.prepared.projectHash);
+    assert.equal(edited.prepared.projectHash,(await session.run(entry,[])).prepared.projectHash);
+  } finally {
+    spare.close();
+    session.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
 test('watched mix revision adoption keeps the acknowledged snapshot through native replacement and release',async()=>{
   const f=await workspaceFixture(),listener='watched_mix_0123456789';
   try {
@@ -276,6 +303,9 @@ test('watched mix revision adoption keeps the acknowledged snapshot through nati
     let latest=before;const deadline=Date.now()+8000;
     while(Date.now()<deadline){latest=(await f.get(base+'/api/state')).state;if(latest.buildStatus==='ready'&&latest.projectHash!==before.projectHash)break;await new Promise(resolve=>setTimeout(resolve,25));}
     assert.notEqual(latest.projectHash,before.projectHash);
+    const queued:Record<string,any>=await f.post(base+'/api/candidate',{action:'status',revision:latest.revision});
+    assert.ok(['preparing','ready'].includes(queued.status?.state),
+      'a watched save prequeues the validated revision without waiting for a browser request');
     assert.equal((await f.post(base+'/api/mix',{action:'state',revision:latest.revision,projectHash:latest.projectHash})).error.code,'REVISION_NOT_READY');
     assert.equal((await f.post(base+'/api/mix',{action:'state',revision:latest.revision,projectHash:latest.projectHash,replaceUnplayedOwner:true})).error.code,'REVISION_NOT_READY','an advanced owner still requires explicit native revision adoption');
     let candidate:Record<string,any>=await f.post(base+'/api/candidate',{action:'prepare',revision:latest.revision});

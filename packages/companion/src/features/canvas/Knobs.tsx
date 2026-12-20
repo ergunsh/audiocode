@@ -1,4 +1,4 @@
-import {useRef, type CSSProperties, type PointerEvent} from 'react';
+import {memo, useRef, type CSSProperties, type PointerEvent} from 'react';
 import type {Control, Values} from '../../../../sdk/src/canvas';
 
 import './knobs.css';
@@ -14,20 +14,19 @@ function readout(knob: Axis, index: number) {
 type DialProps = {
   knob: Axis;
   index: number;
-  initial: Values;
+  home: number;
   showLabel?: boolean;
-  adjust: (value: number) => void;
+  change: (patch: Values) => void;
 };
 
-function Dial({knob, index, initial, showLabel, adjust}: DialProps) {
+const Dial = memo(function Dial({knob, index, home, showLabel, change}: DialProps) {
   const drag = useRef<{id:number; x:number; y:number; start:number} | null>(null);
   const max = knob.values.length - 1;
   const fraction = index / max;
   const label = readout(knob, index);
-  const home = knob.values.indexOf(Number(initial[knob.key]));
   function step(next:number) {
     const value = Math.max(0, Math.min(max, Math.round(next)));
-    if (value !== index) adjust(knob.values[value]!);
+    if (value !== index) change({[knob.key]:knob.values[value]!});
   }
   function finish(event: PointerEvent) {
     if (drag.current?.id === event.pointerId) drag.current = null;
@@ -80,17 +79,17 @@ function Dial({knob, index, initial, showLabel, adjust}: DialProps) {
       <button className="quiet" title={knob.high} aria-label={knob.label+' toward '+knob.high} disabled={index===max} onClick={()=>step(index+1)}>{knob.high}</button>
     </div>
   </div>;
-}
+});
 
 export function SingleKnob({knob,value,initial,change}:{knob:Axis;value:number;initial:Values;change:(patch:Values)=>void}) {
-  return <Dial knob={knob} initial={initial} index={knob.values.indexOf(value)} adjust={next=>change({[knob.key]:next})}/>;
+  return <Dial knob={knob} home={knob.values.indexOf(Number(initial[knob.key]))} index={knob.values.indexOf(value)} change={change}/>;
 }
 
 export function Knobs({control,values,initial,change}: {
   control:Group; values:Values; initial:Values; change:(patch:Values)=>void;
 }) {
   return <div className="dial-row" style={{'--count':control.knobs.length} as CSSProperties}>
-    {control.knobs.map(knob=><Dial key={knob.key} knob={knob} initial={initial} showLabel
-      index={knob.values.indexOf(values[knob.key] as number)} adjust={value=>change({[knob.key]:value})}/>)}
+    {control.knobs.map(knob=><Dial key={knob.key} knob={knob} home={knob.values.indexOf(Number(initial[knob.key]))} showLabel
+      index={knob.values.indexOf(values[knob.key] as number)} change={change}/>)}
   </div>;
 }

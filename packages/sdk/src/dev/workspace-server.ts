@@ -7,7 +7,7 @@ import {AttachmentCapabilities} from './attachment.js';
 import {lstat} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {AudioCodeError} from '../units.js';
-import {evaluateProject,type EvaluationSession} from './evaluate.js';
+import {evaluateProject,warmEvaluator,type EvaluationSession} from './evaluate.js';
 import {bodyJson,cookie,sessionCookieName,errorValue,json,openBrowser,serveBrowserAsset,startEmbeddedProject,type EmbeddedProject} from './server.js';
 import {discoverWorkspace,resolveWorkspaceEntry,WORKSPACE_LIMITS,type WorkspaceCatalog} from './workspace.js';
 
@@ -26,6 +26,26 @@ export function evaluationPool() {
   let active=0,highWater=0;
   // Warm Canvas children count against the same two slots as cold loads.
   const idle = new Set<EvaluationSession>();
+  let spare: ReturnType<typeof warmEvaluator> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let closed = false;
+  function discard() {
+    clearTimeout(timer);
+    spare?.close();
+    spare = undefined;
+  }
+  // After a watched edit during playback use at most one otherwise idle
+  // slot to absorb Node and parser startup for the next save. Let the
+  // listener finish its handoff before competing for CPU.
+  function warmAfterEdit() {
+    if (closed || spare) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (active || idle.size >= WORKSPACE_LIMITS.evaluations || process.availableMemory() < 128 * 1024 * 1024) return;
+      try { spare = warmEvaluator(); } catch { return; }
+      timer = setTimeout(discard, 30_000).unref();
+    }, 400).unref();
+  }
   const waiting:{start():void;reject(error:Error):void;signal:AbortSignal|undefined;cancel():void}[]=[];
   const cancelled=()=>new AudioCodeError('CANCELLED','workspace evaluation was superseded');
   function pump() {
@@ -35,18 +55,24 @@ export function evaluationPool() {
     if(signal?.aborted){reject(cancelled());return;}
     const job={signal,reject,cancel:()=>{const index=waiting.indexOf(job);if(index>=0){waiting.splice(index,1);reject(cancelled());}},start:()=>{
       if(owner)idle.delete(owner);
+      const fresh = owner && !preview ? spare?.take() : undefined;
+      if (fresh) { spare = undefined; clearTimeout(timer); }
+      if (active + idle.size >= WORKSPACE_LIMITS.evaluations) discard();
       if(active+idle.size>WORKSPACE_LIMITS.evaluations){
         const displaced=idle.values().next().value!;
         idle.delete(displaced);displaced.close();
       }
-      void evaluateProject(path,roots,signal,preview,owner).then(value=>{
+      const result = owner && fresh ? owner.run(path,roots,signal,undefined,fresh)
+        : evaluateProject(path,roots,signal,preview,owner);
+      void result.then(value=>{
         if(owner&&value.canvas)idle.add(owner);
+        if(!preview && owner?.onPublished && /\.[cm]?ts$/.test(path)) warmAfterEdit();
         resolve(value);
       },reject).finally(()=>{active--;pump();});
     }};
     waiting.push(job);signal?.addEventListener('abort',job.cancel,{once:true});pump();
   });
-  return {evaluate,snapshot:()=>({active,queued:waiting.length,highWater})};
+  return {evaluate,close(){closed=true;discard();},snapshot:()=>({active,queued:waiting.length,highWater})};
 }
 export async function startWorkspaceServer(options:{path?:string;playbackBudgetBytes?:number;port?:number;open?:boolean;watchRoots?:readonly string[];prepared?:PreparedProjects;localControl?:(request:IncomingMessage,response:ServerResponse,issue:(selected:string|null)=>{url:string;expiresAt:number},publish:(id:string,update:ProgressUpdate)=>SongProgress)=>Promise<void>}={}):Promise<WorkspaceServer> {
   const input=resolve(options.path??process.cwd()),port=options.port??0;
@@ -197,7 +223,7 @@ export async function startWorkspaceServer(options:{path?:string;playbackBudgetB
   expectedHost=`127.0.0.1:${address.port}`;origin=`http://${expectedHost}`;const browserUrl=`${origin}/#bootstrap=${capabilities.initial}`;
   if(options.open!==false)openBrowser(browserUrl);
   return {url:origin,browserUrl,projectPath:input,port:address.port,pid:process.pid,close:async()=>{
-    if(closed)return;closed=true;prepared.clear();clearInterval(poller);await Promise.all([...listeners.values()].map(release));
+    if(closed)return;closed=true;pool.close();prepared.clear();clearInterval(poller);await Promise.all([...listeners.values()].map(release));
     await new Promise<void>((ok,fail)=>{server.close(error=>error?fail(error):ok());server.closeAllConnections();});
   }};
 }

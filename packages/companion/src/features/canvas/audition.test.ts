@@ -6,7 +6,7 @@ import {playbackProfiles,type DevState} from '@/data/contract';
 
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 
-function previewSession(){
+function previewSession(continuous=false){
   vi.useFakeTimers();
   const pending:Array<{body:{values:{feel:number};generation:number};finish:(response:unknown)=>void}>=[];
   vi.stubGlobal('fetch',vi.fn((_url:string,options:RequestInit)=>new Promise(resolve=>{
@@ -17,7 +17,9 @@ function previewSession(){
     durationSeconds:20,sampleRate:48000,channels:2,initialPlaybackMode:'interactive',playbackProfiles,
     renderStatus:'idle',semanticNoop:false,buildError:null,canvas:{
     session:'session',sourceHash:'identity',kept:{},initial:{feel:0},values:{feel},
-    controls:[{id:'mood',label:'Mood',title:'Mood',type:'Choice',key:'feel',options:['Air','Ground','Fire']}],
+    controls:[continuous
+      ? {id:'mood',label:'Mood',title:'Mood',type:'Slider',axis:{key:'feel',values:[0,1,2],unit:'%',low:'Air',high:'Fire'}}
+      : {id:'mood',label:'Mood',title:'Mood',type:'Choice',key:'feel',options:['Air','Ground','Fire']}],
   }});
   const initialProps:{source:DevState;active:boolean;recovering?:boolean}={source:state(1,0),active:true};
   const hook=renderHook(({source,active,recovering})=>useAudition('',source,active,recovering),{initialProps});
@@ -42,6 +44,35 @@ test('a refused preview allows Undo without marking the rejected sound as heard 
   await act(async()=>pending[1]!.finish({ok:true,json:async()=>restored}));
   rerender({source:restored,active:true});
   expect(result.current.ready).toBe(true);
+});
+
+test('continuous controls combine nearby edits and dispatch even while the gesture continues',async()=>{
+  const {result,pending,edit,state,rerender}=previewSession(true);
+  const tick=(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms);});
+  edit(1);await tick(8);edit(2);
+  expect(result.current.target.feel).toBe(2);
+  expect(result.current.ready).toBe(false);
+  await tick(8);edit(1);await tick(8);edit(2);await tick(7);
+  expect(pending).toHaveLength(0);
+  await tick(1);
+  expect(pending).toHaveLength(1);
+  expect(pending[0]!.body.values.feel).toBe(2);
+  edit(1);await tick(100);
+  const applied=state(2,2);
+  await act(async()=>pending[0]!.finish({ok:true,json:async()=>applied}));
+  rerender({source:applied,active:true});
+  await tick(0);
+  expect(pending[1]!.body).toMatchObject({generation:2,values:{feel:1}});
+});
+
+test('a quick adjustment back to the original skips the preview entirely',async()=>{
+  const {result,pending,edit,advance}=previewSession(true);
+  edit(1);edit(0);await advance();
+  expect(pending).toHaveLength(0);
+  expect(result.current.ready).toBe(true);
+  act(()=>result.current.undo());
+  await act(async()=>{await vi.advanceTimersByTimeAsync(0);});
+  expect(pending[0]!.body.values.feel).toBe(1);
 });
 
 test('rapid gestures wait for both the authored event and playback, then send just the latest values',async()=>{

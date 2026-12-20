@@ -3,7 +3,8 @@ import { stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 
 const POLL_MS = 350;
-const DEBOUNCE_MS = 60;
+// Coalesce an editor's truncate/write or temporary-file rename burst.
+const DEBOUNCE_MS = 12;
 
 async function fingerprint(path: string): Promise<string> {
   try {
@@ -18,6 +19,7 @@ export class DevFileWatcher {
   #files = new Set<string>();
   #fingerprints = new Map<string, string>();
   #watchers = new Map<string, FSWatcher>();
+  #watchingAll = false;
   #poller: NodeJS.Timeout;
   #debounce: NodeJS.Timeout | undefined;
   #closed = false;
@@ -34,21 +36,28 @@ export class DevFileWatcher {
 
   async replace(files: readonly string[]): Promise<void> {
     if (this.#closed) return;
+    const next = new Set(files);
+    // The usual save leaves imports unchanged. Keep both the subscriptions
+    // and in-flight inspections alive across that handoff.
+    if (this.#watchingAll && next.size === this.#files.size &&
+        [...next].every(path => this.#files.has(path))) return;
+    this.#watchingAll = false;
     const version = ++this.#version;
     this.#inspections.clear();
-    this.#files = new Set(files);
+    this.#files = next;
     const observed = new Map<string, string>();
-    await Promise.all([...this.#files].map(async (path) => observed.set(path, await fingerprint(path))));
+    await Promise.all([...next].filter(path => !this.#fingerprints.has(path))
+      .map(async (path) => observed.set(path, await fingerprint(path))));
     if (this.#closed || version !== this.#version) return;
     // Retained paths keep their last observed version. Snapshotting a newer
     // value here could swallow a save made after evaluation read the source.
     this.#fingerprints = new Map([...this.#files].map(path =>
       [path, this.#fingerprints.get(path) ?? observed.get(path)!]));
-    const directories = new Map<string, Set<string>>();
+    const directories = new Map<string, Map<string, string>>();
     for (const path of this.#files) {
       const directory = dirname(path);
-      const names = directories.get(directory) ?? new Set<string>();
-      names.add(basename(path));
+      const names = directories.get(directory) ?? new Map<string, string>();
+      names.set(basename(path), path);
       directories.set(directory, names);
     }
     for (const watcher of this.#watchers.values()) watcher.close();
@@ -56,19 +65,28 @@ export class DevFileWatcher {
     for (const [directory, names] of directories) {
       try {
         const watcher = watch(directory, { persistent: false }, (_event, filename) => {
-          if (!filename || names.has(filename.toString())) {
-            for (const path of this.#files) if (dirname(path) === directory && (!filename || basename(path) === filename.toString())) void this.#inspect(path);
+          if (!filename) {
+            for (const path of names.values()) void this.#inspect(path);
+          } else {
+            const path = names.get(filename.toString());
+            if (path) void this.#inspect(path);
           }
         });
-        watcher.on("error", () => { watcher.close(); this.#watchers.delete(directory); });
+        watcher.on("error", () => {
+          watcher.close();
+          if (this.#watchers.get(directory) !== watcher) return;
+          this.#watchers.delete(directory);
+          this.#watchingAll = false;
+        });
         this.#watchers.set(directory, watcher);
       } catch {
         // The always-on fingerprint poller is the cross-platform fallback.
       }
     }
+    this.#watchingAll = this.#watchers.size === directories.size;
   }
 
-  async #inspect(path: string): Promise<void> {
+  async #inspect(path: string, polling = false): Promise<void> {
     if (this.#closed || !this.#files.has(path)) return;
     const version = this.#version;
     const inspection = ++this.#inspectionSequence;
@@ -80,7 +98,12 @@ export class DevFileWatcher {
     // Both notification paths acknowledge the same file version before
     // queuing evaluation, including while an earlier evaluation is running.
     this.#fingerprints.set(path, next);
-    if (previous !== undefined && next !== previous) this.#queue(path);
+    if (previous !== undefined && next !== previous) {
+      // A missed notification may mean an editor replaced a directory
+      // underneath its subscription. Rebind on the next successful build.
+      if (polling) this.#watchingAll = false;
+      this.#queue(path);
+    }
   }
 
   #queue(path: string): void {
@@ -97,8 +120,9 @@ export class DevFileWatcher {
 
   async #poll(): Promise<void> {
     if (this.#closed) return;
-    for (const path of this.#files) {
-      await this.#inspect(path);
+    const files = [...this.#files];
+    for (let i = 0; i < files.length && !this.#closed; i += 8) {
+      await Promise.all(files.slice(i, i + 8).map(path => this.#inspect(path, true)));
     }
   }
 

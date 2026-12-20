@@ -79,7 +79,6 @@ pub(super) struct Request {
 struct Slot {
     latest: u64,
     requested: Option<Request>,
-    preparing: bool,
     result: Option<Result<SourceSession>>,
     retired: Option<SourceSession>,
     closed: bool,
@@ -107,7 +106,6 @@ impl Preparation {
                         break;
                     }
                     let request = state.requested.take();
-                    state.preparing = request.is_some();
                     drop(state);
                     drop(retired);
                     let reclaimed = assets.retire_unreferenced();
@@ -118,12 +116,26 @@ impl Preparation {
                     config.insert("--ir".into(), request.ir);
                     config.insert("--options".into(), request.options);
                     config.insert("--target".into(), request.target);
+                    // A newer save may arrive during validation, scheduling or
+                    // route compilation. Yield at the boundaries between those
+                    // phases without holding the command lock during any work.
+                    let check_current = || {
+                        let state = lock.lock().expect("candidate lock poisoned");
+                        if state.closed || state.latest != request.generation {
+                            return Err(EngineError::new(
+                                "STALE_REVISION",
+                                "candidate was superseded",
+                            ));
+                        }
+                        Ok(())
+                    };
                     let result = reclaimed
                         .and_then(|_| {
                             SourceSession::open_prepared(
                                 config,
                                 assets.clone(),
                                 request.active_bytes,
+                                &check_current,
                             )
                         })
                         .and_then(|candidate| {
@@ -137,15 +149,15 @@ impl Preparation {
                             }
                         });
                     let mut state = lock.lock().expect("candidate lock poisoned");
-                    state.preparing = false;
                     if !state.closed && state.latest == request.generation {
                         state.result = Some(result);
+                        drop(state);
                     } else {
-                        // Drop before releasing the slot: no next complete candidate
-                        // can coexist with this superseded owner.
+                        // This worker is the sole builder. Retire the obsolete
+                        // owner before looping, without blocking new requests.
+                        drop(state);
                         drop(result);
                     }
-                    drop(state);
                     let _ = assets.retire_unreferenced();
                 }
             })

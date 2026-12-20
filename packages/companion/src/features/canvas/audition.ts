@@ -54,6 +54,9 @@ async function submit(base:string, action:'keep'|'preview'|'take', body:unknown)
 export function useAudition(base:string, source:DevState, active:boolean, recovering=false) {
   const {canvas:snapshot,generation,buildStatus,comparing,incoming}=source;
   const [controls] = useState(snapshot?.controls??[]);
+  const continuous=useMemo(()=>new Set(controls.flatMap(c=>
+    c.type==='Knobs'||c.type==='Knob'||c.type==='Slider'||c.type==='Pad'||c.type==='Decay'?keysFor(c):[])),[controls]);
+  const gesture=useRef<{first:number;last:number}|null>(null);
   const history=useVariations(snapshot?.values??{});
   const [busy,setBusy] = useState(false);
   const [actionError,setActionError] = useState('');
@@ -86,10 +89,15 @@ export function useAudition(base:string, source:DevState, active:boolean, recove
   const versions=useMemo(()=>snapshot?[{number:0,values:snapshot.initial},...snapshot.variations??[]]:[],[snapshot]);
 
   useEffect(()=>{
-    if (!synchronized || !dirty || failure) return;
-    // Dispatch the leading gesture immediately. While it is in flight,
-    // React keeps only the newest destination, including the final release.
+    if (!dirty || failure) {gesture.current=null;return;}
+    if (!synchronized) return;
+    // Knob and pad movement updates the UI immediately. Combine adjacent
+    // inputs for one frame, bounded to two frames during continuous motion.
+    // Time already spent waiting for playback counts toward both limits.
+    const pending=gesture.current;
+    const delay=pending?Math.max(0,Math.min(pending.last+16,pending.first+32)-performance.now()):0;
     const timer = setTimeout(()=>{
+      gesture.current=null;
       setBusy(true);
       void submit(base,'preview',{session,generation,values:target})
         .then(result=>{
@@ -97,7 +105,7 @@ export function useAudition(base:string, source:DevState, active:boolean, recove
           setAcceptedGeneration(result.generation);
         })
         .catch(error=>setPreviewError({target,generation,message:error.message})).finally(()=>setBusy(false));
-    },0);
+    },delay);
     return ()=>clearTimeout(timer);
   },[synchronized,dirty,failure,base,session,generation,target]);
 
@@ -115,8 +123,16 @@ export function useAudition(base:string, source:DevState, active:boolean, recove
     return ()=>{clearInterval(timer);abort.abort();};
   },[base,receipt,received]);
 
-  const reset=useCallback(()=>{setActionError('');setPreviewError(undefined);setMessage('');},[]);
-  const change = useCallback((patch:Values)=>{reset();history.change(patch);},[reset,history.change]);
+  const reset=useCallback(()=>{gesture.current=null;setActionError('');setPreviewError(undefined);setMessage('');},[]);
+  const change = useCallback((patch:Values)=>{
+    const first=gesture.current?.first;
+    reset();
+    if(Object.keys(patch).every(key=>continuous.has(key))){
+      const last=performance.now();
+      gesture.current={first:first??last,last};
+    }
+    history.change(patch);
+  },[reset,history.change,continuous]);
   function compare(number?:number) {
     reset();
     history.compare(versions.find(v=>v.number===number));

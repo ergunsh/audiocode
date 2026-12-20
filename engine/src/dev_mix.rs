@@ -406,6 +406,7 @@ mod tests {
             args,
             crate::audio::playback_cache::SharedPlaybackCache::default(),
             0,
+            &|| Ok(()),
         )
         .unwrap();
         Fixture { session, root }
@@ -427,6 +428,28 @@ mod tests {
         assert!(result.iter().all(|sample| sample.is_finite()));
         result
     }
+    #[test]
+    fn seek_keeps_partial_meter_bins_and_lookahead_without_emitting_warmup() {
+        let rate = 48_000;
+        let mut reference = fixture_with_lookahead("arrangement-compressor", rate, Some(60));
+        let mut sought = fixture_with_lookahead("arrangement-compressor", rate, Some(60));
+        let cancelled = Mutex::new(BTreeSet::new());
+        // The warmup starts at zero and spans three packets. Stop inside a
+        // meter bin so an incorrectly cleared leading peak is observable.
+        let target = rate as usize / 5 + 137;
+        pcm(&mut reference.session, target);
+        sought.session.seek(target, "seek", &cancelled).unwrap();
+        let packet = |session: &mut SourceSession| {
+            session
+                .advance(target, target + 4800, "test", &cancelled)
+                .unwrap()
+        };
+        let before = packet(&mut reference.session);
+        let after = packet(&mut sought.session);
+        assert_eq!(before.wav, after.wav);
+        assert_eq!(before.channel_peaks, after.channel_peaks);
+    }
+
     #[test]
     fn adaptive_lead_preserves_alignment_metering_seek_and_live_mute() {
         for rate in [44_100, 48_000, 96_000] {

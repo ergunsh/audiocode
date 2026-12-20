@@ -9,10 +9,12 @@ import { prepareProject, type EffectPreview } from "../runtime.js";
 import { AudioCodeError } from "../units.js";
 import { discoverWatchFiles } from "./dependencies.js";
 import { PreparedProjects } from "./prepared-projects.js";
+import { stripTypeScriptTypes } from "node:module";
 
 interface ChildRequest {
   readonly projectPath: string;
   readonly preview?: Values;
+  readonly publishSource?: boolean;
   readonly watchRoots: readonly string[];
 }
 
@@ -21,20 +23,23 @@ interface ChildRequest {
 let loaded: Awaited<ReturnType<typeof resolveProject>> | undefined;
 const variants = new PreparedProjects();
 let direct: EffectPreview | undefined;
-async function evaluate({projectPath, watchRoots, preview}: ChildRequest) {
+async function evaluate({projectPath, watchRoots, preview, publishSource}: ChildRequest) {
   const startedAt = Date.now();
   const source = loaded ??= await resolveProject(projectPath);
   const {path} = source;
   const definition = resolveCanvas(source);
   const variant = stableStringify(preview ?? definition.canvas?.initial ?? {});
+  const publish = (preview || publishSource) && process.send
+    ? (published:import("../runtime.js").PreparedProject) => process.send?.({published}) : undefined;
   if (preview) {
     const cached = await variants.get(path, watchRoots, variant);
-    if (cached) return cached;
+    if (cached) {
+      publish?.(cached.prepared);
+      return cached;
+    }
   }
   const {canvas} = definition;
   const binding = !preview && effectBinding(source.project, source.auditionCanvas);
-  const publish = preview && process.send
-    ? (published:import("../runtime.js").PreparedProject) => process.send?.({published}) : undefined;
   const result = preview && direct && canvas && validValues(canvas.controls,preview)
     ? await direct(preview,publish)
     : await prepareProject(preview ? resolveCanvas(source,preview).project : source.project, publish,
@@ -62,7 +67,14 @@ async function reply(request: ChildRequest) {
 }
 
 if (process.send) {
-  process.on("message", async (request: ChildRequest) => process.send?.(await reply(request)));
+  process.on("message", async (request: ChildRequest | "warm") => {
+    if (request === "warm") {
+      // Initialize Node's TypeScript parser without reading any user files.
+      stripTypeScriptTypes("");
+      return;
+    }
+    process.send?.(await reply(request));
+  });
   process.on("disconnect", () => process.exit());
 } else {
   // A prior CLI can be serving an open tab across a local SDK rebuild.

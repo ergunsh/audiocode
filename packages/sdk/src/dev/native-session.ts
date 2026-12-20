@@ -213,7 +213,7 @@ export class NativeDevSession {
   readonly #terminated: Promise<void>;
   #allowance: ReturnType<typeof playbackMemory.reserve> | undefined;
   #opened: NativeSessionOpened | undefined;
-  #buffer = Buffer.alloc(0);
+  #buffer: Buffer = Buffer.alloc(0);
   #stderr = "";
   #frames: NativeFrame[] = [];
   #waiters: Array<{ resolve(frame: NativeFrame): void; reject(error: Error): void }> = [];
@@ -317,7 +317,7 @@ export class NativeDevSession {
       this.#stderr = `${this.#stderr}${chunk}`.slice(-MAX_HEADER_BYTES);
     });
     this.#child.stdout.on("data", (chunk: Buffer) => {
-      this.#buffer = Buffer.concat([this.#buffer, chunk]);
+      this.#buffer = this.#buffer.length ? Buffer.concat([this.#buffer, chunk]) : chunk;
       try {
         this.#parse();
       } catch (error) {
@@ -361,7 +361,7 @@ export class NativeDevSession {
       if (this.#buffer.byteLength < total) return;
       const header = JSON.parse(this.#buffer.subarray(4, 4 + headerBytes).toString("utf8")) as Record<string, unknown>;
       const payload = Buffer.from(this.#buffer.subarray(8 + headerBytes, total));
-      this.#buffer = this.#buffer.subarray(total);
+      this.#buffer = total === this.#buffer.length ? Buffer.alloc(0) : this.#buffer.subarray(total);
       const waiter = this.#waiters.shift();
       if (waiter) waiter.resolve({ header, payload });
       else this.#frames.push({ header, payload });

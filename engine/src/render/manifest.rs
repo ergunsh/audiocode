@@ -102,10 +102,26 @@ fn build_hash(
         .clone())
 }
 
+// Live candidate opens run in the same process. Its code stays fixed
+// even if an install or rebuild replaces the executable on disk.
+static BUILD_HASH: OnceLock<String> = OnceLock::new();
+
+/// Overlap the first executable digest with independent IR validation. The
+/// usual engine_profile() call still handles errors and retries synchronously
+/// if the helper thread couldn't start or the first file read failed.
+pub(crate) fn with_engine_profile<T>(load: impl FnOnce() -> Result<T>) -> Result<T> {
+    if BUILD_HASH.get().is_some() {
+        return load();
+    }
+    std::thread::scope(|scope| {
+        let _ = std::thread::Builder::new()
+            .name("audio-profile".into())
+            .spawn_scoped(scope, engine_profile);
+        load()
+    })
+}
+
 pub(crate) fn engine_profile() -> Result<EngineProfile> {
-    // Live candidate opens run in the same process. Its code stays fixed
-    // even if an install or rebuild replaces the executable on disk.
-    static BUILD_HASH: OnceLock<String> = OnceLock::new();
     let build_hash = build_hash(&BUILD_HASH, || fs::File::open(env::current_exe()?))?;
     Ok(EngineProfile {
         resampler_version: crate::audio::resample::RESAMPLER_VERSION,
