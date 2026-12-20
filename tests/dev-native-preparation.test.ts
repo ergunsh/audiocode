@@ -9,7 +9,7 @@ import {NativeDevSession} from '../packages/sdk/src/dev/native-session.js';
 import {queryMetadata} from '../packages/sdk/src/dev/metadata.js';
 import {startDevServer} from '../packages/sdk/src/dev/server.js';
 import {darwinHeadroom, PlaybackMemory, playbackMemory} from '../packages/sdk/src/dev/playback-memory.js';
-import {AudioCodeError, delayFx, kick808, norm, s} from '../packages/sdk/src/index.js';
+import {AudioCodeError, delayFx, env, kick808, norm, reverb, s} from '../packages/sdk/src/index.js';
 
 const MiB = 1024 * 1024;
 const stats = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
@@ -40,6 +40,28 @@ test('a replacement rechecks headroom without borrowing other listeners’ reser
   assert.equal(pool.reserve(undefined, 512 * MiB).bytes, Math.floor(176 * MiB / 3));
   listener.release();
   assert.equal(listener.refresh(512 * MiB), 0);
+});
+
+test('a nine-minute arrangement with automated reverb decay opens and plays', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'audiocode-long-room-'));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const pulse = s(kick808()).pattern('x ~').cycle(beats(4)).id('pulse');
+  const arrangement = arrange(section('piece', {length:beats(232 * 4), layers:[pulse]}));
+  const room = reverb({
+    size:norm(.8), damping:norm(.62), mix:norm(.25),
+    decay:env.curve([
+      {at:ms(0), value:ms(3150)}, {at:ms(517647), value:ms(8500)},
+    ], {scope:'project'}),
+  });
+  const {prepared} = await prepareProject(project({tempo:bpm(102), arrangement,
+    master:master({input:bus({id:'main', input:arrangement, chain:[room]})}),
+    executionContext:{projectRoot:root}}));
+  const live = await NativeDevSession.open(prepared, 48000);
+  try {
+    assert.ok(live.opened.durationFrames > 9 * 60 * 48000);
+    const first = await live.advanceFrames(0, 3600);
+    assert.ok(first.bytes.subarray(44).some(byte => byte !== 0));
+  } finally { await live.close(); }
 });
 
 test('a live timeline above 64 MiB can open and migrate only when the listener budget fits', async t => {

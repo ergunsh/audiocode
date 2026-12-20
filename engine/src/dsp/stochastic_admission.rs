@@ -1,7 +1,7 @@
 //! Conservative finite-lifetime admission before stochastic history is generated.
 use super::control::{VoiceControlState, stochastic_position};
 use crate::error::{EngineError, Result};
-use crate::ir::types::{ControlIr, ProjectIr};
+use crate::ir::types::{ControlIr, EffectIr, ProjectIr};
 use serde_json::Value;
 
 const MAX_PROJECT_UPDATES: u64 = 10_000_000;
@@ -167,14 +167,23 @@ pub(crate) fn project(project: &ProjectIr, rate: u32, frames: usize) -> Result<(
             budget.parameters(&node.parameters, rate, graph_frames, voices)?;
         }
     }
-    for effect in project.effects.values() {
-        if let crate::ir::types::EffectIr::Reverb(room) = effect
+    // Each reverb placement owns one sequential Motion cursor shared by size
+    // and decay. Prepared control workers do not clone that smoothing history.
+    for id in project
+        .buses
+        .values()
+        .flat_map(|bus| &bus.chain)
+        .chain(project.masters.values().flat_map(|master| &master.chain))
+    {
+        if let Some(EffectIr::Reverb(room)) = project.effects.get(id)
             && [&room.size, &room.decay]
                 .iter()
                 .any(|v| v.get("kind").is_some() && v["control"]["type"] != "constant")
         {
-            budget.motion_work(frames as u64, PREPARED_WORKERS)?;
+            budget.motion_work(frames as u64, 1)?;
         }
+    }
+    for effect in project.effects.values() {
         budget.parameters(
             &serde_json::to_value(effect)?,
             rate,
@@ -214,8 +223,43 @@ pub(crate) fn project(project: &ProjectIr, rate: u32, frames: usize) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::phase::MAX_REPLAY_FRAMES;
     use crate::ir::control::control_json;
     use serde_json::json;
+
+    #[test]
+    fn room_smoothing_counts_one_history_per_chain_placement() {
+        let mut score: ProjectIr = serde_json::from_str(include_str!(
+            "../../tests/fixtures/arrangement-reverb.ir.json"
+        ))
+        .unwrap();
+        let limit = MAX_REPLAY_FRAMES as usize;
+        // A static room does not replay any smoothing.
+        project(&score, 96_000, limit + 1).unwrap();
+        let EffectIr::Reverb(room) = score.effects.get_mut("algorithmic-room").unwrap() else {
+            unreachable!()
+        };
+        let curve = |unit: &str, from: f64, to: f64| {
+            json!({"kind":"control-v1","control":control_json("curve", unit, "project", json!({
+                "points":[
+                    {"at":{"unit":"ms","value":0},"value":{"unit":unit,"value":from}},
+                    {"at":{"unit":"ms","value":1000},"value":{"unit":unit,"value":to}}
+                ],"interpolation":"linear"
+            }),vec![])})
+        };
+        room.size = curve("norm", 0.6, 0.8);
+        room.decay = curve("ms", 3150.0, 8500.0);
+        // Size and decay share a single cursor in the bus processor.
+        project(&score, 96_000, limit).unwrap();
+        // Each reuse on the master creates another independent processor.
+        score.masters.get_mut("master").unwrap().chain = vec!["algorithmic-room".to_owned(); 2];
+        project(&score, 96_000, limit / 3).unwrap();
+        assert_eq!(
+            project(&score, 96_000, limit / 3 + 1).unwrap_err().code,
+            "RESOURCE_LIMIT"
+        );
+    }
+
     fn walk(rate: f64) -> Value {
         json!({"kind":"control-v1","control":control_json("random-walk","bipolar","project",json!({"algorithm":"stochastic-control-v1","seed":null,"randomStreamId":"work","rate":{"unit":"hz","value":rate},"step":{"unit":"norm","value":0.5},"interpolation":"linear"}),vec![])})
     }
