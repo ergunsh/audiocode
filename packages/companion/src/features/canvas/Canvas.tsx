@@ -306,7 +306,8 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
             song={{labels,select:()=>setOpen(false),mixNotice}}/></div>:
           inHistory?<History source={source} edit={edit} canReturn={canReturn} close={closeHistory}/>:
           snapshot?<SoloContext.Provider value={solo.context}>
-            <VisualProvider domains={domains} waveform={waveform} model={active&&clock?.model.revision===player.revision?clock.model:undefined}
+            <VisualProvider domains={domains} waveform={waveform} timeline={clock?.model}
+              model={active&&clock?.model.revision===player.revision?clock.model:undefined}
               layout={snapshot.layout} base={base} transport={transport} notes={notes} ready={edit.ready&&!problem}>
             <PlayingSurface transport={transport} grid={grid} sampleRate={source.sampleRate} end={end}
               edit={edit} snapshot={snapshot} held={held}

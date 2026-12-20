@@ -37,6 +37,9 @@ export function visualLanes(layout:CanvasLayout|undefined,model:Arrangement|unde
 }
 
 type Inputs={
+  // Keep the last timeline for layout during an edit. Only the current
+  // model can supply readings, cursors and interactive loop surfaces.
+  timeline?:Arrangement;
   model?:Arrangement;layout?:CanvasLayout;transport:Transport;base:string;
   notes:LanePreviewState;ready:boolean;domains:Domains;waveform:WaveformControl;
 };
@@ -47,7 +50,8 @@ const Context=createContext<(Inputs & {
 
 export function VisualProvider(props:Inputs & {children:ReactNode;signals?:(index:number)=>Signals}){
   const {model,layout,base,ready,transport,children}=props;
-  const focus=useInspection(model,props.waveform.loop,transport);
+  const timeline=model??props.timeline;
+  const focus=useInspection(timeline,props.waveform.loop,transport);
   const hasNotes=useMemo(()=>!!visualLanes(layout,model,[]).length,[layout,model]);
   // Keep the scrubber complete and crop the roll locally, independently of
   // the saved zoom of the full Arrangement.
@@ -59,7 +63,7 @@ export function VisualProvider(props:Inputs & {children:ReactNode;signals?:(inde
   },[canvasOverview,hasNotes]);
   const live=useSignals(base,model,layout,focus.start,focus.end,ready&&!props.signals,focus.next);
   const signals=useMemo(()=>props.signals?props.signals(focus.index):live,[props.signals,focus.index,live]);
-  return <Context.Provider value={{...props,signals,focus}}>{children}</Context.Provider>;
+  return <Context.Provider value={{...props,timeline,signals,focus}}>{children}</Context.Provider>;
 }
 
 const length=(n:number)=>Number(n.toFixed(2))+' s';
@@ -130,17 +134,18 @@ function SectionRuler({bars,end}:{bars:readonly GridBar[];end:number}) {
   </div>;
 }
 
-function Sections({model,transport,ready,title}:Inputs & {title:string}){
-  if(!model)return <Frame title={title} busy><div className="visual-sections"><p>Loading sections…</p></div></Frame>;
+function Sections({timeline,model,transport,ready:enabled,title}:Inputs & {title:string}){
+  if(!timeline)return <Frame title={title} busy><div className="visual-sections"><p>Loading sections…</p></div></Frame>;
+  const ready=!!model&&enabled;
   const {loop,duration}=transport.getSnapshot();
-  const sections=model.spans.filter(s=>s.kind==='section'&&s.endFrame>s.startFrame);
-  const rate=model.sampleRate;
-  const end=sections.reduce((last,s)=>Math.max(last,s.endFrame),0)||model.durationFrames;
-  const bars=model.grid?.status==='ready'?model.grid.value.bars.filter(b=>b.startFrame<end):[];
+  const sections=timeline.spans.filter(s=>s.kind==='section'&&s.endFrame>s.startFrame);
+  const rate=timeline.sampleRate;
+  const end=sections.reduce((last,s)=>Math.max(last,s.endFrame),0)||timeline.durationFrames;
+  const bars=timeline.grid?.status==='ready'?timeline.grid.value.bars.filter(b=>b.startFrame<end):[];
   const selected=loop&&sections.find(s=>Math.round(loop.start*rate)===s.startFrame&&Math.round(loop.end*rate)===s.endFrame);
   const exitLoop=()=>transport.setLoop(null);
   const colors=new Map<string,number>();
-  return <Frame title={title} detail={bars.length?barCount(bars.length):length(end/rate)}>
+  return <Frame title={title} busy={!model} detail={bars.length?barCount(bars.length):length(end/rate)}>
     {sections.length>0&&sections.length<=128?<div className="section-overview" onKeyDown={event=>{
       if(event.key==='Escape'&&loop&&ready&&!event.defaultPrevented){
         event.preventDefault();
@@ -148,7 +153,7 @@ function Sections({model,transport,ready,title}:Inputs & {title:string}){
       }
     }}>
       <LoopSurface className="visual-sections" transport={transport} data-grid={!!bars.length}
-        revision={model.revision} from={0} to={end} rate={rate} disabled={!ready}>
+        revision={timeline.revision} from={0} to={end} rate={rate} disabled={!ready}>
         {sections.map(s=>{
           const start=s.startFrame/rate,stop=Math.min(duration,s.endFrame/rate);
           const label=songName(s.id);
@@ -171,7 +176,7 @@ function Sections({model,transport,ready,title}:Inputs & {title:string}){
           </button>;
         })}
         {!!bars.length&&<SectionRuler bars={bars} end={end}/>}
-        <Cursor transport={transport} from={0} to={end} rate={rate}/>
+        {model&&<Cursor transport={transport} from={0} to={end} rate={rate}/>}
       </LoopSurface>
       <div className="section-info">
         <div role="status">{loop
@@ -198,7 +203,7 @@ const NotePlot=memo(function NotePlot({notes,from,to}:{notes:Note[];from:number;
 });
 
 function Roll({id,title}:{id:string;title:string}){
-  const {model,notes,transport,focus,ready,waveform}=useContext(Context)!;
+  const {model,timeline,notes,transport,focus,ready,waveform}=useContext(Context)!;
   const {start,end}=focus;
   const lane=model&&noteLane(model,id);
   const view=lane&&notes.views.find(v=>v.lane===lane.key&&v.revision===model.revision&&v.generation===model.generation);
@@ -210,7 +215,7 @@ function Roll({id,title}:{id:string;title:string}){
   const issue=!lane?'Check the source ID':notes.errors[lane.key]?'Notes unavailable':
     list&&list.length>2048?'Choose a shorter passage in Preview':null;
   const interactive=!!(model&&ready&&!pending&&!issue&&end>start);
-  const {action,scale}=plotControls({model,transport,focus,waveform,title,interactive,
+  const {action,scale}=plotControls({timeline,transport,focus,waveform,title,interactive,
     level:list&&!issue?list.length+(list.length===1?' note':' notes'):''});
   return <Frame title={title} busy={pending} action={action}>
     <Inspection focus={focus} title={title} source={id}/>
@@ -253,15 +258,15 @@ export function Visual({view}:{view:CanvasView}){
     title={title} source={source} type={view.type}/>;
 }
 
-function plotControls({model,transport,focus,waveform,title,interactive,level}:{
-  model?:Arrangement;transport:Transport;focus:ReturnType<typeof useInspection>;
+function plotControls({timeline,transport,focus,waveform,title,interactive,level}:{
+  timeline?:Arrangement;transport:Transport;focus:ReturnType<typeof useInspection>;
   waveform:WaveformControl;title:string;interactive:boolean;level:string;
 }){
   const {start,end,bar}=focus;
-  const rate=model?.sampleRate??48000;
+  const rate=timeline?.sampleRate??48000;
   const {loop,selection,passage}=waveform;
-  const whole=!!(model&&loop&&Math.round(loop.start*rate)===start&&Math.round(loop.end*rate)===end);
-  const partial=!whole&&model&&visibleLoop(loop,start,end,rate,Math.round(waveform.songDuration*rate));
+  const whole=!!(timeline&&loop&&Math.round(loop.start*rate)===start&&Math.round(loop.end*rate)===end);
+  const partial=!whole&&timeline&&visibleLoop(loop,start,end,rate,Math.round(waveform.songDuration*rate));
   const restore=selection&&passage;
   const exitLabel=restore?'Restore previous passage':'Exit loop';
   const exitText=restore?'Restore':'Exit loop';
@@ -277,20 +282,20 @@ function plotControls({model,transport,focus,waveform,title,interactive,level}:{
       else waveform.select({start:start/rate,end:end/rate});
     }}><Repeat2/>{whole?exitText:partial?expandLabel:'Loop'}</button>;
   const scale=<div className="visual-scale">
-    <span>{model&&length(start/rate)}</span>
+    <span>{timeline&&length(start/rate)}</span>
     {loop&&partial?<div className="wave-status">
       Loop · {loopTime(loop)}
       <button type="button" className="wave-restore" title={exitLabel}
         disabled={!interactive} aria-label={exitLabel+' for '+title} onClick={exit}>
         <X/>{exitText}</button>
     </div>:<span>{level}</span>}
-    <span>{model&&length(end/rate)}</span>
+    <span>{timeline&&length(end/rate)}</span>
   </div>;
   return {action,scale};
 }
 
 function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
-  const {model,transport,signals,focus,ready,waveform}=useContext(Context)!;
+  const {model,timeline,transport,signals,focus,ready,waveform}=useContext(Context)!;
   const {start,end,bar}=focus;
   const data=model&&signals?.get(source);
   // A refresh may keep the previous shape in place, but never show another
@@ -305,7 +310,7 @@ function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
   const peak=data&&typeof data!=='string'?maximum(data,type):null;
   const level=peak===null?'':peak===0?'Silent':(20*Math.log10(peak)).toFixed(1)+' dBFS '+(type==='Envelope'?'RMS':'peak');
   const interactive=!!(!spectrum&&ready&&model&&end>start&&peak!==null);
-  const controls=!spectrum?plotControls({model,transport,focus,waveform,title,interactive,level}):null;
+  const controls=!spectrum?plotControls({timeline,transport,focus,waveform,title,interactive,level}):null;
   const detail=spectrum&&model?songName(source)+' · '+(bar?'Bar '+(bar.bar+1):length(start/model.sampleRate)):undefined;
   return <Frame title={title} detail={detail} busy={pending} action={controls?.action}>
     {!spectrum&&<Inspection focus={focus} title={title} source={source}/>}

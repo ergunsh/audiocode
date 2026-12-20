@@ -20,11 +20,11 @@ const transport={
 } as unknown as Transport;
 const data:Signal={min:[-.25],max:[.5],rms:[.125],spectrum:[-20]};
 
-function TestViews({score,source='hats',player=transport,notes={views:[],errors:{}}}:{
-  score?:Arrangement;source?:string;player?:Transport;notes?:LanePreviewState;
+function TestViews({score,timeline,source='hats',player=transport,notes={views:[],errors:{}}}:{
+  score?:Arrangement;timeline?:Arrangement;source?:string;player?:Transport;notes?:LanePreviewState;
 }){
   const waveform=useWaveformLoop(player,player.getSnapshot().loop);
-  return <VisualProvider model={score} ready={!!score} domains={domains} waveform={waveform}
+  return <VisualProvider model={score} timeline={timeline} ready={!!score} domains={domains} waveform={waveform}
     transport={player} base="/song" notes={notes}>
     <Visual view={{type:'Waveform',source}}/>
     <Visual view={{type:'Envelope',source}}/>
@@ -90,6 +90,34 @@ function interactive(){
   vi.spyOn(slider,'getBoundingClientRect').mockReturnValue({left:50,width:400} as DOMRect);
   return {...view,slider,setLoop,passage,player,score};
 }
+
+test('a preset edit keeps time labels and navigation in place while the score refreshes',()=>{
+  const {container,player,score,rerender}=interactive();
+  const timeline:Arrangement={...score,spans:[{
+    kind:'section',ordinal:0,id:'riff',startFrame:0,endFrame:576000,
+    startBars:{numerator:'0',denominator:'1'},endBars:{numerator:'6',denominator:'1'},
+  }]};
+  rerender(<TestViews score={timeline} player={player}/>);
+  const lock=screen.getByRole('button',{name:'Follow playhead in Notes'});
+  fireEvent.click(lock);
+  const checkTimeline=()=>{
+    expect(screen.getAllByText('8 s')).toHaveLength(3);
+    expect(screen.getAllByText('10 s')).toHaveLength(3);
+    expect(screen.getAllByText('Bar 5 of 6')).toHaveLength(3);
+    expect(lock).toBeInTheDocument();
+    expect(lock).toHaveAttribute('aria-pressed','true');
+  };
+  checkTimeline();
+  rerender(<TestViews timeline={timeline} player={player}/>);
+  checkTimeline();
+  expect(screen.getByRole('button',{name:'Loop Riff at 0 s'})).toBeDisabled();
+  expect(screen.queryByRole('slider')).toBeNull();
+  expect(container.querySelector('.visual-cursor')).toBeNull();
+  expect(screen.queryByText(/dBFS/)).toBeNull();
+  rerender(<TestViews score={{...timeline,revision:'b'}} player={player}/>);
+  checkTimeline();
+  expect(screen.getByRole('button',{name:'Loop Riff at 0 s'})).toBeEnabled();
+});
 
 test('following holds a loop selection across a bar boundary and catches up on cancellation',()=>{
   const {player,score,rerender,slider,setLoop}=interactive();
