@@ -7,25 +7,29 @@ function bounded(top:number,count:number):Range {
   return {top:clamp(top,count-1,127),count};
 }
 
-export function usePitchRange(notes:readonly {midi:number}[], expanded:boolean) {
+export function usePitchRange(notes:readonly {midi:number}[], expanded:boolean, arrangement=false) {
   const [range,setRange] = useState<Range | 'fold'>();
   const body = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLDivElement>(null);
   const drag = useRef<{pointer:number;x:number;y:number;start:Range;anchor:number} | undefined>(undefined);
   const scroll = useRef({pixels:0,zoom:false,time:0});
   const used = useMemo(()=>[...new Set(notes.map(n=>n.midi))].sort((a,b)=>b-a),[notes]);
-  const fold = range==='fold' || (!expanded && !range);
+  const fold = range==='fold' || (!arrangement && !expanded && !range);
   const maxRows = expanded ? 30 : 16;
   const first = used[0]??72;
   const span = first-(used.at(-1)??first)+1;
-  const home = bounded(first,Math.max(20,Math.min(30,span)));
+  // Keep semitone distances intact in Arrangement. Center sparse parts
+  // (including single-key drum triggers) and include both ends of wide parts.
+  const count = Math.min(128,Math.max(expanded?16:9,span));
+  const home = arrangement ? bounded(first+Math.floor((count-span)/2),count)
+    : bounded(first,Math.max(20,Math.min(30,span)));
   const view = typeof range==='object' ? range : home;
   const rows = useMemo(()=>fold && used.length ? used : Array.from({length:view.count},(_,i)=>view.top-i),
     [fold,used,view.count,view.top]);
   const origin = {top:rows[0]!,count:rows.length};
 
   function reset() {
-    setRange(expanded && span>maxRows ? 'fold' : undefined);
+    setRange(!arrangement && expanded && span>maxRows ? 'fold' : undefined);
   }
   function pan(offset:number) {
     // When leaving the folded view, keep the leading edge in view.
@@ -33,7 +37,7 @@ export function usePitchRange(notes:readonly {midi:number}[], expanded:boolean) 
     setRange(bounded(edge+offset,origin.count));
   }
   function zoom(start:Range,anchor:number,factor:number) {
-    const size = clamp(Math.round(start.count*factor),expanded?8:5,maxRows);
+    const size = clamp(Math.round(start.count*factor),expanded?8:5,arrangement?Math.max(count,maxRows):maxRows);
     setRange(bounded(start.top+Math.round((size-start.count)*anchor),size));
   }
   function fraction(y:number) {
@@ -93,7 +97,7 @@ export function usePitchRange(notes:readonly {midi:number}[], expanded:boolean) 
       setRange(bounded(held.start.top+offset,held.start.count));
     }
   }
-  return {body,rows,fold,keyDown,fit:reset,reset:()=>setRange(undefined),toggle:()=>setRange(fold ? home : 'fold'),
+  return {body,rows,fold,keyDown,fit:reset,reset:()=>setRange(undefined),toggle:()=>setRange(fold ? (arrangement?undefined:home) : 'fold'),
     ruler:{ref:keyboard,onDoubleClick:reset,onPointerDown:begin,onPointerMove:move,
       onLostPointerCapture:()=>{drag.current=undefined;}}};
 }

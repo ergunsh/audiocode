@@ -51,8 +51,11 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
   const [removedSelection,setRemovedSelection]=useState(()=>{if(!saved||saved===selected)return null;try{const identity=JSON.parse(saved);return Array.isArray(identity)&&typeof identity[1]==='string'?identity[1]:saved;}catch{return saved;}});
   useEffect(()=>{
     const current=domains.preferences.getSnapshot(),view=current.projects[model.projectPath];
-    if(view&&(view.selection!==selected||view.start!==range.start||view.end!==range.end))domains.setPreferences({projects:{...current.projects,[model.projectPath]:{selection:selected||null,...range}}});
-  },[domains,model.projectPath,selected,range.start,range.end]);
+    // The note loader defaults to model order, which can differ from song order.
+    if(!view&&(!selected||selected===model.parts.lanes[0]?.key))return;
+    if(view?.selection===selected&&view.start===range.start&&view.end===range.end)return;
+    domains.setPreferences({projects:{...current.projects,[model.projectPath]:{selection:selected||null,...range}}});
+  },[domains,model,selected,range.start,range.end]);
   const [sourcePage,setSourcePage]=useState(0);
   const [detailTab,setDetailTab]=useState('content');
   const [detailOpen,setDetailOpen]=useState(!song),detailId=useId();
@@ -133,7 +136,14 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
   },[rows,model.durationFrames,model.grid,range.start,range.end,previews,waveforms,width,scroll,selected,rowHeight,layout,viewHeight]);
   useEffect(()=>{
     if(!playhead.current)return;const paint=playheadPainter(playhead.current,width,laneActivityGeometry(rows,previews,width,scroll,rowHeight,layout,viewHeight),viewHeight);let frame=0;
-    const tick=()=>{const playing=transport.getSnapshot();paint(playing.revision===model.revision?(transport.currentTime()*model.sampleRate-range.start)/(range.end-range.start):null,playing.playing&&playing.revision===model.revision?transport.currentTime()*model.sampleRate:null);frame=requestAnimationFrame(tick);};tick();return()=>cancelAnimationFrame(frame);
+    const tick=()=>{
+      const state=transport.getSnapshot();
+      const position=state.revision===model.revision?transport.currentTime()*model.sampleRate:null;
+      paint(position===null?null:(position-range.start)/(range.end-range.start),state.playing?position:null);
+      frame=requestAnimationFrame(tick);
+    };
+    tick();
+    return()=>cancelAnimationFrame(frame);
   },[transport,rows,previews,scroll,rowHeight,layout,model.revision,range.start,range.end,model.sampleRate,width,viewHeight]);
   if(geometry.error)return <section className="arrangement-empty" aria-label="Arrangement"><h2>Arrangement unavailable</h2><p>{geometry.error}</p></section>;
   if(!rows.length)return <section className="arrangement-empty" aria-label="Arrangement"><h2>No routed parts</h2><p>This revision has no visible routed sources.</p></section>;
@@ -159,7 +169,7 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
     {removedSelection&&<div className="detail-message" role="status">Previously selected part {removedSelection} is no longer present in this revision. Showing {selectedRow?.id??'the available parts'}.</div>}
     <div className="timeline-head">
       <div className="lane-caption"><span>Parts</span><span>{rows.length}</span></div>
-      <div className="timeline-head-content">
+      <div className="timeline-head-content" style={{width,maxWidth:'100%'}}>
         <LoopSurface {...timeline} className="section-strip" aria-label="Authored sections">{visibleSections.slice(0,512).map(section=>{const left=Math.max(0,(section.startFrame-range.start)/(range.end-range.start)),right=Math.min(1,(section.endFrame-range.start)/(range.end-range.start));return <span key={section.ordinal} title={`${section.id} · Bars ${bar(section.startBars)}–${bar(section.endBars)}`} style={{left:`${left*100}%`,width:`${(right-left)*100}%`}}><strong>{section.id}</strong></span>;})}{!sections.length&&<span>Standalone source</span>}{visibleSections.length>512&&<span className="section-overflow">Zoom in for all section labels</span>}</LoopSurface>
         <div className="arrangement-ruler">{model.grid?.status==='ready'?<InteractiveRuler transport={transport} revision={model.revision} duration={model.durationFrames} grid={model.grid.value} start={range.start} end={range.end} rate={model.sampleRate} width={width}/>:<LoopSurface {...timeline} className="time-ruler">{[0,.25,.5,.75,1].map(fraction=><span key={fraction}>{time(range.start+(range.end-range.start)*fraction,model.sampleRate)}</span>)}</LoopSurface>}</div>
       </div>
@@ -176,7 +186,7 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
     </div>
     {selectedRow&&<Tabs value={detailTab} onValueChange={setDetailTab} className="part-detail">
       <div className="inspector-head"><div className="selected-name" data-tone={laneTone(selectedRow)}><i/><h3 title={selectedOrigin}>{selectedRow.id}</h3><small>{selectedRow.lane.role==='return'?'RETURN':selectedRow.lane.noteData==='available'?'MIDI':'AUDIO'}</small></div><div className="inspector-actions"><TabsList hidden={!detailOpen} aria-label="Selected part view"><TabsTrigger value="content">{selectedRow.lane.noteData==='available'?'Notes':'Audio'}</TabsTrigger><TabsTrigger value="routing">Routing</TabsTrigger></TabsList><Button ref={detailToggle} variant="ghost" size="icon" aria-label={detailOpen?'Collapse detail panel':'Expand detail panel'} aria-expanded={detailOpen} aria-controls={detailId} onClick={()=>setDetailOpen(open=>!open)}>{detailOpen?<ChevronDown/>:<ChevronRight/>}</Button></div></div>
-      <div id={detailId} ref={detailBody} hidden={!detailOpen}>
+      <div id={detailId} ref={detailBody} hidden={!detailOpen} style={{width:labelWidth+width,maxWidth:'100%'}}>
       <TabsContent value="content" forceMount hidden={detailTab!=='content'} className="inspector-content">
         <NoteDetail model={model} lane={selected} domains={domains} transport={transport} retry={retry} navigation={false}/>
         <WaveformDetail model={model} lane={selected} domains={domains} transport={transport} retry={retry}/>

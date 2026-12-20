@@ -9,18 +9,16 @@ export function useTimelinePan(host:RefObject<HTMLElement|null>,model:Arrangemen
   let frame=0;
   let pending:{start:number;end:number}|null=null;
   const wheel=(event:WheelEvent)=>{
-   if(event.defaultPrevented||event.metaKey||!(event.target instanceof Element))return;
-   const surface=event.target.closest('.arrangement-graphics,.timeline-head-content,.piano-roll,.source-waveform');
+   if(event.defaultPrevented||!(event.target instanceof Element))return;
+   const surface=event.target.closest('.arrangement-graphics,.timeline-head-content,.note-detail .score-window,.source-waveform');
    if(!surface)return;
-   const viewport=surface.closest('.score-window');
-   if(viewport&&viewport.scrollWidth>viewport.clientWidth)return;
    const rect=surface.getBoundingClientRect();
    const width=Math.max(1,rect.width);
    const current=domains.preferences.getSnapshot(),saved=current.projects[model.projectPath];
    const range=pending??noteViewport(model,saved),span=range.end-range.start;
    const units=event.deltaMode===1?16:event.deltaMode===2?width:1;
    let start:number,end:number;
-   if(event.ctrlKey){
+   if(event.ctrlKey||event.metaKey){
     if(!event.deltaY)return;
     // Chromium exposes trackpad pinch as ctrl+wheel. Keep the musical time
     // beneath the pointer fixed.

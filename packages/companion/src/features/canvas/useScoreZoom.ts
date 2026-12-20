@@ -1,7 +1,7 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 
 const maxZoom = 8;
-export function useScoreZoom(steps:number) {
+export function useScoreZoom(steps:number, shared=false) {
   const viewport = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [zoom,setZoom] = useState(1);
@@ -24,6 +24,8 @@ export function useScoreZoom(steps:number) {
     if (anchor.current) host.scrollLeft = anchor.current.fraction*host.scrollWidth-anchor.current.x;
   },[zoom]);
   useEffect(()=>{
+    // The Arrangement owns one frame window for every track and its detail.
+    if(shared)return;
     const host = viewport.current!;
     function wheel(event:WheelEvent) {
       if (host.scrollWidth>host.clientWidth && (event.shiftKey || Math.abs(event.deltaX)>Math.abs(event.deltaY))) {
@@ -36,6 +38,6 @@ export function useScoreZoom(steps:number) {
     }
     host.addEventListener('wheel',wheel,{passive:false});
     return ()=>host.removeEventListener('wheel',wheel);
-  },[]);
+  },[shared]);
   return {viewport,zoom,scale,maxZoom,follow};
 }

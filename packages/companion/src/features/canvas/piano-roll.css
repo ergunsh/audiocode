@@ -169,8 +169,47 @@
 :is(.slot,.note-detail) .native-roll .score-ruler button[data-strong=true] {color:var(--ink);font-weight:700}
 .visual .native-roll .module-heading {justify-content:flex-end;margin-bottom:6px}
 .visual .native-roll[data-expanded=false] {--pitch-height:142px}
-.note-detail .native-roll {margin:0 16px 8px;container:editor / inline-size}
-.note-detail .native-roll[data-expanded=false] {--pitch-height:clamp(100px,15dvh,170px)}
-.note-detail .native-roll .module-heading {display:flex;align-items:center;margin-bottom:6px}
-.note-detail .native-roll .module-heading h2 {margin-right:auto;font-size:13px;font-weight:550}
-.part-detail:has(.native-roll[data-expanded=true]) {max-height:70dvh}
+
+/* The key strip ends exactly where the track canvas and musical ruler start. */
+.note-detail .native-roll {
+  --key-width:48px;
+  --pitch-height:clamp(118px,calc(100cqh - 128px),530px);
+  display:grid;grid-template-columns:calc(var(--lane-label-width) - var(--key-width)) minmax(0,1fr);
+  container:editor / inline-size;border-top:1px solid var(--edge);
+}
+.note-detail .native-roll[data-expanded=false] {--pitch-height:clamp(118px,calc(36dvh - 120px),230px)}
+.note-detail .score-body {grid-template-columns:var(--key-width) minmax(0,1fr);border:0;border-radius:0}
+.note-detail .score-window {overflow:clip}
+.note-detail .native-roll .module-heading {
+  display:flex;align-content:center;align-items:center;gap:6px;
+  padding:6px 16px;border-right:1px solid var(--edge);
+}
+.note-detail .module-heading h2 {width:100%;font-size:13px;font-weight:550}
+.pitch-readout {width:100%;display:grid;align-content:start;gap:3px;min-height:60px;font:11px/1.35 var(--mono);color:var(--dim)}
+.pitch-readout strong {font-weight:500;color:var(--ink)}
+.note-detail .native-roll .score-key {position:relative;overflow:visible}
+.note-detail .native-roll .score-key span {position:absolute;top:50%;transform:translateY(-50%);font-size:10px}
+.note-detail .score-keyboard {overflow:clip}
+.note-detail .native-roll .score-ruler button {text-align:left;padding-left:5px}
+.note-detail .score-preview .score-ruler button[data-strong=true] {border-left-color:var(--edge)}
+.note-detail .native-roll .native-beat[data-strong=true] {border-color:color-mix(in srgb,var(--ink) 24%,transparent)}
+.note-detail .native-roll .score-grid {background:var(--paper)}
+.note-detail .native-roll .score-row[data-sharp=true] {background:var(--hover)}
+.note-detail .native-roll .score-playhead {z-index:2}
+/* Reserve one visible track above the expanded roll. Size the keys from
+   the actual remaining panel height, including when transport controls wrap. */
+.part-detail:has(.inspector-content:not([hidden]) .native-roll[data-expanded=true]) {
+  container-type:size;
+  flex-basis:min(70dvh,658px);
+  max-height:70dvh;
+}
+@container editor (max-width:900px) {
+  .note-detail .native-roll .module-heading {padding-inline:10px;gap:4px}
+  .note-detail .native-roll .module-heading button {padding-inline:7px}
+  .note-detail .native-roll .module-heading button span {display:none}
+}
+@container editor (max-width:740px) {
+  .note-detail .native-roll .module-heading {padding-inline:6px;gap:3px;justify-content:center;text-align:center}
+  .note-detail .native-roll .module-heading button {padding-inline:5px;height:28px}
+  .pitch-readout {font-size:10px;gap:1px;overflow-wrap:anywhere}
+}

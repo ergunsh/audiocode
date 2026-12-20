@@ -1,4 +1,4 @@
-import {render,screen} from '@testing-library/react';
+import {act,render,screen,within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {beforeAll,expect,test,vi} from 'vitest';
 import {NoteDetail} from './NoteDetail';
@@ -17,7 +17,7 @@ test('accessible note data and viewport buttons change presentation without tran
  const domains=createDomains();domains.setPreferences({projects:{'/p.ts':{selection:'p',start:0,end:1440000}}});domains.notes.set({status:'ready',value:view});const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:false}),currentTime:()=>0,seek:vi.fn()} as unknown as Transport;
  render(<NoteDetail model={model} lane="p" domains={domains} transport={transport} retry={vi.fn()}/>);
  const user=userEvent.setup();await user.click(screen.getByText('Note details'));
- expect(screen.getByRole('table',{name:'Effective notes'})).toBeVisible();expect(screen.getAllByText('0.500 s')).toHaveLength(2);
+ expect(screen.getByRole('table',{name:'Effective notes'})).toBeVisible();expect(within(screen.getByRole('table')).getAllByText('0.500 s')).toHaveLength(2);
  screen.getByRole('button',{name:'Inspect C4 at 0.500 seconds'}).focus();await user.keyboard('{Enter}');expect(screen.getByText(/p@first · sine/)).toBeVisible();
  await user.click(screen.getByLabelText('Timeline view options'));
  await user.click(screen.getByRole('button',{name:'Later timeline'}));expect(domains.preferences.getSnapshot().projects['/p.ts']).toEqual({selection:'p',start:1440000,end:2880000});await user.click(screen.getByRole('button',{name:'Fit project'}));expect(domains.preferences.getSnapshot().projects['/p.ts']).toEqual({selection:'p',start:0,end:48000*120});await user.click(screen.getByRole('button',{name:'30-second view'}));expect(domains.preferences.getSnapshot().projects['/p.ts']?.end).toBe(48000*30);expect(transport.seek).not.toHaveBeenCalled();expect(domains.listening.getSnapshot()).toBeNull();
@@ -26,4 +26,35 @@ test('detail reports note absence separately from errors with a keyboard reachab
  const domains=createDomains(),retry=vi.fn();domains.notes.set({status:'error',message:'Native note query exceeded bounds'});
  render(<NoteDetail model={model} lane="p" domains={domains} transport={{} as Transport} retry={retry}/>);
  expect(screen.getByRole('alert')).toHaveTextContent('Native note query exceeded bounds');await userEvent.setup().click(screen.getByRole('button',{name:'Retry notes'}));expect(retry).toHaveBeenCalledOnce();
+});
+
+test('a single pitch has chromatic context and an explicit, reversible fold',async()=>{
+ const domains=createDomains();
+ domains.notes.set({status:'ready',value:view});
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:false}),currentTime:()=>0} as unknown as Transport;
+ render(<NoteDetail model={model} lane="p" domains={domains} transport={transport} retry={vi.fn()}/>);
+ const keys=screen.getByRole('group',{name:'Pitch range'});
+ const user=userEvent.setup();
+ expect(keys.children).toHaveLength(9);
+ expect(keys.children[4]).toHaveTextContent('C4');
+ await user.click(screen.getByRole('button',{name:'Fold'}));
+ expect(keys.children).toHaveLength(1);
+ await user.click(screen.getByRole('button',{name:'Show all notes'}));
+ expect(keys.children).toHaveLength(9);
+});
+
+test('panning keeps the selected occurrence even when the visible indices change',async()=>{
+ const domains=createDomains();
+ const second={...view.notes[0]!,occurrenceId:'p@second',onsetFrame:72000,sectionCutFrame:null};
+ domains.notes.set({status:'ready',value:{...view,notes:[...view.notes,second]}});
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:false}),currentTime:()=>0} as unknown as Transport;
+ render(<NoteDetail model={model} lane="p" domains={domains} transport={transport} retry={vi.fn()}/>);
+ const user=userEvent.setup();
+ await user.click(screen.getByText('Note details'));
+ await user.click(screen.getByRole('button',{name:'Inspect C4 at 1.500 seconds'}));
+ const pan=(start:number)=>act(()=>domains.setPreferences({projects:{'/p.ts':{selection:'p',start,end:start+48000}}}));
+ pan(48000);
+ expect(screen.getByRole('button',{name:'Inspect C4 at 1.500 seconds'})).toHaveAttribute('aria-pressed','true');
+ pan(0);
+ expect(screen.getByRole('button',{name:'Inspect C4 at 0.500 seconds'})).toHaveAttribute('aria-pressed','false');
 });

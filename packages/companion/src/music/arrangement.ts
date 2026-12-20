@@ -2,7 +2,8 @@ import {paintBeatGrid} from './beat-grid';
 import {musicContext,token} from './canvas';
 import type {WaveformView} from '../data/waveforms';
 import {paintWaveformBins,waveformEnvelope} from './waveforms';
-import {noteEnd,type NoteView} from '../data/notes';
+import type {NoteView} from '../data/notes';
+import {noteSpan} from './notes';
 import type {MusicalGrid} from '../data/grid';
 import type { Arrangement, PartLane } from '../data/arrangement';
 export const ROW_HEIGHT=44, LABEL_WIDTH=240, VIEW_HEIGHT=352;
@@ -108,7 +109,9 @@ export function paintArrangement(canvas:HTMLCanvasElement,rows:readonly Geometry
     const wave=waveforms.find(view=>view.lane===row.lane.key);
     if(wave){ctx.fillStyle=ink;ctx.save();ctx.globalAlpha=.7;paintWaveformBins(ctx,waveformEnvelope(wave.sources),width,y+8,height-16,wave.sources[0]);ctx.restore();}
     const preview=previews.find(view=>view.lane===row.lane.key);
-    if(preview&&row.lane.noteData==='available'&&laneTone(row)!=='percussion'){
+    if(!preview)continue;
+    const strikes=singlePitchDrums(row,preview);
+    if(row.lane.noteData==='available'&&!strikes){
       ctx.save();ctx.strokeStyle=token(canvas,'--foreground');ctx.lineWidth=1;
       for(const guide of lanePitchGuides(preview,height)){
         ctx.globalAlpha=guide.midi%12===0?.085:.035;
@@ -116,27 +119,42 @@ export function paintArrangement(canvas:HTMLCanvasElement,rows:readonly Geometry
       }
       ctx.restore();
     }
-    if(preview){
-      const percussion=laneTone(row)==='percussion';
-      ctx.fillStyle=ink;
-      for(const note of laneNoteGeometry(preview,width,height)){
-        // Keep adjacent gates legible, including repeated hits at the same pitch.
-        const body=note.width-Math.min(2,note.width*.12);
-        if(percussion){
-          ctx.globalAlpha=.55;
-          ctx.fillRect(note.x,y+height/2-3,body,6);
-          ctx.globalAlpha=1;
-          ctx.fillRect(note.x,y+height/2-9,Math.min(body,3),18);
-        }else ctx.fillRect(note.x,y+note.y,body,height>=80?4:2);
+    ctx.fillStyle=ink;
+    for(const note of laneBoxes(preview,width,height,strikes)){
+      if(strikes){
+        ctx.globalAlpha=.55;
+        ctx.fillRect(note.x,y+note.y,note.width,note.height);
+        ctx.globalAlpha=1;
+        ctx.fillRect(note.x,y+height/2-9,Math.min(note.width,3),18);
+      }else{
+        ctx.beginPath();
+        ctx.roundRect(note.x,y+note.y,note.width,note.height,Math.min(1.5,note.width/4));
+        ctx.fill();
       }
     }
-
   }
 }
-export interface ActiveNoteBox {readonly x:number;readonly y:number;readonly width:number;readonly start:number;readonly end:number}
+
+interface LaneNote {readonly x:number;readonly y:number;readonly width:number;readonly start:number;readonly end:number}
+export interface ActiveNoteBox extends LaneNote {readonly height:number}
 export function playheadPainter(canvas:HTMLCanvasElement,width:number,notes:readonly ActiveNoteBox[]=[],viewHeight=VIEW_HEIGHT) {
-  const ctx=setup(canvas,width,viewHeight);ctx?.clearRect(0,0,width,viewHeight);let previous=-1,previousActive='';
-  return (fraction:number|null,frame:number|null=null)=>{if(!ctx)return;const x=fraction===null?-1:Math.round(fraction*width);const active=frame===null?[]:notes.filter(note=>note.start<=frame&&frame<note.end),key=active.map(note=>`${note.x},${note.y}`).join(';');if(x===previous&&key===previousActive)return;previous=x;previousActive=key;ctx.clearRect(0,0,width,viewHeight);ctx.fillStyle=token(canvas,'--primary');for(const note of active)ctx.fillRect(note.x,note.y-1,note.width,4);if(x<0||x>width)return;ctx.strokeStyle=token(canvas,'--primary');ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,viewHeight);ctx.stroke();};
+  const ctx=setup(canvas,width,viewHeight);
+  ctx?.clearRect(0,0,width,viewHeight);
+  let previous=-1,previousActive='';
+  return (fraction:number|null,frame:number|null=null)=>{
+    if(!ctx)return;
+    const x=fraction===null?-1:Math.round(fraction*width);
+    const active=frame===null?[]:notes.filter(note=>note.start<=frame&&frame<note.end);
+    const key=active.map(note=>note.x+','+note.y+','+note.width).join(';');
+    if(x===previous&&key===previousActive)return;
+    previous=x;previousActive=key;
+    ctx.clearRect(0,0,width,viewHeight);
+    ctx.fillStyle=token(canvas,'--foreground');
+    for(const note of active)ctx.fillRect(note.x,note.y,note.width,note.height);
+    if(x<0||x>width)return;
+    ctx.strokeStyle=token(canvas,'--primary');ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,viewHeight);ctx.stroke();
+  };
 }
 
 /** Same effective occurrences and section cuts as the selected piano roll. */
@@ -153,14 +171,26 @@ export function lanePitchGuides(view:NoteView,rowHeight=ROW_HEIGHT):readonly {mi
  for(let midi=low;midi<=high;midi++)if(midi%stride===0||midi%12===0)guides.push({midi,y:14+(high-midi)*spacing});
  return guides;
 }
-export function laneNoteGeometry(view:NoteView,width:number,rowHeight=ROW_HEIGHT):readonly ActiveNoteBox[]{
+export function laneNoteGeometry(view:NoteView,width:number,rowHeight=ROW_HEIGHT):readonly LaneNote[]{
  const {low,high}=lanePitchRange(view);
- return view.notes.flatMap(note=>{
-   const start=Math.max(view.start,note.onsetFrame),end=Math.min(view.end,noteEnd(note));
-   if(end<=start)return [];
-   const x=(start-view.start)/(view.end-view.start)*width;
-   return [{start,end,x,y:14+(high-note.midi)/Math.max(1,high-low)*(rowHeight-26),width:Math.min(width-x,Math.max(1,(end-start)/(view.end-view.start)*width))}];
- });
+ const spacing=(rowHeight-26)/Math.max(1,high-low);
+ const notes:LaneNote[]=[];
+ for(const note of view.notes){
+   const span=noteSpan(note,view,width);
+   if(span)notes.push({...span,y:14+(high-note.midi)*spacing});
+ }
+ return notes;
+}
+
+function singlePitchDrums(row:GeometryRow,view:NoteView){
+ return laneTone(row)==='percussion'&&view.notes.every(note=>note.midi===view.notes[0]!.midi);
+}
+
+function laneBoxes(view:NoteView,width:number,rowHeight:number,strikes:boolean):ActiveNoteBox[]{
+ const height=strikes?6:rowHeight>=80?4:2;
+ return laneNoteGeometry(view,width,rowHeight).map(note=>({
+   ...note,height,y:(strikes?rowHeight/2:note.y)-height/2,
+ }));
 }
 
 export function laneActivityGeometry(rows:readonly GeometryRow[],previews:readonly NoteView[],width:number,scroll:number,rowHeight=ROW_HEIGHT,layout?:RowLayout,viewHeight=VIEW_HEIGHT):readonly ActiveNoteBox[]{
@@ -168,7 +198,7 @@ export function laneActivityGeometry(rows:readonly GeometryRow[],previews:readon
  for(let index=visible.first;index<visible.last;index++){
    const view=previews.find(view=>view.lane===rows[index]!.lane.key);if(!view)continue;
    const bounds=rowBounds(index,rowHeight,layout);
-   for(const note of laneNoteGeometry(view,width,bounds.height))result.push({...note,y:(laneTone(rows[index]!)==='percussion'?bounds.height/2-3:note.y)+bounds.top-scroll});
+   for(const note of laneBoxes(view,width,bounds.height,singlePitchDrums(rows[index]!,view)))result.push({...note,y:note.y+bounds.top-scroll});
  }
  return result;
 }

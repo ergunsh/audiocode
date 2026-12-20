@@ -5,7 +5,7 @@ import type {MusicalGrid} from '@/data/grid';
 import {TimelineNavigation} from '../arrangement/TimelineNavigation';
 import {Button} from '@/components/ui/button';
 import type {Arrangement} from '@/data/arrangement';
-import {noteEnd,noteViewport,projectNotes,type NoteView} from '@/data/notes';
+import {noteEnd,noteViewport,projectNotes,type Note,type NoteView} from '@/data/notes';
 import {pitchName} from '@/music/notes';
 import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
@@ -23,9 +23,12 @@ export function NoteDetail({model,lane,domains,transport,retry,navigation=true}:
 }
 function ReadyNotes({view,transport,grid,updating}:{view:NoteView;updating:boolean;transport:Transport;grid?:MusicalGrid}){
   const [inspectOpen,setInspectOpen]=useState(false);
-  const [selectedIndex,setSelected]=useState(0);
-  const selected=Math.min(selectedIndex,Math.max(0,view.notes.length-1));
-  const page=Math.floor(selected/10),note=view.notes[selected];
+  // Panning changes array indices, but must never transfer selection to another note.
+  const [selection,select]=useState<Note>();
+  const selected=selection?view.notes.findIndex(n=>n.sourceId===selection.sourceId&&n.occurrenceId===selection.occurrenceId):0;
+  const setSelected=(index:number)=>select(view.notes[index]);
+  const page=Math.max(0,Math.floor(selected/10)),note=view.notes[selected];
+  const hasRoll=!!view.notes.length||!view.unavailableSources.length;
   const missing=view.unavailableSources.length;
   const summary=<span className="detail-summary" role="status">
     {updating?'Loading notes for the expanded view…':view.notes.length
@@ -34,10 +37,9 @@ function ReadyNotes({view,transport,grid,updating}:{view:NoteView;updating:boole
     {missing>0&&view.notes.length>0&&` · ${missing} audio ${missing===1?'source has':'sources have'} no note data`}
   </span>;
   return <>
-    {!view.notes.length&&summary}
-    {!!view.notes.length&&<ReadOnlyRoll view={view} transport={transport} grid={grid} title="Piano roll"
-      selected={inspectOpen?selected:undefined} inspect={index=>{setSelected(index);setInspectOpen(true);}}/>}
-    {!!view.notes.length&&<details className="note-inspector" open={inspectOpen} onToggle={event=>setInspectOpen(event.currentTarget.open)}><summary title="Inspect timing, pitch and velocity"><span><ChevronRight/>Note details</span>{summary}</summary><div className="note-pager"><Button variant="ghost" size="sm" disabled={page===0} onClick={()=>setSelected(Math.max(0,(page-1)*10))}>Previous notes</Button><span>{page*10+1}–{Math.min(view.notes.length,(page+1)*10)} of {view.notes.length}</span><Button variant="ghost" size="sm" disabled={(page+1)*10>=view.notes.length} onClick={()=>setSelected(Math.min(view.notes.length-1,(page+1)*10))}>Next notes</Button></div>
+    {hasRoll&&<ReadOnlyRoll arrangement view={view} transport={transport} grid={grid} title="Piano roll"
+      selected={inspectOpen&&selected>=0?selected:undefined} inspect={index=>{setSelected(index);setInspectOpen(true);}}/>}
+    {!view.notes.length?summary:<details className="note-inspector" open={inspectOpen} onToggle={event=>setInspectOpen(event.currentTarget.open)}><summary title="Inspect timing, pitch and velocity"><span><ChevronRight/>Note details</span>{summary}</summary><div className="note-pager"><Button variant="ghost" size="sm" disabled={page===0} onClick={()=>setSelected(Math.max(0,(page-1)*10))}>Previous notes</Button><span>{page*10+1}–{Math.min(view.notes.length,(page+1)*10)} of {view.notes.length}</span><Button variant="ghost" size="sm" disabled={(page+1)*10>=view.notes.length} onClick={()=>setSelected(Math.min(view.notes.length-1,(page+1)*10))}>Next notes</Button></div>
       <div className="note-table-wrap"><table aria-label="Effective notes"><thead><tr><th>Pitch</th><th>Onset</th><th>Gate</th><th>Bar</th><th>Source</th></tr></thead><tbody>{view.notes.slice(page*10,(page+1)*10).map((item,index)=>{const absolute=page*10+index;return <tr key={JSON.stringify([item.sourceId,item.occurrenceId])} data-selected={absolute===selected}><td><Button variant="ghost" size="sm" aria-label={`Inspect ${pitchName(item.midi)} at ${seconds(item.onsetFrame,view.sampleRate)} seconds`} aria-pressed={absolute===selected} onClick={()=>setSelected(absolute)}>{pitchName(item.midi)} · {item.midi}</Button></td><td>{seconds(item.onsetFrame,view.sampleRate)} s</td><td>{seconds(noteEnd(item)-item.onsetFrame,view.sampleRate)} s</td><td>{(1+Number(item.onsetBars.numerator)/Number(item.onsetBars.denominator)).toFixed(3)}</td><td>{item.sourceId}</td></tr>;})}</tbody></table></div>
       {note&&<p className="note-identity">{note.occurrenceId} · {note.instrumentId} · {note.frequencyHz.toFixed(2)} Hz · velocity {note.velocity.toFixed(3)} · onset beat {note.onsetBeats.numerator}/{note.onsetBeats.denominator} · gate end beat {note.gateEndBeats.numerator}/{note.gateEndBeats.denominator}{note.sectionCutFrame!==null?` · section cut ${seconds(note.sectionCutFrame,view.sampleRate)} s`:''}</p>}
     </details>}

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeAll, expect, test, vi } from 'vitest';
+import { noteGeometry } from '../../music/notes';
 import { ArrangementView } from './ArrangementView';
 import { createDomains } from '../../state/domains';
 import { arrangementGeometry, hitRow, visibleRows, laneNoteGeometry, lanePitchGuides, laneActivityGeometry, rowLayout, rowBounds } from '../../music/arrangement';
@@ -132,6 +133,12 @@ test('lane preview clips the same native onset and section cut as detail without
  const base={sourceId:'p',occurrenceId:'p@0',instrumentId:'voice',midi:60,frequencyHz:261,velocity:1,onsetFrame:0,gateEndFrame:96000,sectionCutFrame:48000,onsetBeats:{numerator:'0',denominator:'1'},gateEndBeats:{numerator:'4',denominator:'1'},onsetBars:{numerator:'0',denominator:'1'}};
  const view={projectPath:'p',revision:'r',generation:1,lane:'p',start:24000,end:72000,sampleRate:48000,unavailableSources:[],notes:[base,{...base,occurrenceId:'p@1',onsetFrame:96000,gateEndFrame:120000,sectionCutFrame:null}]};
  expect(laneNoteGeometry(view,200)).toEqual([{start:24000,end:48000,x:0,y:23,width:100}]);
+ expect(noteGeometry(view,200,100,[60])).toMatchObject([{index:0,x:0,width:100}]);
+ const row={...arrangementGeometry(fixture())[0]!,id:'Drums'};
+ const drums={...view,lane:row.lane.key,notes:[base,{...base,occurrenceId:'p@2',midi:72}]};
+ const [low,high]=laneActivityGeometry([row],[drums],200,0);
+ expect(high!.y).toBeLessThan(low!.y);
+ expect(low).toMatchObject({x:0,width:100,start:24000,end:48000});
 });
 
 test('removed selection is announced and a shortened viewport is reconciled in preferences',async()=>{
@@ -223,4 +230,33 @@ test('tall timeline activity includes rows below the former fixed viewport',()=>
  const view={projectPath:'/song.ts',revision:'r',generation:1,lane:key('p12'),start:0,end:48000,sampleRate:48000,unavailableSources:[],notes:[{midi:60,onsetFrame:0,gateEndFrame:48000,sectionCutFrame:null}]} as unknown as import('../../data/notes').NoteView;
  expect(laneActivityGeometry(rows,[view],600,0)).toHaveLength(0);
  expect(laneActivityGeometry(rows,[view],600,0,44,undefined,700)).toHaveLength(1);
+});
+
+test('the first visible song part is also the part requested by the note loader',()=>{
+ const domains=createDomains();
+ domains.arrangement.set({status:'ready',value:fixture()});
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as unknown as Transport;
+ const song={labels:new Map([[key('p2'),'Keys']]),select:vi.fn()};
+ render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()} song={song}/>);
+ expect(screen.getByRole('button',{name:'Select Keys'})).toHaveAttribute('aria-pressed','true');
+ expect(domains.preferences.getSnapshot().projects['/song.ts']?.selection).toBe(key('p2'));
+});
+
+test('pinching and panning inside an empty roll move the shared time window exactly once',async()=>{
+ const domains=createDomains();
+ domains.arrangement.set({status:'ready',value:fixture()});
+ const lane=key('p0');
+ domains.notes.set({status:'ready',value:{projectPath:'/song.ts',revision:'r',generation:1,lane,start:0,end:480000,sampleRate:48000,unavailableSources:[],notes:[]}});
+ domains.setPreferences({projects:{'/song.ts':{selection:lane,start:0,end:480000}}});
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:false}),currentTime:()=>1,seek:vi.fn()} as unknown as Transport;
+ const {container}=render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+ const roll=container.querySelector('.note-detail .score-window')!;
+ vi.spyOn(roll,'getBoundingClientRect').mockReturnValue({left:100,width:600} as DOMRect);
+ const range=()=>domains.preferences.getSnapshot().projects['/song.ts'];
+ fireEvent.wheel(roll,{metaKey:true,deltaY:-Math.log(2)*100,clientX:250});
+ await vi.waitFor(()=>expect(range()).toEqual({selection:lane,start:60000,end:300000}));
+ expect(roll.querySelector('.score-track')).toHaveStyle({width:'100%'});
+ fireEvent.wheel(roll,{deltaX:150});
+ await vi.waitFor(()=>expect(range()).toEqual({selection:lane,start:120000,end:360000}));
+ expect(transport.seek).not.toHaveBeenCalled();
 });
