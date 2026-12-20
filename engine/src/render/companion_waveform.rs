@@ -292,7 +292,7 @@ mod tests {
         ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("tests/fixtures/{fixture}.ir.json"));
-            let (project, _, hash) = crate::ir::load::load_prepared_project(&path).unwrap();
+            let (project, hash) = crate::ir::load::load_companion_project(&path).unwrap();
             for rate in [44100, 48000, 96000] {
                 let profile = engine_profile_hash(&engine_profile().unwrap()).unwrap();
                 let mut cache = CacheContext::new(&root, &project.schema_version, &profile);
@@ -353,7 +353,7 @@ mod tests {
     fn companion_waveform_rejects_forged_identity_and_unbounded_ranges() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silent-project.ir.json");
-        let (project, _, hash) = crate::ir::load::load_prepared_project(&path).unwrap();
+        let (project, hash) = crate::ir::load::load_companion_project(&path).unwrap();
         let root = std::env::temp_dir();
         let request = || WaveformQuery {
             version: "companion-waveform-v1".into(),

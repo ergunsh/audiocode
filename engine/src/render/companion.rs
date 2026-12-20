@@ -259,8 +259,7 @@ mod tests {
     fn fixture(name: &str) -> (ProjectIr, String) {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("tests/fixtures/{name}.ir.json"));
-        let (project, _, hash) = crate::ir::load::load_prepared_project(&path).unwrap();
-        (project, hash)
+        crate::ir::load::load_companion_project(&path).unwrap()
     }
 
     fn query(project: &ProjectIr, hash: &str, rate: u32) -> NoteQuery {

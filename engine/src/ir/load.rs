@@ -4,7 +4,9 @@
 use super::canonical::project_digest;
 use super::types::ProjectIr;
 use super::validate::validate_project;
+use crate::audio::playback_cache::InputBudget;
 use crate::error::Result;
+use crate::render::preparation;
 use serde::Deserialize;
 use serde_json::Value;
 use std::fs;
@@ -16,17 +18,25 @@ pub(crate) fn load_project(path: &Path) -> Result<(ProjectIr, Value, String)> {
     decode_project(&bytes)
 }
 
-pub(crate) fn load_prepared_project(path: &Path) -> Result<(ProjectIr, Value, String)> {
-    load_bounded_project(path, None)
+pub(crate) fn load_companion_project(path: &Path) -> Result<(ProjectIr, String)> {
+    let bytes = read_bounded(path, None)?;
+    let mut snapshot = preparation::preflight_companion_json(&bytes)?;
+    let (project, _, hash) = decode_project(&bytes)?;
+    snapshot.reserve(preparation::source_event_bytes(&project)?)?;
+    Ok((project, hash))
 }
 
-pub(crate) fn load_bounded_project(
+pub(crate) fn load_live_project(
     path: &Path,
-    budget: Option<crate::audio::playback_cache::InputBudget>,
+    budget: InputBudget,
 ) -> Result<(ProjectIr, Value, String)> {
-    let limit = budget.map_or(crate::render::preparation::DEFAULT_PLAN_BYTES, |b| {
-        b.available()
-    });
+    let bytes = read_bounded(path, Some(budget))?;
+    preparation::preflight_json(&bytes, Some(budget))?;
+    decode_project(&bytes)
+}
+
+fn read_bounded(path: &Path, budget: Option<InputBudget>) -> Result<Vec<u8>> {
+    let limit = budget.map_or(preparation::DEFAULT_PLAN_BYTES, InputBudget::available);
     let file = fs::File::open(path)?;
     if let Some(budget) = budget {
         budget.check(usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX))?;
@@ -38,11 +48,10 @@ pub(crate) fn load_bounded_project(
     } else if bytes.len() > limit {
         return Err(crate::error::EngineError::new(
             "RESOURCE_LIMIT",
-            "Interactive IR input exceeds 64 MiB",
+            "Companion IR input exceeds 64 MiB",
         ));
     }
-    crate::render::preparation::preflight_json(&bytes, budget)?;
-    decode_project(&bytes)
+    Ok(bytes)
 }
 
 pub(crate) fn decode_project(bytes: &[u8]) -> Result<(ProjectIr, Value, String)> {

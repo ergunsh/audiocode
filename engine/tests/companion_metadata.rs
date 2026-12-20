@@ -6,8 +6,34 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
+    path::Path,
     process::{Command, Stdio},
 };
+
+fn read_pages(root: &Path, ir: &Path, lines: &str) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_audio-engine"))
+        .current_dir(root)
+        .arg("companion-metadata")
+        .arg("--ir")
+        .arg(ir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(lines.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>()
+}
 
 #[test]
 fn companion_query_cli_is_revision_bound_read_only_and_bounded() {
@@ -91,30 +117,7 @@ fn companion_query_cli_is_revision_bound_read_only_and_bounded() {
     assert_eq!(failure["error"]["code"], "RESOURCE_LIMIT");
     // The persistent reader must have the same strict query semantics and
     // output as the three one-shot commands, without preparing the audio.
-    let burst = |lines: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_audio-engine"))
-            .current_dir(&root)
-            .arg("companion-metadata")
-            .arg("--ir")
-            .arg(&ir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(lines.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success());
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>()
-    };
+    let burst = |lines: &str| read_pages(&root, &ir, lines);
     let pages = burst(&format!(
         "{request}\n{timeline}\n{grid}\n{stale}\n{{\"version\":\"companion-waveform-v1\"}}\n{{\n{request}\n"
     ));
@@ -133,5 +136,53 @@ fn companion_query_cli_is_revision_bound_read_only_and_bounded() {
     }
     assert_eq!(fs::read(&ir).unwrap(), original);
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn companion_reads_dense_arrangement_even_when_json_outweighs_the_snapshot() {
+    // Each event has three nested objects. 16k triggers exceed the default
+    // 64 MiB JSON reservation even though the typed events easily fit.
+    let mut score: Value =
+        serde_json::from_slice(&fs::read(fixture_path("arrangement-sections.ir.json")).unwrap())
+            .unwrap();
+    let events = score["patterns"]["arrangement-drums"]["events"]
+        .as_array_mut()
+        .unwrap();
+    let mut event = events[0].clone();
+    events.clear();
+    for index in 0..16384 {
+        event["id"] = json!(format!("hit-{index}"));
+        event["occurrenceIndex"] = json!(index);
+        event["onset"]["numerator"] = json!(index.to_string());
+        events.push(event.clone());
+    }
+    let section = &mut score["sections"]["verse"];
+    section["lengthBeats"]["numerator"] = json!("16384");
+    for key in ["cycleBeats", "durationBeats"] {
+        section["sources"][0][key]["numerator"] = json!("16384");
+    }
+    score["standalone"]["arrangement"]["durationBeats"]["numerator"] = json!("32768");
+    let root = temp_root("companion-dense");
+    let ir = root.join("score.json");
+    fs::write(&ir, serde_json::to_vec(&score).unwrap()).unwrap();
+    drop(score);
+    let hash = build(BuildCommand {
+        ir_path: ir.clone(),
+    })
+    .unwrap()
+    .project_hash;
+    let timeline = json!({"version":"companion-timeline-v1","projectHash":hash,
+        "sampleRate":48000,"startFrame":0,"endFrame":96000,"offset":0,"limit":512});
+    let notes = json!({"version":"companion-notes-v1","projectHash":hash,"sourceId":"arrangement-drums",
+        "sampleRate":48000,"startFrame":0,"endFrame":96000,"offset":0,"limit":2});
+    let grid = json!({"version":"companion-grid-v1","projectHash":hash,
+        "sampleRate":48000,"startFrame":0,"endFrame":96000});
+    let pages = read_pages(&root, &ir, &format!("{timeline}\n{grid}\n{notes}\n"));
+    assert_eq!(pages.len(), 3, "{pages:?}");
+    assert_eq!(pages[0]["spans"][0]["id"], "verse");
+    assert_eq!(pages[1]["bars"][0]["startFrame"], 0);
+    assert_eq!(pages[2]["notes"][0]["onsetFrame"], 0);
+    assert_eq!(pages[2]["nextOffset"], 2);
     fs::remove_dir_all(root).unwrap();
 }

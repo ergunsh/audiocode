@@ -173,8 +173,7 @@ mod tests {
     fn fixture() -> (ProjectIr, String) {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/musical-clock-project.ir.json");
-        let (project, _, hash) = crate::ir::load::load_prepared_project(&path).unwrap();
-        (project, hash)
+        crate::ir::load::load_companion_project(&path).unwrap()
     }
     fn query(hash: &str, rate: u32, start: u64, end: u64) -> GridQuery {
         GridQuery {
@@ -271,7 +270,7 @@ mod tests {
     fn companion_grid_preserves_eighth_note_meter_and_rounds_once() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/companion-grid-odd-meter.ir.json");
-        let (project, _, hash) = crate::ir::load::load_prepared_project(&path).unwrap();
+        let (project, hash) = crate::ir::load::load_companion_project(&path).unwrap();
         // SDK: 97 BPM, 7/8; each notated beat lasts exactly 30/97 seconds.
         // Independent integer nearest-even reference, not another tempo map.
         let rounded = |n: u64| {

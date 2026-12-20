@@ -234,18 +234,46 @@ pub(crate) fn flattened_voice_configuration_bytes(
     .0)
 }
 
-/// Count the same reservation directly from JSON tokens before allocating the
-/// Value tree or typed IR. Only the JSON parser's bounded string scratch and
-/// recursion stack are needed; an oversized array cannot allocate its contents.
 pub(crate) fn preflight_json(
     bytes: &[u8],
     budget: Option<crate::audio::playback_cache::InputBudget>,
 ) -> Result<()> {
+    scan_json(bytes, JsonReader::Full(budget)).map(|_| ())
+}
+
+// The native metadata worker discards the JSON tree after opening a revision.
+// Bound temporary decoding at the default native session size. The file,
+// retained snapshot and note expansion each keep their own 64 MiB limit.
+const COMPANION_JSON_BYTES: usize = 256 * 1024 * 1024;
+
+pub(crate) fn preflight_companion_json(bytes: &[u8]) -> Result<PlanReservation> {
+    let mut snapshot = PlanReservation::default();
+    snapshot.reserve(scan_json(bytes, JsonReader::Companion)?)?;
+    Ok(snapshot)
+}
+
+enum JsonReader {
+    Full(Option<crate::audio::playback_cache::InputBudget>),
+    Companion,
+}
+
+/// Check the full tree before allocation. For a Companion snapshot only,
+/// return the reservation excluding the contents of patterns.<id>.events.
+/// The caller charges those separately using the typed event representation.
+fn scan_json(bytes: &[u8], reader: JsonReader) -> Result<usize> {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
-    // The temporary JSON tree is sized before allocation. The retained
-    // configuration is charged separately once event arrays are consumed.
+    #[derive(Clone, Copy)]
+    enum Field {
+        Project,
+        Patterns,
+        Pattern,
+        Events,
+        Other,
+    }
     struct JsonReservation {
         bytes: usize,
+        event_bytes: usize,
+        limit: usize,
         budget: Option<crate::audio::playback_cache::InputBudget>,
     }
     impl JsonReservation {
@@ -253,12 +281,15 @@ pub(crate) fn preflight_json(
             let next = add(self.bytes, bytes)?;
             if let Some(budget) = self.budget {
                 budget.check(next)?;
-            } else if next > DEFAULT_PLAN_BYTES {
+            } else if next > self.limit {
                 return Err(EngineError {
-                    message: "IR JSON reservation exceeds 64 MiB".into(),
+                    message: format!(
+                        "IR JSON reservation exceeds {} MiB",
+                        self.limit / (1024 * 1024)
+                    ),
                     details: Some(serde_json::json!({
                         "reason": "prepared-json-limit", "reservedBytes": self.bytes,
-                        "requestedBytes": bytes, "limitBytes": DEFAULT_PLAN_BYTES,
+                        "requestedBytes": bytes, "limitBytes": self.limit,
                     })),
                     ..limit()
                 });
@@ -270,7 +301,8 @@ pub(crate) fn preflight_json(
     struct Sizer<'a> {
         reservation: &'a mut JsonReservation,
         exhausted: &'a mut Option<EngineError>,
-        key: bool,
+        field: Field,
+        key: Option<&'a mut Field>,
     }
     impl Sizer<'_> {
         fn charge<E: serde::de::Error>(
@@ -292,8 +324,8 @@ pub(crate) fn preflight_json(
             mut self,
             deserializer: D,
         ) -> std::result::Result<(), D::Error> {
-            self.charge(Ok(if self.key { 128 } else { 256 }))?;
-            if self.key {
+            self.charge(Ok(if self.key.is_some() { 128 } else { 256 }))?;
+            if self.key.is_some() {
                 deserializer.deserialize_str(self)
             } else {
                 deserializer.deserialize_any(self)
@@ -321,47 +353,76 @@ pub(crate) fn preflight_json(
             Ok(())
         }
         fn visit_str<E: serde::de::Error>(mut self, value: &str) -> std::result::Result<(), E> {
-            self.charge(multiply(value.len(), 2))
+            self.charge(multiply(value.len(), 2))?;
+            if let Some(key) = self.key {
+                *key = match (self.field, value) {
+                    (Field::Project, "patterns") => Field::Patterns,
+                    (Field::Patterns, _) => Field::Pattern,
+                    (Field::Pattern, "events") => Field::Events,
+                    _ => Field::Other,
+                };
+            }
+            Ok(())
         }
         fn visit_seq<A: SeqAccess<'de>>(
             self,
             mut sequence: A,
         ) -> std::result::Result<(), A::Error> {
+            let before = self.reservation.bytes;
             while sequence
                 .next_element_seed(Sizer {
                     reservation: self.reservation,
                     exhausted: self.exhausted,
-                    key: false,
+                    field: Field::Other,
+                    key: None,
                 })?
                 .is_some()
             {}
+            if matches!(self.field, Field::Events) {
+                // Array children always reset to Other, so the ranges are
+                // disjoint and their sum cannot exceed the checked total.
+                self.reservation.event_bytes += self.reservation.bytes - before;
+            }
             Ok(())
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+            let mut field = Field::Other;
             while map
                 .next_key_seed(Sizer {
                     reservation: self.reservation,
                     exhausted: self.exhausted,
-                    key: true,
+                    field: self.field,
+                    key: Some(&mut field),
                 })?
                 .is_some()
             {
                 map.next_value_seed(Sizer {
                     reservation: self.reservation,
                     exhausted: self.exhausted,
-                    key: false,
+                    field,
+                    key: None,
                 })?;
             }
             Ok(())
         }
     }
-    let mut reservation = JsonReservation { bytes: 0, budget };
+    let (field, limit, budget) = match reader {
+        JsonReader::Full(budget) => (Field::Other, DEFAULT_PLAN_BYTES, budget),
+        JsonReader::Companion => (Field::Project, COMPANION_JSON_BYTES, None),
+    };
+    let mut reservation = JsonReservation {
+        bytes: 0,
+        event_bytes: 0,
+        limit,
+        budget,
+    };
     let mut exhausted = None;
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let result = Sizer {
         reservation: &mut reservation,
         exhausted: &mut exhausted,
-        key: false,
+        field,
+        key: None,
     }
     .deserialize(&mut deserializer);
     if let Some(error) = exhausted {
@@ -369,7 +430,7 @@ pub(crate) fn preflight_json(
     }
     result?;
     deserializer.end()?;
-    Ok(())
+    Ok(reservation.bytes - reservation.event_bytes)
 }
 
 #[cfg(test)]
@@ -398,6 +459,47 @@ mod tests {
         plan.set_state(7 * mib).unwrap();
         plan.reserve(mib).unwrap();
         assert!(plan.reserve(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn companion_preflight_separates_only_pattern_event_contents() {
+        let score = serde_json::json!({
+            "patterns": {
+                "one": {"events": [{"parameters": {"values": {"events": [1, 2]}}}]},
+                "two": {"events": [1, 2, 3]},
+            },
+            "other": {"patterns": {"three": {"events": [4, 5]}}},
+            "events": [6],
+        });
+        let mut retained = score.clone();
+        retained["patterns"]["one"]["events"] = serde_json::json!([]);
+        retained["patterns"]["two"]["events"] = serde_json::json!([]);
+        let bytes = serde_json::to_vec(&score).unwrap();
+        let snapshot = preflight_companion_json(&bytes).unwrap();
+        assert_eq!(snapshot.bytes(), value_bytes(&retained).unwrap());
+        assert_eq!(
+            scan_json(&bytes, JsonReader::Full(None)).unwrap(),
+            value_bytes(&score).unwrap()
+        );
+
+        let oversized = format!(
+            r#"{{"events":[{}0]}}"#,
+            "0,".repeat(DEFAULT_PLAN_BYTES / 256)
+        );
+        let error = preflight_companion_json(oversized.as_bytes())
+            .err()
+            .unwrap();
+        assert_eq!(error.details.unwrap()["reason"], "prepared-plan-limit");
+        let oversized = format!(
+            r#"{{"patterns":{{"one":{{"events":[{}0]}}}}}}"#,
+            "0,".repeat(COMPANION_JSON_BYTES / 256)
+        );
+        let error = preflight_companion_json(oversized.as_bytes())
+            .err()
+            .unwrap();
+        let details = error.details.unwrap();
+        assert_eq!(details["reason"], "prepared-json-limit");
+        assert_eq!(details["limitBytes"], COMPANION_JSON_BYTES);
     }
 
     #[test]

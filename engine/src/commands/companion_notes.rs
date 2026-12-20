@@ -1,6 +1,6 @@
 //! Internal bounded companion queries. Waveforms prepare source PCM; no public SDK API.
 use crate::error::{EngineError, Result};
-use crate::ir::load::load_prepared_project;
+use crate::ir::load::load_companion_project;
 use crate::ir::types::ProjectIr;
 use crate::render::engine::companion::notes;
 use crate::render::engine::companion_grid::grid;
@@ -37,7 +37,7 @@ fn query<Q: DeserializeOwned, T: Serialize>(
         ));
     }
     let options: Q = serde_json::from_slice(&bytes)?;
-    let (project, _, hash) = load_prepared_project(&command.ir_path)?;
+    let (project, hash) = load_companion_project(&command.ir_path)?;
     let output = serde_json::to_value(execute(&project, &hash, options)?)?;
     encode(&output)?;
     Ok(output)
@@ -100,7 +100,7 @@ fn send(output: &mut impl Write, response: Result<Vec<u8>>) -> Result<()> {
 pub(crate) fn serve(path: &Path) -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
-    let (project, _, hash) = match load_prepared_project(path) {
+    let (project, hash) = match load_companion_project(path) {
         Ok(snapshot) => snapshot,
         Err(error) => return send(&mut output, Err(error)),
     };
