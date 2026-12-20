@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AudioCodeError, arrange, audioClip, bars, beats, bipolar, bpm, bus, compressor, control, dB, dbfs, dbtp, delayFx, distortion, env, eq, hz, instrument, kick808, limiter, master, ms, norm, notes, project, q, ratio, reverb, s, sample, sec, section, send, sine, standalone, subtractive } from "../packages/sdk/src/index.js";
-import { compileProjectIr, type LockfileData } from "../packages/sdk/src/ir.js";
+import { AudioCodeError, arrange, audioClip, bank, bars, beats, bipolar, bpm, bus, compressor, control, dB, dbfs, dbtp, delayFx, distortion, env, eq, hz, instrument, kick808, limiter, master, ms, norm, notes, project, q, ratio, reverb, s, sample, sec, section, send, sine, standalone, subtractive } from "../packages/sdk/src/index.js";
+import { compilerProvenance } from "../packages/sdk/src/compiler-provenance.js";
+import { compileProjectIr, PatternCache, type LockfileData } from "../packages/sdk/src/ir.js";
 import { meterMap, tempoMap } from "../packages/sdk/src/musical-time.js";
 import { rational } from "../packages/sdk/src/rational.js";
 
@@ -981,4 +982,29 @@ test("musical clock applies millisecond offsets across tempo changes", () => {
   // reaches beat 8, outside this half-open two-cycle query.
   // The preceding cycle is pulled into the query at beat 1 by the same shift.
   assert.deepEqual(source.layerEvents(0,120,{tempoMap:clock,meterMap:meterMap([{at:beats(0),numerator:4,denominator:4}]),origin:rational(0)})[1]!.onsetBeats,rational(9,2));
+});
+
+test("Canvas pattern reuse preserves current instruments, timing, note identities and provenance", () => {
+  const cache = new PatternCache();
+  const build = (tune: number, gain: number, tempo: number, seed: number, pitch: string) => {
+    const voice = kick808({ tune: hz(tune) }).id("voice");
+    const kit = bank({ hi: voice, lo: kick808().id("second") });
+    const layers = [
+      notes([pitch], { duration: beats(1) }).sound(voice).id("melody").gain(dB(gain)),
+      s(kit).pattern("x:hi x:lo").nudge(ms(4)).humanize({ velocity: norm(.2), seed }).id("beat"),
+    ];
+    const arrangement = arrange(section("verse", { length: bars(2), layers }));
+    const song = project({ arrangement, tempo: bpm(tempo), master: master({ input: bus({ id: "main", input: arrangement }) }) });
+    const actual = compileProjectIr(song, undefined, undefined, undefined, cache);
+    const fresh = compileProjectIr(song);
+    assert.deepEqual(actual, fresh);
+    assert.deepEqual(compilerProvenance(actual), compilerProvenance(fresh));
+    return actual.ir.patterns;
+  };
+  const initial = build(48, -1, 120, 11, "C4");
+  const changed = build(62, -3, 120, 11, "C4");
+  assert.ok(Object.values(initial).some(pattern => changed[pattern.id] === pattern));
+  build(62, -3, 133, 11, "C4");
+  build(62, -3, 133, 12, "D4");
+  build(48, -1, 120, 11, "C4");
 });

@@ -9,6 +9,7 @@ import { prepareProject, type EffectPreview } from "../runtime.js";
 import { AudioCodeError } from "../units.js";
 import { discoverWatchFiles } from "./dependencies.js";
 import { PreparedProjects } from "./prepared-projects.js";
+import { PatternCache } from "../ir.js";
 import { stripTypeScriptTypes } from "node:module";
 
 interface ChildRequest {
@@ -22,6 +23,7 @@ interface ChildRequest {
 // always start another process, including for changes in imported modules.
 let loaded: Awaited<ReturnType<typeof resolveProject>> | undefined;
 const variants = new PreparedProjects();
+const patterns = new PatternCache();
 let direct: EffectPreview | undefined;
 async function evaluate({projectPath, watchRoots, preview, publishSource}: ChildRequest) {
   const startedAt = Date.now();
@@ -43,7 +45,7 @@ async function evaluate({projectPath, watchRoots, preview, publishSource}: Child
   const result = preview && direct && canvas && validValues(canvas.controls,preview)
     ? await direct(preview,publish)
     : await prepareProject(preview ? resolveCanvas(source,preview).project : source.project, publish,
-        binding ? {...binding,save: fn => {direct=fn;}} : undefined);
+        binding ? {...binding,save: fn => {direct=fn;}} : undefined, canvas ? patterns : undefined);
   const watchFiles = await discoverWatchFiles(path, result.prepared.projectRoot,
     result.prepared.artifactRoot, watchRoots);
   const value = {path, ...(canvas && {canvas}), ...(source.songTitle && {songTitle: source.songTitle}),

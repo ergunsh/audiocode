@@ -96,6 +96,8 @@ enum Command {
         application_frame: Option<usize>,
         #[serde(default)]
         preview_notes: bool,
+        #[serde(default)]
+        responsive_canvas: bool,
     },
     NormalizeRange {
         protocol: String,
@@ -887,6 +889,16 @@ impl SourceSession {
         request_id: &str,
         cancelled: &Mutex<BTreeSet<String>>,
     ) -> Result<()> {
+        self.seek_with_history(target, self.sample_rate as usize / 4, request_id, cancelled)
+    }
+
+    fn seek_with_history(
+        &mut self,
+        target: usize,
+        history: usize,
+        request_id: &str,
+        cancelled: &Mutex<BTreeSet<String>>,
+    ) -> Result<()> {
         if target > self.duration_frames {
             return Err(EngineError::new(
                 "INVALID_TIME_RANGE",
@@ -895,7 +907,7 @@ impl SourceSession {
         }
         self.initialization = None;
         if target != self.cursor {
-            let anchor = target.saturating_sub(self.sample_rate as usize / 4);
+            let anchor = target.saturating_sub(history);
             let source_anchor = anchor.min(self.source_processing_end_frames);
             let identity = json!({
                 "kind":"interactive-take", "version":"3", "policy":INTERACTIVE_POLICY,
@@ -988,6 +1000,7 @@ impl SourceSession {
                 }
                 (
                     RouteSourceBlock {
+                        sparse_patterns: true,
                         sum: block,
                         playable_taps: BTreeMap::new(),
                         clip_taps: BTreeMap::new(),
@@ -1014,6 +1027,7 @@ impl SourceSession {
                 )?;
                 (
                     RouteSourceBlock {
+                        sparse_patterns: true,
                         sum: sources.sum,
                         playable_taps: sources.playable_taps,
                         clip_taps: sources.clip_taps,
@@ -1036,6 +1050,7 @@ impl SourceSession {
                 } = session.advance_with_source_gains(frames, &self.source_gains, retain_taps)?;
                 (
                     RouteSourceBlock {
+                        sparse_patterns: true,
                         sum,
                         playable_taps,
                         clip_taps,
@@ -1177,6 +1192,7 @@ impl SourceSession {
             } else {
                 (
                     RouteSourceBlock {
+                        sparse_patterns: true,
                         sum: empty_block(self.sample_rate, 0),
                         playable_taps: BTreeMap::new(),
                         clip_taps: BTreeMap::new(),
@@ -1492,13 +1508,18 @@ pub fn run_stdio() -> Result<()> {
                     generation,
                     application_frame,
                     preview_notes,
+                    responsive_canvas,
                 } => {
                     let result = check_protocol(&protocol).and_then(|()| {
                         preparation.apply(
                             &mut session,
                             generation,
                             application_frame,
-                            preview_notes,
+                            match (preview_notes, responsive_canvas) {
+                                (true, true) => revision::EditMode::ResponsiveCanvas,
+                                (true, false) => revision::EditMode::Canvas,
+                                (false, _) => revision::EditMode::Source,
+                            },
                             &request_id,
                             &worker_cancelled,
                         )

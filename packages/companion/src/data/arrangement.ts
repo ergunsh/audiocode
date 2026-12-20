@@ -1,4 +1,5 @@
 import {validateGrid,type GridState} from './grid';
+import type { Transport } from "../transport/scheduler.js";
 import type { Domains } from '../state/domains';
 export type IdentityOrigin = {readonly kind:"authored"|"derived";readonly authoredId:string}|{readonly kind:"generated"|"implicit"};
 export interface PartNode {readonly rootId?:string;readonly rootOrigins?:readonly IdentityOrigin[];readonly origins:readonly IdentityOrigin[];readonly key:string;readonly kind:'master'|'bus'|'pattern'|'clip'|'graph';readonly id:string;readonly audiblePath:boolean;readonly directToMaster:boolean}
@@ -31,7 +32,7 @@ export function validateTimeline(value:unknown,hash:string,rate:number,offset:nu
 }
 
 /** One data owner per selected session, independent of React mounts. */
-export function startArrangementLoader(domains:Domains,basePath:string) {
+export function startArrangementLoader(domains:Domains,basePath:string,transport?: Pick<Transport,"getSnapshot"|"subscribe">) {
   let controller:AbortController|undefined,key='',closed=false;
   async function load(force=false) {
     const source=domains.authored.getSnapshot();
@@ -53,6 +54,32 @@ export function startArrangementLoader(domains:Domains,basePath:string) {
       }
     };
     try{
+      // Give playback priority over a complete parts/timeline/grid projection.
+      // During a gesture only the settled revision needs a new visual model.
+      // An interrupted handoff must not strand the arrangement in loading.
+      if (!force && source.canvas && transport?.getSnapshot().playing) {
+        await new Promise<void>(resolve => {
+          const finish = () => {
+            clearTimeout(timer);
+            unsubscribe();
+            request.signal.removeEventListener('abort',finish);
+            resolve();
+          };
+          let timer = setTimeout(finish, 1000);
+          let settled = false;
+          const ready = () => {
+            const playback = transport.getSnapshot();
+            if (settled || (playback.playing && playback.revision !== source.revision)) return;
+            settled = true;
+            clearTimeout(timer);
+            timer = setTimeout(finish, playback.playing ? 180 : 0);
+          };
+          const unsubscribe = transport.subscribe(ready);
+          request.signal.addEventListener('abort',finish,{once:true});
+          ready();
+        });
+        request.signal.throwIfAborted();
+      }
       const parts=validateParts((await query('parts',{})).parts,source.projectHash);
       const durationFrames=Math.round(source.durationSeconds*source.sampleRate);
       if(!Number.isSafeInteger(durationFrames)||durationFrames<=0)throw invalid();

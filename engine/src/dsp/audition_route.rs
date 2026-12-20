@@ -24,6 +24,7 @@ const DUCK_STATE_BYTES_BOUND: usize = 8 * 1024;
 const WIDTH_STATE_BYTES_BOUND: usize = 4 * 1024;
 
 pub(crate) struct RouteSourceBlock {
+    pub(crate) sparse_patterns: bool,
     pub(crate) sum: DecodedAudio,
     pub(crate) playable_taps: BTreeMap<String, DecodedAudio>,
     pub(crate) clip_taps: BTreeMap<String, DecodedAudio>,
@@ -967,6 +968,34 @@ impl RetainedAuditionRoute {
         audible: &BTreeSet<MixTarget>,
         reservation: Option<&mut crate::render::preparation::PlanReservation>,
     ) -> Result<()> {
+        // Check the schedule once. A missing pattern in a sparse block
+        // then means silence, even when the tap feeds a ducking detector.
+        let validate = |patterns: &[String]| -> Result<()> {
+            for id in patterns {
+                if !targets.contains(&MixTarget {
+                    kind: MixKind::Pattern,
+                    id: id.clone(),
+                }) {
+                    return Err(EngineError::new(
+                        "INVALID_ROUTE",
+                        format!("missing pattern tap: {id}"),
+                    ));
+                }
+            }
+            Ok(())
+        };
+        for node in &self.nodes {
+            for input in &node.inputs {
+                if let RouteInputSource::Playable(ids) = &input.source {
+                    validate(ids)?;
+                }
+            }
+            if let Some(duck) = &node.duck
+                && let RouteDuckDetector::Patterns(ids) = &duck.detector
+            {
+                validate(ids)?;
+            }
+        }
         let count: usize = self
             .nodes
             .iter()
@@ -1204,7 +1233,7 @@ impl RetainedAuditionRoute {
                                 for pattern in patterns {
                                     if let Some(tap) = source.playable_taps.get(pattern) {
                                         sum_padded(audio, tap)?;
-                                    } else if source_has_frames {
+                                    } else if source_has_frames && !source.sparse_patterns {
                                         return Err(EngineError::new(
                                             "SESSION_DISCONTINUITY",
                                             format!(
@@ -1291,7 +1320,7 @@ impl RetainedAuditionRoute {
                             for pattern in patterns {
                                 if let Some(tap) = source.playable_taps.get(pattern) {
                                     sum_padded(detector, tap)?;
-                                } else if source_has_frames {
+                                } else if source_has_frames && !source.sparse_patterns {
                                     return Err(EngineError::new(
                                         "SESSION_DISCONTINUITY",
                                         format!(
@@ -1368,6 +1397,7 @@ mod lifecycle_tests {
             ],
         };
         RouteSourceBlock {
+            sparse_patterns: false,
             sum: audio.clone(),
             playable_taps: project
                 .patterns

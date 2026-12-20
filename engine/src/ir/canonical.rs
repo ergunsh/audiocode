@@ -2,35 +2,14 @@
 //! `serde_json::Value`; no dependency on the rest of the IR module or on any
 //! other part of the crate, so this is a leaf usable from anywhere.
 
-use crate::error::{EngineError, Result};
-use serde_json::{Map, Value};
+use crate::error::Result;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub(crate) fn canonical_json(value: &Value) -> Result<String> {
-    fn normalize(value: &Value) -> Result<Value> {
-        Ok(match value {
-            Value::Object(object) => {
-                let mut sorted = Map::new();
-                let mut keys = object.keys().collect::<Vec<_>>();
-                keys.sort();
-                for key in keys {
-                    sorted.insert(key.clone(), normalize(&object[key])?);
-                }
-                Value::Object(sorted)
-            }
-            Value::Array(values) => {
-                Value::Array(values.iter().map(normalize).collect::<Result<Vec<_>>>()?)
-            }
-            Value::Number(number) => {
-                if number.as_f64().is_some_and(|v| !v.is_finite()) {
-                    return Err(EngineError::new("INVALID_IR", "non-finite JSON number"));
-                }
-                value.clone()
-            }
-            _ => value.clone(),
-        })
-    }
-    Ok(serde_json::to_string(&normalize(value)?)?)
+    // serde_json::Value already owns ordered maps and only finite numbers.
+    // Share the same representation as project_digest without a sorted clone.
+    Ok(serde_json::to_string(value)?)
 }
 
 pub(crate) fn sha256_prefixed(bytes: &[u8]) -> String {
@@ -63,6 +42,10 @@ mod tests {
             r#"{"z":[{"λ":"music\n","a":-0.0},1.0e-8,17,null],"b":true,"a":"é"}"#,
         )
         .unwrap();
+        assert_eq!(
+            canonical_json(&value).unwrap(),
+            r#"{"a":"é","b":true,"z":[{"a":-0.0,"λ":"music\n"},1e-8,17,null]}"#
+        );
         assert_eq!(
             project_digest(&value).unwrap(),
             sha256_prefixed(canonical_json(&value).unwrap().as_bytes())

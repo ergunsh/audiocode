@@ -17,7 +17,7 @@ import { Instrument } from "./instruments.js";
 import { PlayablePattern } from "./playable.js";
 import { Bus, duckSpec, sendSpec } from "./mix.js";
 import type { LockfileData, ProjectIR } from "./ir.js";
-import { canonicalStringify, compileProjectIr, stableStringify } from "./ir.js";
+import { canonicalStringify, compileProjectIr, stableStringify, type PatternCache } from "./ir.js";
 import { AudioCodeError, sec } from "./units.js";
 
 const execFileAsync = promisify(execFile);
@@ -377,7 +377,7 @@ async function lockfile(project: AudioProject, ctx: Required<ProjectExecutionCon
 
 export const nativeEnginePath = resolveNativeEngine;
 
-async function materializeIr(project: AudioProject, forPlayback = false): Promise<{ ir: ProjectIR; canonicalJson: string; projectHash: string; irPath: string; provenance: CompilerProvenance; ctx: Required<ProjectExecutionContext> }> {
+async function materializeIr(project: AudioProject, forPlayback = false, cache?: PatternCache): Promise<{ ir: ProjectIR; canonicalJson: string; projectHash: string; irPath: string; provenance: CompilerProvenance; ctx: Required<ProjectExecutionContext> }> {
   const ctx = context(project);
   const locked = await lockfile(project, ctx);
   const clipMetadata = new Map<Buffer, {frames: number; sampleRate: number}>();
@@ -409,7 +409,7 @@ async function materializeIr(project: AudioProject, forPlayback = false): Promis
     }
     clipMetadata.set(source, metadata);
   }
-  const artifact = compileProjectIr(project, locked, undefined, clipMetadata);
+  const artifact = compileProjectIr(project, locked, undefined, clipMetadata, cache);
   const buildDirectory = resolve(ctx.artifactRoot, "build");
   await mkdir(buildDirectory, { recursive: true });
   const irPath = resolve(buildDirectory, `${artifact.projectHash.slice(7)}.ir.json`);
@@ -671,8 +671,8 @@ function bindPreview({ir, canonicalJson, ctx, provenance}: Materialized, id: str
 }
 
 export async function prepareProject(project: AudioProject, onPublished?: Published,
-  binding?: {id:string; hash:string; save:(preview:EffectPreview)=>void}): Promise<PreparedProjectResult> {
-  const artifact = await materializeIr(project, true);
+  binding?: {id:string; hash:string; save:(preview:EffectPreview)=>void}, cache?: PatternCache): Promise<PreparedProjectResult> {
+  const artifact = await materializeIr(project, true, cache);
   const result = await prepareMaterialized(artifact, onPublished);
   if (binding) {
     const preview = bindPreview(artifact,binding.id,binding.hash);

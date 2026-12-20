@@ -51,3 +51,32 @@ test('the project snapshot requires matching live and rendered playback profiles
     {playbackProfiles:{...playbackProfiles,other:'unsupported'}},
   ]) expect(()=>validateState({...ready,...incompatible})).toThrow(/invalid project snapshot/);
 });
+
+test('Canvas projection waits for playback and drops superseded edits',async()=>{
+  vi.useFakeTimers();
+  const domains=createDomains();
+  const source=(revision:string,generation:number)=>({...state(revision,generation),
+    canvas:{session:'session'} as NonNullable<ReturnType<typeof state>['canvas']>});
+  domains.acceptAuthored(source('second',2));
+  let revision='first';
+  const listeners=new Set<()=>void>();
+  const transport={
+    getSnapshot:()=>({revision,playing:true} as import('../transport/scheduler.js').TransportSnapshot),
+    subscribe(fn:()=>void){listeners.add(fn);return ()=>{listeners.delete(fn);};},
+  };
+  const fetch=vi.fn((_url:string,_options:RequestInit)=>new Promise(()=>{}));
+  vi.stubGlobal('fetch',fetch);
+  const loader=startArrangementLoader(domains,'/owned',transport);
+  try{
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fetch).not.toHaveBeenCalled();
+    revision='second';listeners.forEach(fn=>fn());
+    await vi.advanceTimersByTimeAsync(90);
+    domains.acceptAuthored(source('third',3));
+    revision='third';listeners.forEach(fn=>fn());
+    await vi.advanceTimersByTimeAsync(180);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetch.mock.calls[0]![1].body)).revision).toBe('third');
+    expect(listeners.size).toBe(0);
+  }finally{loader.destroy();vi.useRealTimers();}
+});

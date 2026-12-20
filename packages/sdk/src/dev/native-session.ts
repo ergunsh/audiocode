@@ -480,7 +480,7 @@ export class NativeDevSession {
     });
   }
 
-  applyRevision(generation: number, applicationFrame?: number, previewNotes = false): Promise<NativeRevisionApplied> {
+  applyRevision(generation: number, applicationFrame?: number, previewNotes = false, responsiveCanvas = false): Promise<NativeRevisionApplied> {
     return this.#serial(async () => {
       const expected = this.#candidate;
       if (expected?.generation !== generation) throw new AudioCodeError("STALE_REVISION", "candidate was superseded");
@@ -488,7 +488,7 @@ export class NativeDevSession {
         throw new AudioCodeError("INVALID_TIME_RANGE", "revision application frame is invalid");
       }
       const frame = await this.#revisionCommand("apply-revision", "revision-applied", {
-        generation, applicationFrame, ...(previewNotes ? {previewNotes:true} : {}),
+        generation, applicationFrame, ...(previewNotes ? {previewNotes:true, responsiveCanvas} : {}),
       });
       try {
       const applied = frame.header.applied as NativeRevisionApplied;

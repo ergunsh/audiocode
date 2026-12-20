@@ -953,7 +953,7 @@ mod tests {
                     &mut candidate.session,
                     1,
                     None,
-                    false,
+                    revision::EditMode::Source,
                     "revision",
                     &Mutex::new(BTreeSet::new()),
                 )
@@ -964,7 +964,7 @@ mod tests {
                     &mut expected.session,
                     1,
                     None,
-                    false,
+                    revision::EditMode::Source,
                     "reference",
                     &Mutex::new(BTreeSet::new()),
                 )
@@ -1051,7 +1051,7 @@ mod tests {
                     &mut failed.session,
                     1,
                     Some(usize::MAX),
-                    false,
+                    revision::EditMode::Source,
                     "bad",
                     &Mutex::new(BTreeSet::new())
                 )
@@ -1067,7 +1067,7 @@ mod tests {
                 &mut failed.session,
                 2,
                 None,
-                false,
+                revision::EditMode::Source,
                 "good",
                 &Mutex::new(BTreeSet::new()),
             )
@@ -1092,7 +1092,7 @@ mod tests {
                 &mut noop.session,
                 3,
                 None,
-                false,
+                revision::EditMode::Source,
                 "noop",
                 &Mutex::new(BTreeSet::new()),
             )
@@ -1133,7 +1133,7 @@ mod tests {
                     &mut next.session,
                     1,
                     None,
-                    false,
+                    revision::EditMode::Source,
                     "graph",
                     &Mutex::new(BTreeSet::new()),
                 )
@@ -1156,7 +1156,7 @@ mod tests {
                     &mut replaced.session,
                     2,
                     None,
-                    false,
+                    revision::EditMode::Source,
                     "replaced",
                     &Mutex::new(BTreeSet::new()),
                 )
@@ -1189,7 +1189,7 @@ mod tests {
                     &mut changed.session,
                     3,
                     None,
-                    false,
+                    revision::EditMode::Source,
                     "missing",
                     &Mutex::new(BTreeSet::new()),
                 )

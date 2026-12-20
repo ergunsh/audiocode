@@ -2703,6 +2703,14 @@ test("Interactive candidates prepare beside audio and atomically retain fader DS
     assert.equal(afterSeekNoop.initialization,null,"an earlier seek is not repeated application work");
     await session.prepareRevision(base,9); await ready(9);
     assert.equal((await session.applyRevision(9)).initialization,null);
+    await session.prepareRevision(changed,10); await ready(10);
+    const quick = await session.applyRevision(10,18000,true,true);
+    assert.equal(quick.initialization?.warmupFrames,1536);
+    assert.equal(quick.initialization?.destinationFrame,18000);
+    assert((await session.advanceFrames(18000,22800)).bytes.subarray(44).some(byte => byte !== 0));
+    await session.prepareRevision(base,11); await ready(11);
+    const stable = await session.applyRevision(11,18000,true);
+    assert.equal(stable.initialization?.warmupFrames,12000);
   } finally { await session.close(); await reference.close(); }
 });
 

@@ -101,7 +101,13 @@ pub(crate) fn mix_sources(
     }
     for contribution in contributions {
         let Some(tap) = contribution.tap(source) else {
-            if source.sum.frames() > 0 {
+            if source.sum.frames() > 0
+                && !(source.sparse_patterns
+                    && matches!(
+                        contribution.target.kind,
+                        super::audition_source::MixKind::Pattern
+                    ))
+            {
                 return Err(crate::error::EngineError::new(
                     "SESSION_DISCONTINUITY",
                     "selected source tap is missing",

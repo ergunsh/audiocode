@@ -2,7 +2,7 @@ import { hasInvariantCycle } from "./section-cycles.js";
 import { validateVoiceCapabilities } from "./voice-capabilities.js";
 import { IdentityRecorder } from "./compiler-provenance.js";
 import { Control, lowerControl, lowerModulated, type ModulatedParameter } from "./controls.js";
-import { binaryHash, canonicalStringify, semanticHash } from "./canonical.js";
+import { binaryHash, canonicalStringify, canonicalWithRecords, semanticHash, stableStringify } from "./canonical.js";
 import type { LoweredGraph } from "./graph.js";
 import {
   graphAssetNames, graphMaterializations, lowerGraph, Materialization, materializationConsumesRootSeed,
@@ -322,6 +322,12 @@ function materializationGraph(
 export interface ClipSourceMetadata { readonly frames: number; readonly sampleRate: number }
 
 class SourceCompilation {
+  readonly banks = new Map<SourceBank, string>();
+  bankHash(bank: SourceBank): string {
+    let hash = this.banks.get(bank);
+    if (!hash) this.banks.set(bank, hash = bank.structuralHash());
+    return hash;
+  }
   readonly identities = new IdentityRecorder();
   readonly voices = new Map<Instrument, ReturnType<typeof compiledInstrument>>();
   readonly assets = new Map<string, AssetIR>();
@@ -330,7 +336,7 @@ class SourceCompilation {
   readonly materializations: (readonly [string, MaterializationIR])[] = [];
   private readonly visiting = new Set<Materialization>();
   private readonly completed = new Set<Materialization>();
-  constructor(readonly lockfile: LockfileData | undefined, readonly project: AudioProject, readonly clipMetadata: ReadonlyMap<Buffer, ClipSourceMetadata> = new Map()) {}
+  constructor(readonly lockfile: LockfileData | undefined, readonly project: AudioProject, readonly clipMetadata: ReadonlyMap<Buffer, ClipSourceMetadata> = new Map(), readonly cache?: PatternCache) {}
   asset(name: string): AssetIR {
     const asset = this.lockfile?.samples[name];
     if (!asset) throw new AudioCodeError("MISSING_SAMPLE", `sample is not present in manifest.lock: ${name}`, { logicalName: name });
@@ -499,17 +505,79 @@ function bankPatternId(base: string, sourceKey: string): string {
   return `${base.slice(0, 95)}.${semanticHash({ base, sourceKey }).slice(7, 31)}`;
 }
 
+type CachedLayer = Pick<CompiledLayer, "pattern" | "duration"> & { readonly index: number };
+
+/** Owned by one source generation in the isolated Canvas evaluator. Never
+ * retain a graph, instrument, project or a user's preview callback here. */
+export class PatternCache {
+  private readonly records = new Map<string, { bytes: number; layers: readonly CachedLayer[] }>();
+  private readonly serialized = new WeakMap<object, string>();
+  private readonly capacity = 16 * 1024 * 1024;
+  private used = 0;
+
+  get(key: string) {
+    const record = this.records.get(key);
+    if (!record) return;
+    this.records.delete(key);
+    this.records.set(key, record);
+    return record.layers;
+  }
+
+  remember(key: string, layers: readonly CachedLayer[]) {
+    // Budget the retained IR as well as its serialized text. Evict cold
+    // patterns so a succession of rhythm edits cannot fill the cache forever.
+    let bytes = 2 * key.length + layers.reduce((n, l) => n + 512 + 1024 * l.pattern.events.length, 0);
+    if (bytes > this.capacity) return;
+    const records = layers.map(({ pattern }) => canonicalStringify(pattern));
+    bytes += records.reduce((n, text) => n + 2 * text.length, 0);
+    if (bytes > this.capacity) return;
+    while (this.used + bytes > this.capacity || this.records.size >= 4096) {
+      const oldest = this.records.keys().next().value!;
+      this.used -= this.records.get(oldest)!.bytes;
+      this.records.delete(oldest);
+    }
+    this.used += bytes;
+    layers.forEach(({ pattern }, i) => this.serialized.set(pattern, records[i]!));
+    this.records.set(key, { bytes, layers });
+  }
+
+  serialize(ir: ProjectIR) { return canonicalWithRecords(ir, this.serialized); }
+}
+
 function compiledLayersForPattern(layer: PlayablePattern, rootSeed: number, bpmValue: number, context: SourceCompilation, placement?: PatternPlacementClock, namespace?: string, allowEmpty = false): readonly CompiledLayer[] {
   if (placement?.durationBeats) {
     const cycles = layer.clock(placement).cycleAtBeat(ratAdd(placement.origin, placement.durationBeats));
     if (ratCmp(cycles, rational(100_000)) > 0) throw new AudioCodeError("PATTERN_RESOURCE_LIMIT", "finite pattern placement exceeds 100000 authored cycles");
   }
+  const instruments = layer.sourceInstruments();
+  // The pattern AST is data. Key all query and identity inputs at full
+  // precision. Mapped clocks and instrument-dependent event bindings use
+  // normal lowering. Even a cache hit must compile the current voice graph.
+  let key: string | undefined;
+  if (context.cache && allowEmpty && !clockIsMapped(context.project) &&
+      (layer.constructor === PlayablePattern || layer.constructor === TriggerPattern) &&
+      instruments.every(v => !v._spec.samplePlayer)) {
+    const source = layer.source instanceof SourceBank
+      ? [context.bankHash(layer.source), instruments.map(v=>v.explicitId)]
+      : compiledInstrument(layer.instrument,context).id;
+    const beat = (r:{n:bigint;d:bigint}) => String(r.n)+"/"+r.d;
+    key = binaryHash(stableStringify({source, rootSeed, bpmValue, namespace, node:layer._node, length:layer._cycleLength,
+      count:layer.cycleCount, extent:layer.extentMode, trigger:layer instanceof TriggerPattern,
+      id:layer._explicitId, random:layer._randomStreamId, seed:layer._seed,
+      origin:placement && beat(placement.origin), duration:placement?.durationBeats && beat(placement.durationBeats)}));
+    const cached = context.cache.get(key);
+    if (cached) return cached.map(({index,pattern,duration}) => {
+      const voice = instruments[index]!;
+      const compiled = compiledInstrument(voice,context);
+      context.identities.record("pattern",pattern.id,layer._explicitId);
+      return {pattern,duration,instrument:compiled.ir,graph:compiled.graph,gainDb:layer.gainDb,tailSeconds:voice.releaseSeconds()};
+    });
+  }
   const events = layer.layerEvents(rootSeed, bpmValue, placement);
   const extent = placement ? placement.durationBeats ?? layer.clock(placement).localBeat(rational(layer.cycleCount)) : undefined;
   if (events.length === 0 && !allowEmpty) throw new AudioCodeError("INVALID_PATTERN", "a playable layer must emit at least one event");
-  const instruments = layer.sourceInstruments();
   const selected = events.length === 0 ? [0] : [...new Set(events.map((event) => event.sourceIndex))].sort((left, right) => left - right);
-  return selected.map((sourceIndex) => {
+  const layers = selected.map((sourceIndex) => {
     const instrument = instruments[sourceIndex];
     if (!instrument) throw new AudioCodeError("INVALID_VARIANT_INDEX", `source index ${sourceIndex} is outside this bank`, { index: sourceIndex });
     const sourceKey = layer.source instanceof SourceBank
@@ -517,6 +585,10 @@ function compiledLayersForPattern(layer: PlayablePattern, rootSeed: number, bpmV
       : "0";
     return compiledLayer(layer, instrument, events.filter((event) => event.sourceIndex === sourceIndex), events, sourceKey, context, extent, namespace);
   });
+  if (key && events.every(event => !event.parameters && !event.variant)) {
+    context.cache!.remember(key, layers.map(({ pattern, duration }, i) => ({ pattern, duration, index: selected[i]! })));
+  }
+  return layers;
 }
 
 function clockIsMapped(project: AudioProject): boolean {
@@ -1073,7 +1145,7 @@ function compiledLayer(
     instrument: compiled.id,
     explicitId: layer._explicitId,
     ...(namespace ? { placement: namespace } : {}),
-    ...(layer.source instanceof SourceBank ? { sourceKey, sourceBank: layer.source.structuralHash() } : {}),
+    ...(layer.source instanceof SourceBank ? { sourceKey, sourceBank: context.bankHash(layer.source) } : {}),
   });
   const authoredPatternId = layer._explicitId === undefined
     ? `pattern-${identity.slice(7, 31)}`
@@ -1134,8 +1206,8 @@ function compiledLayer(
   return Object.freeze({ instrument: compiled.ir, graph: compiled.graph, pattern, duration: beatRationalFrom(extent.n, extent.d), gainDb: layer.gainDb, tailSeconds: instrument.releaseSeconds() });
 }
 
-export function compileProjectIr(project: AudioProject, lockfile?: LockfileData, sourceMap?: SourceMapIR, clipMetadata?: ReadonlyMap<Buffer, ClipSourceMetadata>): CompiledArtifact {
-  const context = new SourceCompilation(lockfile, project, clipMetadata);
+export function compileProjectIr(project: AudioProject, lockfile?: LockfileData, sourceMap?: SourceMapIR, clipMetadata?: ReadonlyMap<Buffer, ClipSourceMetadata>, cache?: PatternCache): CompiledArtifact {
+  const context = new SourceCompilation(lockfile, project, clipMetadata, cache);
   const base = compileProjectIrBase(project, context);
   const instruments = recordsById([...Object.entries(base.instruments), ...context.instruments], "instrument");
   const engineProfile = Object.keys(instruments).length === 0 ? base.engineProfile : Object.freeze({
@@ -1149,7 +1221,7 @@ export function compileProjectIr(project: AudioProject, lockfile?: LockfileData,
     materializations: recordsById([...Object.entries(base.materializations), ...context.materializations], "materialization"),
   });
   // Only the completed IR is published. Hash the exact bytes we already serialize.
-  const canonicalJson = canonicalStringify(ir);
+  const canonicalJson = cache ? cache.serialize(ir) : canonicalStringify(ir);
   const artifact = Object.freeze({ ir, projectHash: binaryHash(canonicalJson), canonicalJson, ...(sourceMap ? { sourceMap } : {}) });
   context.identities.attach(artifact);
   return artifact;

@@ -49,10 +49,10 @@ test('a refused preview allows Undo without marking the rejected sound as heard 
 test('continuous controls combine nearby edits and dispatch even while the gesture continues',async()=>{
   const {result,pending,edit,state,rerender}=previewSession(true);
   const tick=(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms);});
-  edit(1);await tick(8);edit(2);
+  edit(1);await tick(2);edit(2);
   expect(result.current.target.feel).toBe(2);
   expect(result.current.ready).toBe(false);
-  await tick(8);edit(1);await tick(8);edit(2);await tick(7);
+  await tick(2);edit(1);await tick(2);edit(2);await tick(1);
   expect(pending).toHaveLength(0);
   await tick(1);
   expect(pending).toHaveLength(1);

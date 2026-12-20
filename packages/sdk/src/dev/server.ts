@@ -515,6 +515,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     transportEpoch: number,
     applyGeneration?: number,
     applicationFrame?: number,
+    responsiveCanvas = false,
   ): Promise<NativeSessionAudio & {routeLatencyFrames: number; revisionApplication?: RevisionReceipt}> => {
     let session = nativeSessions.get(clientId);
     let revisionApplication: RevisionReceipt | undefined;
@@ -531,7 +532,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         nativeSessions.delete(clientId);
         session = undefined;
       } else {
-        revisionApplication = await session.value.applyRevision(applyGeneration, applicationFrame, revision.previewNotes);
+        revisionApplication = await session.value.applyRevision(applyGeneration, applicationFrame, revision.previewNotes, responsiveCanvas);
         if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
         rememberMix(clientId,session.value,revisionApplication.removedMixTargets);
         session.revision = revision.id;
@@ -1123,7 +1124,8 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             return;
           }
         }
-        json(response, 200, {ok:true, revision:revision.id, generation:revision.generation, status});
+        json(response, 200, {ok:true, revision:revision.id, generation:revision.generation, status,
+          ...(revision.previewNotes && {responsiveCanvas:true})});
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/excerpts") {
@@ -1223,6 +1225,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
               transportEpoch as number,
               applyGeneration as number | undefined,
               applicationFrame as number | undefined,
+              body.responsiveCanvas === true && revision.previewNotes,
             );
             if (activeRenders.get(clientId) !== slot || slot.controller.signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt render was superseded");
             largestNativeResponseBytes = Math.max(largestNativeResponseBytes, sessionAudio.bytes.byteLength);
@@ -1258,7 +1261,10 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
             retainExcerpt(handle, record);
             json(response, 200, {
               ok: true,
-              ...(sessionAudio.revisionApplication ? {revisionApplication: sessionAudio.revisionApplication} : {}),
+              ...(sessionAudio.revisionApplication ? {
+                revisionApplication: sessionAudio.revisionApplication,
+                removedMixTargets: mixMemory(clientId).read()!.removedMixTargets,
+              } : {}),
               requestId,
               revision: revision.id,
               transportEpoch,

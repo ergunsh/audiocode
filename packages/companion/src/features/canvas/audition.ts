@@ -92,10 +92,10 @@ export function useAudition(base:string, source:DevState, active:boolean, recove
     if (!dirty || failure) {gesture.current=null;return;}
     if (!synchronized) return;
     // Knob and pad movement updates the UI immediately. Combine adjacent
-    // inputs for one frame, bounded to two frames during continuous motion.
+    // inputs for 4 ms and dispatch within 8 ms during continuous motion.
     // Time already spent waiting for playback counts toward both limits.
     const pending=gesture.current;
-    const delay=pending?Math.max(0,Math.min(pending.last+16,pending.first+32)-performance.now()):0;
+    const delay=pending?Math.max(0,Math.min(pending.last+4,pending.first+8)-performance.now()):0;
     const timer = setTimeout(()=>{
       gesture.current=null;
       setBusy(true);

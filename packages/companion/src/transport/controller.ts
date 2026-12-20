@@ -51,7 +51,7 @@ export function startSession(domains: Domains):CompanionSession {
       basePath,validateMix:validateMixReply,
       validateState(value){const next=validateState(value);if(active===transport)domains.acceptAuthored(next);return next;},
     });
-    active=transport;metadata=startArrangementLoader(domains,basePath);unsubscribe=transport.subscribe(()=>state.set(transport.getSnapshot()));state.set(transport.getSnapshot());
+    active=transport;metadata=startArrangementLoader(domains,basePath,transport);unsubscribe=transport.subscribe(()=>state.set(transport.getSnapshot()));state.set(transport.getSnapshot());
     notes=startNoteLoader(domains,basePath);
     mix=startMixController(domains,transport,{session:domains.workspace.getSnapshot()?.session??owner,listener});
   }

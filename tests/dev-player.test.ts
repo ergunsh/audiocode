@@ -158,7 +158,7 @@ async function player(options: { routeLatencyFrames?: number; duration?: number;
     },
   });
   await settle();
-  const complete = (index: number, take = "a", applicationFrame?: number, channelPeaks?: unknown) => {
+  const complete = (index: number, take = "a", applicationFrame?: number, channelPeaks?: unknown, withMix = false) => {
     const request = requests[index]!;
     const body = request.body;
     const start = applicationFrame === undefined ? body.startSeconds : applicationFrame / nativeSampleRate;
@@ -169,8 +169,11 @@ async function player(options: { routeLatencyFrames?: number; duration?: number;
       ok: true, revision: body.revision, transportEpoch: body.transportEpoch,
       ...(applicationFrame === undefined ? {} : {revisionApplication: {
         generation:body.applyGeneration, applicationFrame, classification:"fader",
-        session:{takeId:`sha256:${take.repeat(64)}`},
-      }}),
+        session:{takeId:`sha256:${take.repeat(64)}`, ...(withMix && {
+          projectHash:state.projectHash,
+          mixState:{generation:3,hash:`sha256:${"e".repeat(64)}`,graphIdentity:null,adjustments:[]},
+        })},
+      }, ...(withMix && {removedMixTargets:[]})}),
       excerpt: { revision: body.revision, playbackMode: body.playbackMode, playbackProfile: body.playbackProfile, channelPeaks,
         routeLatencyFrames: options.routeLatencyFrames ?? 0,
         backend: body.playbackMode === "offline" ? "offline-render" : "native-session",
@@ -1557,6 +1560,49 @@ test('a refused stale mix snapshot read cannot pause otherwise valid native play
 });
 
 
+test("Responsive Canvas edits use the shorter native history only on a confirmed preview", async () => {
+  const ui = await player();
+  ui.sendState({canvas:{}});
+  await ui.transport.play(); await settle();
+  ui.complete(0); await settle(); ui.complete(1); await settle();
+  ui.sendState({revision:"revision-2",canvas:{}}); await settle();
+  ui.candidates[0]!.resolve({ok:true,json:async()=>({ok:true,generation:2,responsiveCanvas:true,status:{state:"ready"}})});
+  await settle();
+  ui.complete(2); await settle();
+  const commit = ui.requests.at(-1)!.body;
+  assert.equal(commit.responsiveCanvas,true);
+  assert.equal(commit.applicationFrame,864);
+  ui.context.currentTime=.03; ui.tick(); await settle();
+  assert.deepEqual(ui.stops,[]);
+  ui.complete(3,"b",commit.applicationFrame,undefined,true); await settle();
+  const replacement=ui.starts[2]!;
+  assert.ok(Math.abs(replacement.when-replacement.offset-.018)<1e-9);
+  ui.context.currentTime=replacement.when+.001; ui.tick(); await settle();
+  const mix = await ui.transport.readMix();
+  assert.equal(mix.mixState.generation,3);
+  assert.equal(ui.mixes.length,0);
+  await ui.transport.destroy();
+});
+
+test("a slow adjacent packet does not force a full seek reserve for a responsive edit", async () => {
+  const ui = await player();
+  ui.sendState({canvas:{}});
+  await ui.transport.play(); await settle();
+  ui.complete(0); await settle();
+  ui.context.currentTime=.1; ui.complete(1); await settle();
+  ui.sendState({revision:"revision-2",canvas:{}}); await settle();
+  ui.candidates[0]!.resolve({ok:true,json:async()=>({ok:true,generation:2,responsiveCanvas:true,status:{state:"ready"}})});
+  await settle();
+  for(let i=2;i<ui.requests.length && !ui.requests[i]!.body.applyGeneration;i++){
+    ui.complete(i); await settle();
+  }
+  const commit=ui.requests.at(-1)!.body;
+  assert.equal(commit.applyGeneration,2);
+  assert.ok(commit.applicationFrame/48000<=ui.transport.currentTime()+.163);
+  assert.equal(ui.debug().highWater.pendingDemands,1);
+  await ui.transport.destroy();
+});
+
 test("Canvas keeps a discardable reserve and replaces only unplayed frames after decode", async () => {
   for (const delay of [.01, .04, .09]) {
     const ui=await player();
@@ -1662,6 +1708,7 @@ test("Stable Canvas keeps playing through a 180 ms stall without replaying a lat
   const commit=ui.requests[5]!.body;
   assert.equal(commit.applyGeneration,2);
   assert.ok(commit.applicationFrame/48000<.09);
+  assert.equal(commit.responsiveCanvas,undefined);
   ui.context.currentTime=.19;
   ui.complete(5,"b",commit.applicationFrame);await settle();
   assert.deepEqual(ui.stops,[]);

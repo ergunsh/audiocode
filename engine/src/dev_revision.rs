@@ -66,6 +66,13 @@ pub(super) fn note_compatibility_hash(project: &mut Value) -> Result<String> {
     fader_compatibility_hash(project)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditMode {
+    Source,
+    Canvas,
+    ResponsiveCanvas,
+}
+
 pub(super) struct Request {
     pub generation: u64,
     pub active_bytes: usize,
@@ -209,7 +216,7 @@ impl Preparation {
         active: &mut SourceSession,
         generation: u64,
         application_frame: Option<usize>,
-        preview_notes: bool,
+        mode: EditMode,
         request_id: &str,
         cancelled: &Mutex<BTreeSet<String>>,
     ) -> Result<Value> {
@@ -228,7 +235,7 @@ impl Preparation {
             &mut candidate,
             generation,
             application_frame,
-            preview_notes,
+            mode,
             request_id,
             cancelled,
         );
@@ -255,7 +262,7 @@ impl SourceSession {
         candidate: &mut Self,
         generation: u64,
         application_frame: Option<usize>,
-        preview_notes: bool,
+        mode: EditMode,
         request_id: &str,
         cancelled: &Mutex<BTreeSet<String>>,
     ) -> Result<Value> {
@@ -301,7 +308,7 @@ impl SourceSession {
             // Prospective migration alone would retire a changed chord and
             // leave it silent until its next onset. Use the existing bounded
             // indexed initialization on the candidate, before the swap.
-            if preview_notes {
+            if mode != EditMode::Source {
                 "initialize-group"
             } else {
                 "notes"
@@ -354,6 +361,14 @@ impl SourceSession {
         } else {
             candidate.reconcile_mix(self, classification == "initialize-group")?
         };
+        // Indexed chase reconstructs the voices at the anchor. Still run
+        // the complete route and its full lookahead. A Responsive Canvas
+        // gesture trades long effect history for a shorter first delivery.
+        let history = if mode == EditMode::ResponsiveCanvas {
+            self.sample_rate as usize * 32 / 1000
+        } else {
+            self.sample_rate as usize / 4
+        };
         let take_id = if classification == "no-op" {
             self.take_id.clone()
         } else {
@@ -366,7 +381,7 @@ impl SourceSession {
                     "seed":self.seed,"command":"apply-revision","generation":generation,
                     "applicationFrame":application_frame,"classification":classification,
                     "previousCursorFrame":previous_cursor,"transportRebased":transport_rebased,
-                    "group":"complete-source-route-master"
+                    "group":"complete-source-route-master","historyFrames":history
                 }))?
                 .as_bytes(),
             )
@@ -440,7 +455,7 @@ impl SourceSession {
         } else if classification == "initialize-group" {
             // Reset only the candidate. Any preparation/seek failure leaves the
             // usable active plan, cursor and take untouched.
-            candidate.seek(application_frame, request_id, cancelled)?;
+            candidate.seek_with_history(application_frame, history, request_id, cancelled)?;
             std::mem::swap(self, candidate);
         }
         self.mix_generation = mix_generation;

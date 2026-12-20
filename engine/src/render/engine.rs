@@ -278,7 +278,11 @@ mod cache_tests {
                 encode_planar_pcm(&actual.sum),
                 encode_planar_pcm(&expected.sum)
             );
-            let mut tap = actual.playable_taps["hat"].clone();
+            let mut tap = actual
+                .playable_taps
+                .get("hat")
+                .cloned()
+                .unwrap_or_else(|| empty_audio(rate, 0));
             for channel in &mut tap.data {
                 channel.resize(frames, 0.0);
             }
@@ -292,11 +296,56 @@ mod cache_tests {
         let silent = live
             .advance_sources(512, None, SourceTapSelection::Interactive)
             .unwrap();
-        assert_eq!(silent.playable_taps["hat"].frames(), 0);
+        assert!(silent.playable_taps.is_empty());
         assert_eq!(
             encode_planar_pcm(&silent.sum),
             encode_planar_pcm(&reference.advance(512).unwrap())
         );
+    }
+
+    #[test]
+    fn sparse_interactive_blocks_match_dense_taps_as_sections_become_active() {
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/playable-hat.ir.json");
+        let (project, _, _) = load_project(&fixture).unwrap();
+        let build = || {
+            let mut cache = CacheContext::new(Path::new("."), &project.schema_version, "sparse");
+            let mut session = open_playable_session(&project, 48_000, 0, &mut cache).unwrap();
+            session.layers.clear();
+            for index in 0..24 {
+                let mut layer = open_playable_session(&project, 48_000, 0, &mut cache)
+                    .unwrap()
+                    .layers
+                    .remove(0);
+                layer.tap_id = format!("hat-{index}");
+                layer.timed.truncate(1);
+                layer.timed[0].frame = 512 + (index % 6) * 973;
+                session.layers.push(layer);
+            }
+            session.scratch = PlayableScratch::new(session.layers.len()).unwrap();
+            session
+        };
+        let mut live = build();
+        let mut reference = build();
+        for frames in [512, 127, 512, 511].into_iter().chain([512; 9]) {
+            let actual = live
+                .advance_sources(frames, None, SourceTapSelection::Interactive)
+                .unwrap();
+            let expected = reference
+                .advance_sources(frames, None, SourceTapSelection::All)
+                .unwrap();
+            assert_eq!(
+                encode_planar_pcm(&actual.sum),
+                encode_planar_pcm(&expected.sum)
+            );
+            for (id, tap) in expected.playable_taps {
+                if let Some(rendered) = actual.playable_taps.get(&id) {
+                    assert_eq!(encode_planar_pcm(rendered), encode_planar_pcm(&tap));
+                } else {
+                    assert!(tap.data.iter().flatten().all(|sample| *sample == 0.0));
+                }
+            }
+        }
     }
 
     #[test]
@@ -3680,8 +3729,8 @@ pub(crate) fn playable_duration_frames(project: &ProjectIr, sample_rate: u32) ->
 
 #[derive(Clone, Copy)]
 pub(crate) enum SourceTapSelection<'a> {
-    // Native routing zero-pads short inputs. Keep each tap identity, but
-    // only allocate its stereo samples when a layer actually renders.
+    // Interactive routes validate the full inventory when binding the plan.
+    // Only materialize taps for layers that actually rendered in this block.
     Interactive,
     All,
     None,
@@ -4716,15 +4765,15 @@ fn render_playable_layers_range(
     let frames = end_frame - start_frame;
     let mut audio = empty_audio(sample_rate, frames);
     let mut taps = BTreeMap::new();
-    let tap_frames = if matches!(selection, SourceTapSelection::Interactive) {
-        0
-    } else {
-        frames
-    };
-    for layer in layers.iter() {
-        if selection.contains(&layer.tap_id) {
-            taps.entry(layer.tap_id.clone())
-                .or_insert_with(|| empty_audio(sample_rate, tap_frames));
+    if !matches!(
+        selection,
+        SourceTapSelection::Interactive | SourceTapSelection::None
+    ) {
+        for layer in layers.iter() {
+            if selection.contains(&layer.tap_id) {
+                taps.entry(layer.tap_id.clone())
+                    .or_insert_with(|| empty_audio(sample_rate, frames));
+            }
         }
     }
     let PlayableScratch {
@@ -4732,6 +4781,37 @@ fn render_playable_layers_range(
         tap_block,
         sources,
     } = scratch;
+    // Section placements are contiguous in arrangement order. Trim inactive
+    // sections from both ends once per live block, before splitting it into
+    // event-sized chunks. Advance each skipped program's real clock, and keep
+    // every layer with an event, pending output, or choke dependency.
+    let layers = if matches!(selection, SourceTapSelection::Interactive)
+        && frames <= crate::audio::buffer::BLOCK_SIZE
+        && layers.len() > 16
+    {
+        let idle = |layer: &mut PlayableLayer| {
+            layer.choke_group.is_none()
+                && layer
+                    .next_event_frame()
+                    .is_none_or(|next| next >= end_frame as u64)
+                && !layer
+                    .program
+                    .source_end()
+                    .is_some_and(|end| start_frame < end && end < end_frame)
+                && layer.program.advance_silent(frames, start_frame as u64)
+        };
+        let start = layers
+            .iter_mut()
+            .position(|layer| !idle(layer))
+            .unwrap_or(layers.len());
+        let mut end = layers.len();
+        while end > start + 1 && idle(&mut layers[end - 1]) {
+            end -= 1;
+        }
+        &mut layers[start..end]
+    } else {
+        layers
+    };
     let mut frame = start_frame;
     while frame < end_frame {
         // Every layer's events due at this frame are applied before any audio
@@ -4791,14 +4871,14 @@ fn render_playable_layers_range(
                 continue;
             }
             let prepared = parallel.then_some(&sources.outputs[index].audio);
-            let mut tap = taps.get_mut(&layer.tap_id);
-            if let Some(audio) = tap.as_deref_mut()
-                && audio.frames() == 0
-            {
-                for channel in &mut audio.data {
-                    channel.resize(frames, 0.0);
-                }
-            }
+            let mut tap = if matches!(selection, SourceTapSelection::Interactive) {
+                Some(
+                    taps.entry(layer.tap_id.clone())
+                        .or_insert_with(|| empty_audio(sample_rate, frames)),
+                )
+            } else {
+                taps.get_mut(&layer.tap_id)
+            };
             if let Some(audition) = gains
                 .and_then(|gains| gains.get(&layer.tap_id))
                 .filter(|gain| !gain.is_neutral(frame))

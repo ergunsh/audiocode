@@ -44,7 +44,7 @@ export function canonicalNumber(value: number): string {
   return text;
 }
 
-function stringify(value: unknown, narrow: boolean, prefixes = new Map<string, string>()): string {
+function stringify(value: unknown, narrow: boolean, prefixes = new Map<string, string>(), records?:WeakMap<object,string>): string {
   if (value === null || typeof value !== "object") {
     if (typeof value === "number") {
       if (narrow) return canonicalNumber(value);
@@ -54,7 +54,9 @@ function stringify(value: unknown, narrow: boolean, prefixes = new Map<string, s
     if (value === undefined) throw new AudioCodeError("INVALID_IR", "undefined cannot appear in canonical IR");
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) return `[${value.map((entry) => stringify(entry, narrow, prefixes)).join(",")}]`;
+  const cached = records?.get(value);
+  if (cached !== undefined) return cached;
+  if (Array.isArray(value)) return `[${value.map((entry) => stringify(entry, narrow, prefixes, records)).join(",")}]`;
   const object = value as Record<string, unknown>;
   const keys = Object.keys(object);
   // A prepared project's parsed IR usually already has canonical key order.
@@ -74,9 +76,14 @@ function stringify(value: unknown, narrow: boolean, prefixes = new Map<string, s
       // across calls, or let a map of unique authored IDs grow with the IR.
       if (prefixes.size < 256 && key.length <= 48) prefixes.set(key, prefix);
     }
-    text += prefix + stringify(member, narrow, prefixes);
+    text += prefix + stringify(member, narrow, prefixes, records);
   }
   return text + "}";
+}
+
+/** Reuse only compiler-owned immutable records serialized by this writer. */
+export function canonicalWithRecords(value:unknown, records:WeakMap<object,string>):string {
+  return stringify(value, true, undefined, records);
 }
 
 /** Deterministic JSON: object keys sorted, `undefined` members dropped. */

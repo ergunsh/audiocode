@@ -8,7 +8,7 @@ export function startMixController(domains:Domains,transport:Transport,identity:
   let closed=false,busy=false,key='',version=0,readNeeded=true,retries=0;
   let timer:ReturnType<typeof setTimeout>|undefined;
   const view=domains.mixView;
-  const schedule=(delay=50)=>{clearTimeout(timer);if(!closed)timer=setTimeout(()=>void pump(),delay);};
+  const schedule=(delay:number)=>{clearTimeout(timer);if(!closed)timer=setTimeout(()=>void pump(),delay);};
   const eligible=()=>{const source=domains.authored.getSnapshot(),playback=transport.getSnapshot();return source&&playback.ready&&!playback.liveLimit&&playback.mode==='interactive'&&playback.requestedMode==='interactive'&&playback.revision===source.revision?source:null;};
   const acknowledge=(reply:MixReply)=>{
     const source=domains.authored.getSnapshot()!;
@@ -58,7 +58,7 @@ export function startMixController(domains:Domains,transport:Transport,identity:
       const values=new Map(current.desired.map(row=>[mixKey(row),row]));const id=mixKey(target);
       const next={kind:target.kind,id:target.id,trimDb:0,mute:false,solo:false,...values.get(id),...patch};
       if(next.trimDb===0&&!next.mute&&!next.solo)values.delete(id);else values.set(id,next);
-      submit([...values.values()],50);
+      submit([...values.values()],patch.trimDb === undefined ? 0 : 4);
     },
     // Replace the solo set in a single native transition. Preserve unrelated
     // listening trims and mutes, even when switching between groups.

@@ -47,8 +47,19 @@ pub(crate) fn load_bounded_project(
 
 pub(crate) fn decode_project(bytes: &[u8]) -> Result<(ProjectIr, Value, String)> {
     let value: Value = serde_json::from_slice(bytes)?;
-    let hash = project_digest(&value)?;
-    let project = ProjectIr::deserialize(&value)?;
-    validate_project(&project)?;
+    let validate = || -> Result<ProjectIr> {
+        let project = ProjectIr::deserialize(&value)?;
+        validate_project(&project)?;
+        Ok(project)
+    };
+    // Read the same checked tree on both branches. Keep small scores
+    // synchronous and avoid starting any additional pools for edits.
+    let (hash, project) = if bytes.len() >= 512 * 1024 && crate::render::workers::count() > 1 {
+        let (hash, project) =
+            crate::render::workers::install(|| rayon::join(|| project_digest(&value), validate))?;
+        (hash?, project?)
+    } else {
+        (project_digest(&value)?, validate()?)
+    };
     Ok((project, value, hash))
 }

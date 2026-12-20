@@ -44,7 +44,7 @@ test('rapid gestures coalesce and only acknowledged snapshots enter the listenin
   const f=fixture();await vi.advanceTimersByTimeAsync(0);const authored=f.domains.authored.getSnapshot(),preferences=f.domains.preferences.getSnapshot();
   for(let i=1;i<=20;i++)f.owner.update(target,{trimDb:-i*.5});
   expect(f.requests).toHaveLength(0);expect(f.domains.listening.getSnapshot()!.generation).toBe(0);
-  await vi.advanceTimersByTimeAsync(50);expect(f.requests).toHaveLength(1);expect(f.requests[0]!.adjustments[0]!.trimDb).toBe(-10);
+  await vi.advanceTimersByTimeAsync(4);expect(f.requests).toHaveLength(1);expect(f.requests[0]!.adjustments[0]!.trimDb).toBe(-10);
   f.owner.update(target,{mute:true});f.requests[0]!.resolve(reply(1,f.requests[0]!.adjustments));await vi.advanceTimersByTimeAsync(1);
   expect(f.requests).toHaveLength(2);expect(f.requests[1]!.generation).toBe(1);expect(f.requests[1]!.adjustments[0]!.mute).toBe(true);
   expect(Object.values(f.domains.listening.getSnapshot()!.adjustments)[0]!.mute).toBe(false);
