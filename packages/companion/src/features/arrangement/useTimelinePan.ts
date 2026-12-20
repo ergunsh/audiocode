@@ -2,7 +2,6 @@ import {useEffect,type RefObject} from 'react';
 import type {Arrangement} from '@/data/arrangement';
 import type {Domains} from '@/state/domains';
 import {noteViewport} from '@/data/notes';
-import {KEY_WIDTH} from '@/music/notes';
 /** Pan and pointer-anchored trackpad pinch update preferences, never the audio transport. */
 export function useTimelinePan(host:RefObject<HTMLElement|null>,model:Arrangement,domains:Domains){
  useEffect(()=>{
@@ -10,11 +9,13 @@ export function useTimelinePan(host:RefObject<HTMLElement|null>,model:Arrangemen
   let frame=0;
   let pending:{start:number;end:number}|null=null;
   const wheel=(event:WheelEvent)=>{
-   if(event.metaKey||!(event.target instanceof Element))return;
+   if(event.defaultPrevented||event.metaKey||!(event.target instanceof Element))return;
    const surface=event.target.closest('.arrangement-graphics,.timeline-head-content,.piano-roll,.source-waveform');
    if(!surface)return;
-   const rect=surface.getBoundingClientRect(),gutter=surface.matches('.piano-roll')?KEY_WIDTH:0;
-   const width=Math.max(1,rect.width-gutter);
+   const viewport=surface.closest('.score-window');
+   if(viewport&&viewport.scrollWidth>viewport.clientWidth)return;
+   const rect=surface.getBoundingClientRect();
+   const width=Math.max(1,rect.width);
    const current=domains.preferences.getSnapshot(),saved=current.projects[model.projectPath];
    const range=pending??noteViewport(model,saved),span=range.end-range.start;
    const units=event.deltaMode===1?16:event.deltaMode===2?width:1;
@@ -22,8 +23,8 @@ export function useTimelinePan(host:RefObject<HTMLElement|null>,model:Arrangemen
    if(event.ctrlKey){
     if(!event.deltaY)return;
     // Chromium exposes trackpad pinch as ctrl+wheel. Keep the musical time
-    // beneath the pointer fixed, excluding the piano keyboard gutter.
-    const anchor=Math.max(0,Math.min(1,(event.clientX-rect.left-gutter)/width));
+    // beneath the pointer fixed.
+    const anchor=Math.max(0,Math.min(1,(event.clientX-rect.left)/width));
     const factor=Math.exp(Math.max(-10,Math.min(10,event.deltaY*units*.01)));
     const nextSpan=Math.round(Math.min(model.durationFrames,Math.max(model.sampleRate,span*factor)));
     start=Math.round(Math.max(0,Math.min(model.durationFrames-nextSpan,range.start+anchor*(span-nextSpan))));

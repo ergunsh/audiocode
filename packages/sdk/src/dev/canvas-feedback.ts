@@ -82,7 +82,7 @@ async function readReceipt(file:string, path:string) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
-    if (stat.isFile() && stat.size <= 16384) {
+    if (stat.isFile() && stat.size <= 32 * 1024) {
       const receipt: unknown = JSON.parse(await handle.readFile("utf8"));
       if (validReceipt(receipt, basename(path))) return receipt as Record<string,unknown>;
     }

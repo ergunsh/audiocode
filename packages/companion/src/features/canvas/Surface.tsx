@@ -3,6 +3,7 @@ import {BookmarkPlus, LoaderCircle, Redo2, RotateCcw, Undo2} from 'lucide-react'
 import type {CanvasLayout, CanvasSnapshot, CanvasSpec, Control, Passage} from '../../../../sdk/src/canvas';
 import {ControlView, describe} from './Controls';
 import {partValues, same, type Audition} from './audition';
+import {PianoRoll} from './PianoRoll';
 import {Panel} from './Panel';
 import {Solo} from './Solo';
 import {Visual} from './Visuals';
@@ -10,7 +11,7 @@ import './surface.css';
 import './panel.css';
 
 const label=(n:number)=>n?'Variation '+n:'Original';
-type Editor=Pick<Audition,'target'|'failure'|'applied'|'change'|'controls'|'begin'|'end'> & {recovering?:boolean};
+type Editor=Pick<Audition,'target'|'failure'|'applied'|'change'|'controls'|'begin'|'end'> & Partial<Pick<Audition,'undo'|'redo'|'past'|'future'>> & {recovering?:boolean;inlineHistory?:boolean};
 
 function Module({control:c,edit,initial,step,held}:{
   control:Control;edit:Editor;initial:CanvasSnapshot['initial'];step:number;held:boolean;
@@ -24,12 +25,20 @@ function Module({control:c,edit,initial,step,held}:{
   const {target}=edit;
   const readout=c.type==='Pad'||c.type==='Decay'||c.type==='Slider'||c.type==='Steps';
   const pending=!edit.failure&&!same(partValues(c,target),edit.applied);
+  const status=pending&&<span className="audio-pending" role="status">{edit.recovering?'Not applied':'Updating audio…'}</span>;
+  const solo=<Solo label={c.label} targets={c.solo??(c.kind?[{kind:c.kind,id:c.id}]:undefined)}/>;
+  if(c.type==='PianoRoll' && 'key' in c) return <PianoRoll control={c} value={String(target[c.key])}
+    change={value=>edit.change({[c.key]:value})} initial={String(initial[c.key])}
+    busy={pending&&!edit.recovering} inlineHistory={edit.inlineHistory}
+    history={{undo:edit.past?.length?edit.undo:undefined,redo:edit.future?.length?edit.redo:undefined}}>
+    {status}{solo}
+  </PianoRoll>;
   return <section className="module" data-control={c.type} data-module={c.id} aria-busy={pending&&!edit.recovering}>
     <div className="module-heading">
       <h2>{c.title}</h2>
-      {pending&&<span className="audio-pending" role="status">{edit.recovering?'Not applied':'Updating audio…'}</span>}
+      {status}
       {readout&&<span className="readout">{describe(c,target)}</span>}
-      <Solo label={c.label} targets={c.solo??(c.kind?[{kind:c.kind,id:c.id}]:undefined)}/>
+      {solo}
     </div>
     <ControlView control={c} change={edit.change} values={target} initial={initial} applied={edit.applied}
       step={['Steps','PianoRoll','Curve'].includes(c.type)?step:-1}/>

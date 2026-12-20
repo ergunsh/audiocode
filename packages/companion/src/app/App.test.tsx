@@ -274,3 +274,33 @@ test('Canvas keeps live controls available as the buffer grows and only offers r
   act(()=>f.update({liveLimit:undefined,requestedRevision:'revision-1'}));
   expect(view.container.querySelector('.listening-notice')).toBeNull();
 });
+
+test.each(['Song overview','Custom layout'])('%s keeps its layout when note data is available',async heading=>{
+  const {domains,transport}=fixture();
+  domains.workspace.set({protocol:'workspace-v1',session:'s',root:'/workspace',selected:'a',songId:'a',
+    generation:1,status:'ready',error:null,catalogError:null,basePath:null,entries:[]});
+  const nodes=['hats','lead','sample'].map(id=>({kind:'pattern' as const,id,key:JSON.stringify(['pattern',id]),
+    origins:[],audiblePath:true,directToMaster:true}));
+  const identity={projectPath:authored.projectPath,generation:1,revision:'revision-1',sampleRate:48000};
+  domains.arrangement.set({status:'ready',value:{...identity,projectHash:'hash',durationFrames:576000,
+    graphExtentFromPreparedPlan:false,spans:[],parts:{nodes,edges:[],lanes:nodes.map(n=>({
+      key:n.key,role:'part',sources:[n.key],noteData:n.id==='sample'?'unavailable':'available',
+    }))}}});
+  const zero={numerator:'0',denominator:'1'};
+  domains.notePreviews.set({errors:{},views:nodes.slice(0,2).map((node,i)=>({...identity,lane:node.key,start:0,end:576000,
+    unavailableSources:[],notes:[{sourceId:node.id,occurrenceId:'one',instrumentId:node.id,midi:60+i,
+      frequencyHz:261.626,velocity:.8,onsetFrame:0,gateEndFrame:24000,sectionCutFrame:null,
+      onsetBeats:zero,gateEndBeats:{...zero,numerator:'1'},onsetBars:zero}]}))});
+  if(heading==='Custom layout'){
+    const initial={tone:1};
+    domains.acceptAuthored({...authored,canvas:{
+      session:'session-1',sourceHash:'hash',initial,values:initial,kept:{},layout:'tone',
+      controls:[{type:'Choice',id:'tone',label:'Tone',title:heading,key:'tone',options:['Soft','Bright']}],
+    }});
+  }
+  const {container}=render(<App domains={domains} transport={transport}/>);
+  expect(await screen.findByRole('heading',{name:heading})).toBeVisible();
+  expect(container.querySelector('.score-preview')).toBeNull();
+  expect(screen.queryByRole('combobox',{name:'Piano roll part'})).toBeNull();
+  expect(domains.canvasOverview.getSnapshot()).toBe(false);
+});

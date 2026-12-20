@@ -1,16 +1,4 @@
 .canvas-page {
-  --ink:var(--foreground);
-  --paper:var(--card);
-  --dim:var(--muted-foreground);
-  --faint:var(--soft);
-  --soft:light-dark(#fafafa,#121212);
-  --line:light-dark(#eaeaea,#272727);
-  --edge:light-dark(#dfdfdf,#363636);
-  --hover:light-dark(#f2f2f2,#222);
-  --signal:light-dark(#0070f3,#52a8ff);
-  --active:light-dark(#0068d6,#75baff);
-  --wash:light-dark(#ebf5ff,#10233d);
-  --control-shadow:0 1px 2px #0000000a,inset 0 0 0 1px var(--edge);
   --frame-width:1024px;
   color-scheme:light dark;
   color:var(--ink);

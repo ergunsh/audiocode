@@ -68,3 +68,19 @@ test('partial pad, multi-select and sequence metadata only include bound fields'
   ]);
   expect(scope.controls[0]).not.toHaveProperty('x');
 });
+
+test('a roll binds one bounded clip and validates the whole chord before preview',()=>{
+  const roll:Control={type:'PianoRoll',id:'piano',label:'Keys',title:'Keys',key:'notes',bars:2};
+  const notes='[[0,4,60,96],[0,4,64,80],[4,2,60,120]]';
+  const binding=panelBindings([roll],{clip:'notes'});
+  expect(binding.controls).toEqual([{...roll,key:'clip'}]);
+  expect(binding.patch({clip:notes},{notes:'[]'})).toEqual({notes});
+  expect(validValues([roll],{notes:'[]'})).toBe(true);
+  expect(validValues([roll],{notes:'[[31,1,127,127],[0,1,0,1]]'})).toBe(true);
+  expect(validSpec({controls:[{...roll,bars:3}],initial:{notes}})).toBe(false);
+  for(const clip of ['[','{}','[null]','[[0,1,60]]','[[0,4,60,96],[3,1,60,80]]',
+    '[[31,2,60,96]]','[[-1,1,60,96]]','[[0,0,60,96]]','[[0,1,128,96]]','[[0,1,60,0]]',
+    '[[0,1,60,128]]','[[0.5,1,60,96]]','[[0,1,"60",96]]',JSON.stringify(Array.from({length:65},(_,i)=>[0,1,i,64]))]){
+    expect(binding.patch({clip},{notes})).toBeUndefined();
+  }
+});

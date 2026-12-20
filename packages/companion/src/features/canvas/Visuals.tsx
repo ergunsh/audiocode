@@ -3,7 +3,8 @@ import {Repeat2,X} from 'lucide-react';
 import type {GridBar} from '@/data/grid';
 import type {CanvasLayout,CanvasView} from '../../../../sdk/src/canvas';
 import type {Arrangement} from '@/data/arrangement';
-import {noteEnd,type LanePreviewState,type Note} from '@/data/notes';
+import {noteEnd,type LanePreviewState} from '@/data/notes';
+import {ReadOnlyRoll} from './ReadOnlyRoll';
 import {songName} from '@/data/song';
 import type {Domains} from '@/state/domains';
 import type {Transport} from '@/transport/scheduler.js';
@@ -47,6 +48,11 @@ type Signals=ReturnType<typeof useSignals>;
 const Context=createContext<(Inputs & {
   signals:Signals;focus:ReturnType<typeof useInspection>;
 })|null>(null);
+
+export function useCanvasTimeline(){
+  const input=useContext(Context);
+  return {timeline:input?.timeline,transport:input?.transport,ready:input?.ready};
+}
 
 export function VisualProvider(props:Inputs & {children:ReactNode;signals?:(index:number)=>Signals}){
   const {model,layout,base,ready,transport,children}=props;
@@ -190,18 +196,6 @@ function Sections({timeline,model,transport,ready:enabled,title}:Inputs & {title
   </Frame>;
 }
 
-const NotePlot=memo(function NotePlot({notes,from,to}:{notes:Note[];from:number;to:number}){
-  const low=Math.min(...notes.map(n=>n.midi)),high=Math.max(...notes.map(n=>n.midi));
-  const rows=Math.max(9,high-low+3),step=120/rows;
-  const offset=(high+low+rows)/2;
-  const x=(t:number)=>Math.max(0,Math.min(1,(t-from)/(to-from)))*1000;
-  return <svg viewBox="0 0 1000 120" preserveAspectRatio="none" role="img" aria-label={notes.length+(notes.length===1?' note':' notes')+', MIDI '+low+' to '+high}>
-    {notes.map(n=><rect key={JSON.stringify([n.sourceId,n.occurrenceId])} rx="2" x={x(n.onsetFrame)}
-      width={Math.max(2,x(noteEnd(n))-x(n.onsetFrame)-1)} y={(offset-n.midi-.4)*step}
-      height={Math.max(1.5,.8*step)} opacity={.55+n.velocity*.45}/>)}
-  </svg>;
-});
-
 function Roll({id,title}:{id:string;title:string}){
   const {model,timeline,notes,transport,focus,ready,waveform}=useContext(Context)!;
   const {start,end}=focus;
@@ -211,6 +205,8 @@ function Roll({id,title}:{id:string;title:string}){
     const pattern=lane?.key!==JSON.stringify(['bus',id]);
     return view?.notes.filter(n=>(!pattern||n.sourceId===id)&&n.onsetFrame<end&&noteEnd(n)>start);
   },[lane,view,id,start,end]);
+  const rollView=useMemo(()=>model&&list&&({start,end,notes:list,sampleRate:model.sampleRate,revision:model.revision}),
+    [model,list,start,end]);
   const pending=!model||!!lane&&!notes.errors[lane.key]&&(!view||view.start>start||view.end<end);
   const issue=!lane?'Check the source ID':notes.errors[lane.key]?'Notes unavailable':
     list&&list.length>2048?'Choose a shorter passage in Preview':null;
@@ -219,13 +215,13 @@ function Roll({id,title}:{id:string;title:string}){
     level:list&&!issue?list.length+(list.length===1?' note':' notes'):''});
   return <Frame title={title} busy={pending} action={action}>
     <Inspection focus={focus} title={title} source={id}/>
-    <div className="visual-plot roll-plot">
-      {pending?null:issue?<p>{issue}</p>:<>
-        {list?.length?<NotePlot notes={list} from={start} to={end}/>:<p>No notes in this bar</p>}
-        {interactive&&model&&<WaveformLoop key={JSON.stringify([model.revision,start,end])} control={waveform} title={title}
-          from={start} to={end} rate={model.sampleRate} hold={focus.hold}/>}
-        <Cursor transport={transport} from={start} to={end} rate={model!.sampleRate}/></>}
-    </div>
+    {pending||issue||!rollView?.notes.length||!model?
+      <div className="visual-plot roll-plot">{!pending&&<p>{issue??'No notes in this bar'}</p>}</div>:
+      <ReadOnlyRoll title={title} heading={<span className="sr-only">{title}</span>}
+        view={rollView} transport={transport}
+        grid={model.grid?.status==='ready'?model.grid.value:undefined} disabled={!interactive}
+        overlay={interactive&&<WaveformLoop key={JSON.stringify([model.revision,start,end])} control={waveform} title={title}
+          from={start} to={end} rate={model.sampleRate} hold={focus.hold}/>}/>}
     {scale}
   </Frame>;
 }

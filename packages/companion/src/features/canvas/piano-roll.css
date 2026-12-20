@@ -1,0 +1,176 @@
+@import './score-colors.css';
+
+.auto-grid>.score-preview {grid-column:1/-1}
+.canvas-page .slot .score-field {display:block;height:auto;padding:clamp(8px,1.6cqw,18px)}
+.score-preview[data-expanded=false] {--pitch-height:187px;--ruler:24px;--label:10px}
+.score-preview,.fixed-roll {
+  --pitch-height:clamp(360px,48dvh,520px);
+  --ruler:31px;
+  --velocity:clamp(58px,8dvh,88px);
+  --note:light-dark(var(--active),var(--signal));
+}
+.score-preview header,.score-details,.score-corner,.score-ruler {
+  display:flex;
+  align-items:center;
+}
+.score-preview header,.score-details {flex-wrap:wrap;gap:6px}
+:is(.slot,.note-detail) .score-preview :is(header,footer) button {
+  display:flex;align-items:center;justify-content:center;
+  height:31px;gap:7px;padding:0 10px;
+  border-radius:6px;font-size:13px;font-weight:500;
+  color:var(--dim);box-shadow:var(--control-shadow);
+}
+.score-preview :is(header,footer) svg {width:15px;height:15px}
+.score-preview header [aria-pressed=true] {background:var(--hover);color:var(--ink)}
+.score-preview button:disabled {opacity:.4}
+.score-preview :is(header,footer) button:enabled:hover {color:var(--ink);background:var(--hover)}
+.score-preview .score-zoom {display:flex;align-items:center;margin-left:6px;border:1px solid var(--edge);border-radius:6px}
+:is(.slot,.note-detail) .score-preview .score-zoom button {height:29px;box-shadow:none;padding:0 7px;font:12px var(--mono)}
+.score-zoom button:nth-child(2) {min-width:50px;color:var(--ink)}
+.score-body {
+  display:grid;grid-template-columns:52px minmax(0,1fr);background:var(--soft);
+  border:1px solid var(--edge);border-radius:4px;overflow:hidden;font:11px var(--mono);
+  user-select:none;
+}
+.score-keys {border-right:1px solid var(--edge);background:var(--hover)}
+.score-corner,.score-ruler {
+  height:var(--ruler);background:var(--soft);color:var(--dim);
+  border-bottom:1px solid var(--edge);
+}
+.score-corner {justify-content:center;gap:5px}
+.score-keyboard,.score-grid {
+  display:grid;height:var(--pitch-height);grid-template-rows:repeat(var(--rows),minmax(0,1fr));
+}
+.score-keyboard {cursor:grab;touch-action:none}
+.score-keyboard:active {cursor:grabbing}
+.score-keyboard:focus-visible {outline-offset:-2px}
+.score-key {
+  display:grid;place-items:center;overflow:hidden;line-height:1;
+  background:var(--paper);color:var(--dim);box-shadow:inset 0 -1px var(--line);
+}
+.score-key[data-sharp=true] {background:var(--hover);color:var(--ink)}
+.score-key[data-selected=true] {color:var(--active);background:var(--wash);font-weight:600}
+.fixed-roll {grid-template-rows:auto auto}
+.fixed-roll .step-ruler {grid-column:2;border:0;border-bottom:1px solid var(--edge);border-radius:0}
+.fixed-roll .score-keys {grid-area:2/1;display:grid;grid-template-rows:repeat(var(--levels),1fr)}
+.fixed-roll .score-key span {max-width:100%;padding:0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fixed-roll .sequence {
+  grid-area:2/2;margin:0;border:0;color:var(--note);
+  min-height:calc(15px * var(--levels));
+}
+.fixed-roll .sequence-column {border:0;box-shadow:inset 1px 0 var(--line)}
+.fixed-roll .sequence-column:focus-within {outline-offset:-2px}
+.fixed-roll .sequence-column i {
+  inset-inline:0;height:calc(100% / var(--levels) - 2px);padding-inline:1px;
+  background:var(--note);color:var(--paper);font:500 10px/1.2 var(--mono);
+  display:grid;place-items:center;overflow:hidden;white-space:nowrap;
+}
+.fixed-roll .sequence-column[data-now] i {background:color-mix(in srgb,var(--ink) 70%,var(--signal))}
+.fixed-roll .sequence-column[data-pending] i {background:var(--wash);color:var(--active);border:1px solid var(--active)}
+/* Keep native horizontal panning without changing the roll's height on zoom. */
+.score-window {overflow-x:auto;scrollbar-width:none}
+.score-window::-webkit-scrollbar {display:none}
+.score-track {position:relative;overflow:clip}
+:is(.slot,.note-detail) .score-preview .score-ruler button {display:block;flex:1;min-width:0;overflow:hidden;height:100%;text-align:center;padding:0;cursor:crosshair;color:var(--dim);border-radius:0;font:11px var(--mono);border-left:1px solid var(--edge)}
+:is(.slot,.note-detail) .score-preview .score-ruler button:nth-child(4n+1) {font-weight:700;color:var(--ink)}
+:is(.slot,.note-detail) .score-preview .score-ruler button:hover {background:var(--wash);color:var(--active)}
+:is(.slot,.note-detail) .score-preview .score-ruler button:focus-visible {outline-offset:-2px}
+.score-grid,.score-velocity {
+  position:relative;
+  background-image:linear-gradient(to right,color-mix(in srgb,var(--ink) 25%,var(--soft)) 1px,transparent 1px),
+    linear-gradient(to right,var(--edge) 1px,transparent 1px),
+    linear-gradient(to right,var(--line) 1px,transparent 1px);
+  background-size:calc(1600% / var(--steps)) 100%,calc(400% / var(--steps)) 100%,calc(100% / var(--steps)) 100%;
+}
+.score-grid {cursor:crosshair;touch-action:pan-x pan-y}
+/* The grid holds focus after a draw or deletion. Its outer outline clips into the ruler. */
+.score-preview .score-grid:focus-visible {outline:none}
+.score-row {box-shadow:inset 0 -1px var(--line)}
+.score-row[data-sharp=true] {background:color-mix(in srgb,var(--ink) 3%,transparent)}
+.score-row[data-selected=true] {background:color-mix(in srgb,var(--signal) 8%,transparent)}
+.score-preview .score-grid .score-note {
+  display:block;padding:0;position:absolute;height:calc(100% / var(--rows) - 2px);margin-top:1px;
+  border-radius:3px;
+  background:var(--note);color:var(--paper);cursor:grab;touch-action:none;
+  text-align:center;font:500 var(--label,12px)/1 var(--mono);container:note / inline-size;
+}
+@container note (width < 38px) {
+  .score-note span {display:block;text-align:center;font-size:10px;padding-left:0}
+}
+@container note (width < 23px) {
+  .score-note span {display:none}
+}
+.score-note i {position:absolute;inset:0 0 0 auto;width:min(9px,35%);cursor:ew-resize}
+.score-note:active {cursor:grabbing}
+.score-note:hover {filter:brightness(.93)}
+.score-note i:hover::before {content:'';position:absolute;inset:25% 3px 25% auto;border-right:1px solid currentColor}
+.score-preview .score-note[aria-pressed=true] {background:var(--ink);color:var(--paper)}
+.score-preview .score-note[data-active=true] {
+  background:color-mix(in srgb,var(--ink) 70%,var(--signal));color:var(--paper);
+}
+.score-preview .score-note:focus-visible,
+.score-grid:focus-visible .score-note[aria-pressed=true] {
+  outline:2px solid transparent;outline-offset:-2px;box-shadow:inset 0 0 0 2px var(--signal);
+}
+.score-range,.score-velocity {height:var(--velocity);border-top:1px solid var(--edge)}
+.score-range {
+  display:flex;flex-direction:column;justify-content:space-between;text-align:right;
+  padding:4px 8px;color:var(--dim);
+}
+.score-velocity i {
+  position:absolute;bottom:0;width:2px;background:var(--signal);color:var(--signal);
+  transform:translateX(4px);
+}
+.score-velocity i::before {
+  content:'';position:absolute;top:-3px;left:-3px;
+  width:8px;height:8px;border:1px solid var(--paper);border-radius:50%;background:currentColor;
+}
+.score-velocity [data-selected=true]::before {outline:2px solid currentColor}
+.score-playhead {
+  position:absolute;inset-block:0;width:1px;background:var(--signal);pointer-events:none;
+}
+.score-playhead::before {
+  content:'';position:absolute;top:0;left:-5px;
+  border:5px solid transparent;border-top:7px solid var(--signal);
+}
+.score-details {padding-top:10px;min-height:40px;gap:6px 20px;font-size:12px;color:var(--dim)}
+.score-details strong {
+  min-width:46px;padding:3px 6px;border-radius:5px;text-align:center;
+  font:650 13px var(--mono);background:var(--note);color:var(--paper);
+}
+.score-details b {color:var(--ink);font:500 12px var(--mono)}
+.score-details label {display:flex;align-items:center;gap:5px}
+.score-details label b {min-width:3ch}
+.score-details input {width:105px;accent-color:var(--signal);cursor:pointer;touch-action:none}
+.score-details button {margin-left:auto}
+@container editor (max-width:710px) {
+  .score-preview header,.score-details {gap:6px 10px}
+  .score-preview .score-zoom {margin-left:auto}
+  :is(.slot,.note-detail) .score-preview :is(header,footer) button {font-size:12px;gap:4px;padding-inline:6px}
+  .score-body {grid-template-columns:42px minmax(0,1fr)}
+}
+@container editor (max-width:460px) {
+  .score-preview header {gap:5px}
+  .score-preview header button span {display:none}
+  .score-details input {width:75px}
+}
+
+.pg-score-example {display:inline-flex;align-items:center;gap:7px;color:var(--primary);margin-bottom:20px}
+.pg-score-example svg {width:17px}
+
+.native-roll .score-grid {background:none}
+.native-roll .score-grid canvas {position:absolute;inset:0;width:100%;height:100%}
+.native-roll .note-activity,.native-roll .native-beat {pointer-events:none}
+.native-roll .native-beat {position:absolute;inset-block:0;border-left:1px solid var(--line)}
+.native-roll .native-beat[data-strong=true] {border-left-color:var(--edge)}
+.native-roll .score-ruler {position:relative}
+:is(.slot,.note-detail) .native-roll .score-ruler button {position:absolute;text-overflow:clip;white-space:nowrap}
+:is(.slot,.note-detail) .native-roll .score-ruler button[data-strong=false] {color:var(--dim);font-weight:400}
+:is(.slot,.note-detail) .native-roll .score-ruler button[data-strong=true] {color:var(--ink);font-weight:700}
+.visual .native-roll .module-heading {justify-content:flex-end;margin-bottom:6px}
+.visual .native-roll[data-expanded=false] {--pitch-height:142px}
+.note-detail .native-roll {margin:0 16px 8px;container:editor / inline-size}
+.note-detail .native-roll[data-expanded=false] {--pitch-height:clamp(100px,15dvh,170px)}
+.note-detail .native-roll .module-heading {display:flex;align-items:center;margin-bottom:6px}
+.note-detail .native-roll .module-heading h2 {margin-right:auto;font-size:13px;font-weight:550}
+.part-detail:has(.native-roll[data-expanded=true]) {max-height:70dvh}

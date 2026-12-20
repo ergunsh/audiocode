@@ -43,6 +43,19 @@ function drawGrid(column:string){
   };
 }
 
+test('fixed rolls label the authored rows and show only sounding choices as notes',()=>{
+  const {container}=render(<Editor/>);
+  const keys=container.querySelectorAll('.fixed-roll .score-key');
+  expect(Array.from(keys,key=>key.textContent)).toEqual(['Re','Do','Rest']);
+  expect(container.querySelector('.fixed-roll .score-key[data-active=true]')).toBeNull();
+  expect(slider('Melody 2').parentElement!.querySelector('i')).toHaveTextContent('Do');
+  expect(slider('Energy 2').closest('.fixed-roll')).toBeNull();
+  drawGrid('Melody 1').down(50,20);
+  expect(keys[0]).not.toHaveAttribute('data-active');
+  expect(slider('Melody 1').parentElement).toHaveAttribute('data-now','true');
+  expect(slider('Melody 1').parentElement!.querySelector('i')).toHaveTextContent('Re');
+});
+
 test('a second press removes a note, with one Undo for a drag and no accidental repaint',()=>{
   render(<Editor/>);
   const grid=drawGrid('Melody 1');
@@ -176,4 +189,28 @@ test('double-clicking a single knob restores the score default even with a modif
   expect(slider('Tone')).toHaveAttribute('aria-valuenow','0');
   click('Undo');
   expect(slider('Tone')).toHaveAttribute('aria-valuenow','2');
+});
+
+test('a polyphonic roll uses Canvas history and comparisons, preserving unedited notes',()=>{
+  const keys:Control={type:'PianoRoll',id:'keys',label:'Keys',title:'Keys',key:'notes',bars:1};
+  const notes={notes:'[[0,4,60,96],[0,4,64,80]]'};
+  const canvas={...snapshot,controls:[keys],initial:notes,values:notes,kept:{},layout:'keys',variations:[]};
+  expect(validSpec(canvas)).toBe(true);
+  render(<Editor canvas={canvas}/>);
+  const note=(name:string)=>screen.getByRole('button',{name:name+' · 1.1.1'});
+  click('Expand piano roll');
+  fireEvent.keyDown(note('C4'),{key:'ArrowUp'});
+  expect(note('C♯4')).toHaveStyle({width:'25%'});
+  expect(note('E4')).toBeVisible();
+  expect(screen.getByRole('status')).toHaveTextContent('Updating audio');
+  click('Undo');
+  expect(note('C4')).toBeVisible();
+  click('Redo');
+  expect(note('C♯4')).toBeVisible();
+  click('Original');
+  expect(note('C4')).toBeVisible();
+  click('Current');
+  expect(note('C♯4')).toBeVisible();
+  click('Reset all controls');
+  expect(note('C4')).toBeVisible();
 });

@@ -64,7 +64,7 @@
   background-size:12.5% 100%,100% 25%;
   background-position:-1px 0,0 1px;
 }
-.visual-plot.roll-plot {background-size:6.25% 100%,100% 12.5%}
+.visual-plot.roll-plot {background-size:6.25% 100%,100% 25%}
 .visual-plot svg {position:absolute;inset:0;width:100%;height:100%;color:var(--signal);fill:currentColor}
 .visual-plot .signal-waveform {stroke:currentColor;stroke-width:4}
 .visual-plot .signal-envelope {fill-opacity:.12;stroke:currentColor;stroke-width:1.75;vector-effect:non-scaling-stroke}

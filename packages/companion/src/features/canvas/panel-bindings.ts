@@ -20,7 +20,7 @@ function localControls(controls: readonly Control[], bind?: Bind) {
       }
       case 'MultiSelect': return {...c,options:c.options.filter(visible).map(rename)};
       case 'Curve':
-      case 'PianoRoll': return {...c,keys:c.keys.filter(k=>aliases.has(k)).map(k=>aliases.get(k)!)};
+      case 'PianoRoll': return 'key' in c ? rename(c) : {...c,keys:c.keys.filter(k=>aliases.has(k)).map(k=>aliases.get(k)!)};
       case 'Steps':
       case 'Choice': return rename(c);
       default: return {...c,axis:rename(c.axis)};

@@ -1,13 +1,14 @@
 import {useEffect, useRef, useState} from 'react';
 import {
   ArrowLeft, ChevronLeft, ChevronRight, CodeXml, Grid2X2, LayoutGrid, PanelsTopLeft, Menu, MessageSquare,
-  Moon, Pause, Play, Repeat2, RotateCcw, Rows2, Search, Smartphone, Sun, X,
+  Moon, Pause, Piano, Play, Repeat2, RotateCcw, Rows2, Search, Smartphone, Sun, X,
 } from 'lucide-react';
 import type {CanvasSpec} from '../../../sdk/src/canvas';
 import {elements, elementsIn, examples, groups, samples, type Example} from './catalog';
 import {Inspector, NotesDialog, type Notes} from './Inspector';
 import {Preview} from './Preview';
 import {LoopIndicators} from './LoopIndicators';
+import {ScorePreview} from './ScorePreview';
 
 const storageKey = 'audiocode.playground.notes.v1';
 function readNotes():Notes {
@@ -25,6 +26,7 @@ function Related({example,spec}:{example:Example;spec:CanvasSpec}) {
     {links.map(e => <a key={e.id} href={'#'+e.id}>
       {e.name}{e.name==='PianoRoll' && (e.group==='Views' ? ' view' : ' control')}
     </a>)}
+    {example.name==='PianoRoll' && <a href="#score">Score preview</a>}
   </div>;
 }
 
@@ -65,6 +67,7 @@ export function Playground() {
   const [hash,setHash] = useState(location.hash);
   const focus = examples.find(e => e.id===hash.slice(1));
   const loops = hash==='#loops';
+  const score = hash==='#score';
   const layouts = hash==='#layouts' || focus?.group==='Sample layouts';
   const collection = layouts ? samples : elements;
   const home = layouts ? '#layouts' : '#all';
@@ -108,7 +111,7 @@ export function Playground() {
   },[dialog]);
   function filter(value:string) {
     setSearch(value);
-    if (focus || loops) {
+    if (focus || loops || score) {
       history.replaceState(null,'',home);
       setHash(home);
     }
@@ -139,9 +142,10 @@ export function Playground() {
       <nav aria-label="Canvas elements" onClick={e => {
         if ((e.target as Element).closest('a')) {setMenu(false);setSearch('');}
       }}>
-        <a href="#all" aria-current={!layouts&&!focus&&!loops&&!query?'page':undefined}><LayoutGrid/>All elements<small>{elements.length}</small></a>
+        <a href="#all" aria-current={!layouts&&!focus&&!loops&&!score&&!query?'page':undefined}><LayoutGrid/>All elements<small>{elements.length}</small></a>
         <a href="#layouts" aria-current={layouts&&!focus&&!query?'page':undefined}><PanelsTopLeft/>Sample layouts<small>{samples.length}</small></a>
         <a href="#loops" aria-current={loops?'page':undefined}><Repeat2/>Loop indicators</a>
+        <a href="#score" aria-current={score?'page':undefined}><Piano/>Score preview</a>
         {(layouts ? ['Sample layouts'] : groups).map(group => <section key={group}>
           <h2>{layouts ? 'Examples' : group}</h2>
           {matches.filter(e => e.group===group).map(({icon:Icon,name,id}) =>
@@ -157,8 +161,9 @@ export function Playground() {
         <header className="pg-header">
           <button className="pg-icon pg-menu" aria-label="Browse elements" aria-expanded={menu} onClick={() => setMenu(true)}><Menu/></button>
           <div>
-            <h1>{loops ? 'Loop indicators' : 'Companion playground'}</h1>
-            <p>{loops ? 'Click Playhead to follow playback across all three plots. Use the arrows to browse bars.' :
+            <h1>{score ? 'Keys & drums' : loops ? 'Loop indicators' : 'Companion playground'}</h1>
+            <p>{score ? 'Scroll to change pitches. Click the ruler to jump in time, or click the grid to add notes. Silent preview.' :
+              loops ? 'Click Playhead to follow playback across all three plots. Use the arrows to browse bars.' :
               (layouts ? 'Explore complete Canvas layouts with simulated data.' : 'Try the Canvas elements agents can use.')+' Previews run without audio.'}</p>
           </div>
           <div className="pg-tools">
@@ -172,6 +177,8 @@ export function Playground() {
           </div>
         </header>
         {loops && <LoopIndicators animate={animate} dark={dark}/>}
+        {score && <ScorePreview animate={animate}/>}
+        {layouts && !focus && !query && <a className="pg-score-example" href="#score"><Piano/>Try the editable score in Keys &amp; drums</a>}
         {focus ? <div className="pg-toolbar">
           <a href={home}><ArrowLeft/>{layouts ? 'Sample layouts' : 'All elements'}</a>
           <span>{index+1} / {collection.length}</span>
@@ -186,7 +193,7 @@ export function Playground() {
           <button className="pg-action" onClick={() => filter('')}>Clear search</button>
         </div>}
         {[...groups,'Sample layouts'].map(group => {
-          const visible = loops ? [] : focus ? [focus].filter(e => e.group===group) : matches.filter(e => e.group===group);
+          const visible = loops || score ? [] : focus ? [focus].filter(e => e.group===group) : matches.filter(e => e.group===group);
           return <section className="pg-group" key={group} hidden={!visible.length}>
             {!focus && <header>
               <h2>{group}</h2><small>{visible.length}</small>

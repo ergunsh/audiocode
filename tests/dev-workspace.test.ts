@@ -39,9 +39,9 @@ test('empty workspace and candidate overflow are explicit results',async()=>{
 test('the public examples are all discoverable without evaluating their music',async()=>{
   const {readdir}=await import('node:fs/promises');
   const standalone=(await readdir('examples')).filter(path=>path.endsWith('.ts'));
-  const expected=[...standalone,'double-take/song.ts','glasshouse/song.ts'].sort();
+  const expected=[...standalone,'double-take/song.ts','glasshouse/song.ts','keys-and-drums/song.ts'].sort();
   const catalog=await discoverWorkspace('examples');
-  assert.equal(expected.length,31);
+  assert.equal(expected.length,32);
   assert.deepEqual(catalog.entries.map(row=>row.path),expected);
   // Two panel helpers and two compiled processors are scanned alongside the scores.
   assert.equal(catalog.scannedFiles,expected.length+4);

@@ -29,6 +29,8 @@ export type Control<Key extends string = string> = {
   | { readonly type: "Choice"; readonly key: string; readonly options: readonly string[] }
   | { readonly type: "MultiSelect"; readonly options: readonly { readonly key: string; readonly label: string; readonly solo?: readonly SoloTarget[] }[] }
   | { readonly type: "PianoRoll" | "Curve"; readonly keys: readonly string[]; readonly levels: readonly string[] }
+  /** A repeating 4/4 clip. Its value is JSON.stringify of PianoRollNote tuples. */
+  | { readonly type: "PianoRoll"; readonly key: string; readonly bars: 1 | 2 | 4 }
   | { readonly type: "Steps"; readonly key: string; readonly presets: Readonly<Record<string, string>> }
 );
 
@@ -141,7 +143,7 @@ export function keysFor(control: Control): string[] {
     case "Decay": return [control.axis.key];
     case "MultiSelect": return control.options.map(option => option.key);
     case "Curve":
-    case "PianoRoll": return [...control.keys];
+    case "PianoRoll": return "key" in control ? [control.key] : [...control.keys];
     case "Choice":
     case "Steps": return [control.key];
   }
@@ -154,6 +156,32 @@ const label = (v: unknown, limit = 48): v is string =>
   typeof v === "string" && !!v.trim() && v.length <= limit && !/[\x00-\x1f]/.test(v);
 const id = (v: unknown) => label(v, 128) && /^[A-Za-z][A-Za-z0-9_.-]*$/.test(v) && !(v in Object.prototype);
 const steps = (v: unknown) => typeof v === "string" && /^[012]{16}$/.test(v);
+/** Start and length in sixteenths, MIDI pitch and MIDI velocity. */
+export type PianoRollNote = [start: number, length: number, midi: number, velocity: number];
+export const maxRollNotes = 64;
+
+// The wire format stays a single scalar so comparisons, panel bindings and
+// variation receipts all use the same atomic value, even for a chord.
+function validRoll(value: unknown, bars: number): boolean {
+  if (typeof value !== "string" || value.length > 1024 || !value.startsWith("[")) return false;
+  let notes: unknown;
+  try { notes = JSON.parse(value); } catch { return false; }
+  if (!Array.isArray(notes) || notes.length > maxRollNotes) return false;
+  const occupied = new Set<number>();
+  for (const note of notes) {
+    if (!Array.isArray(note) || note.length !== 4 || !note.every(Number.isInteger)) return false;
+    const [start, length, midi, velocity] = note as PianoRollNote;
+    if (start < 0 || length < 1 || start + length > bars * 16 ||
+        midi < 0 || midi > 127 || velocity < 1 || velocity > 127) return false;
+    for (let i = start; i < start + length; i++) {
+      const cell = i * 128 + midi;
+      if (occupied.has(cell)) return false;
+      occupied.add(cell);
+    }
+  }
+  return JSON.stringify(notes) === value;
+}
+
 const fields = (v: Record<string, unknown>, names: string[]) => Object.keys(v).every(key => names.includes(key));
 const list = (v: unknown, min: number, max: number, check: (item: unknown) => boolean): v is unknown[] =>
   Array.isArray(v) && v.length >= min && v.length <= max && Array.from(v).every(check);
@@ -203,7 +231,10 @@ function validControl(c: unknown): c is Control {
       object(o) && fields(o, ["key","label","solo"]) && id(o.key) && label(o.label, 32) &&
       (!("solo" in o) || validSolo(o.solo)));
     case "Curve":
-    case "PianoRoll": return only("keys","levels") && list(c.keys, 2, 16, id) && labels(c.levels, 16);
+    case "PianoRoll":
+      if (c.type === "PianoRoll" && "key" in c) return only("key","bars") && id(c.key) &&
+        (c.bars === 1 || c.bars === 2 || c.bars === 4);
+      return only("keys","levels") && list(c.keys, 2, 16, id) && labels(c.levels, 16);
     case "Steps": return only("key","presets") && id(c.key) && object(c.presets) && Object.keys(c.presets).length <= 4
       && Object.entries(c.presets).every(([name, pattern]) => label(name, 16) && steps(pattern));
     default: return false;
@@ -225,7 +256,9 @@ export function validValues(controls: readonly Control[], value: unknown, partia
       case "Choice": if (!index(c.key, c.options.length)) return false; break;
       case "MultiSelect": if (!keys.every(k => index(k, 2))) return false; break;
       case "Curve":
-      case "PianoRoll": if (!keys.every(k => index(k, c.levels.length))) return false; break;
+      case "PianoRoll":
+        if ("key" in c ? !validRoll(value[c.key], c.bars) : !keys.every(k => index(k, c.levels.length))) return false;
+        break;
       case "Steps": if (!steps(value[c.key])) return false; break;
       default:
         for (const a of c.type === "Pad" ? [c.x, c.y] : c.type === "Knobs" ? c.knobs : [c.axis]) {
@@ -258,6 +291,8 @@ export function validSpec(v: unknown): v is CanvasSpec {
     if (c.type === "Panel" && Object.values(c.bind).some(key => !keys.has(key))) return false;
   }
   const initial = v.initial;
+  // Reserve space for the other keys in the 16 KiB preview request.
+  if (controls.filter(c => c.type === "PianoRoll" && "key" in c).length > 8) return false;
   if (keys.size > 32 || !validValues(controls, initial)) return false;
   let budget = 64, views = 8;
   function visit(node: unknown, depth: number): boolean {
@@ -334,9 +369,9 @@ export function validReceipt(v: unknown, project: string): boolean {
       typeof v.updatedAt !== "string" || !Number.isFinite(Date.parse(v.updatedAt)) ||
       new Date(v.updatedAt).toISOString() !== v.updatedAt || !object(v.initial) || !object(v.kept)) return false;
   const {initial, kept} = v;
-  const value = (x: unknown) => steps(x) || (typeof x === "number" && Number.isFinite(x) && Math.abs(x) <= 1e6);
+  const value = (x: unknown) => steps(x) || validRoll(x, 4) || (typeof x === "number" && Number.isFinite(x) && Math.abs(x) <= 1e6);
   return Object.keys(initial).length <= 32 && (v.phase === "draft" || Object.keys(kept).length > 0) &&
     (v.version !== 3 || Object.keys(initial).length === Object.keys(kept).length) &&
     Object.entries(initial).every(([key, x]) => id(key) && value(x)) &&
-    Object.entries(kept).every(([key, x]) => Object.hasOwn(initial, key) && typeof x === typeof initial[key] && value(x));
+    Object.entries(kept).every(([key, x]) => Object.hasOwn(initial, key) && typeof x === typeof initial[key] && steps(x) === steps(initial[key]) && value(x));
 }

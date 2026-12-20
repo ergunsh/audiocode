@@ -55,6 +55,152 @@ test('sample layouts validate as complete SDK specs and cover the entire element
   expect(new Set(samples.flatMap(sample => elementsIn(sample.spec)))).toEqual(new Set(elements));
 });
 
+test('Keys & drums keeps local edits when expanding the compact roll beside other controls', () => {
+  history.replaceState(null,'','#score');
+  const {container} = render(<Playground/>);
+  expect(screen.getByText('Tape delay')).toBeVisible();
+  expect(screen.getByText('Hi-hat pattern')).toBeVisible();
+  expect(screen.queryByLabelText('Note velocity')).toBeNull();
+  expect(screen.queryByTitle('C5 · MIDI 72')).toBeNull();
+  const note = screen.getByRole('button',{name:'C♯5 · 2.1.3'});
+  fireEvent.click(note);
+  fireEvent.keyDown(note,{key:'ArrowRight'});
+  fireEvent.click(screen.getByLabelText('Expand piano roll'));
+  expect(note).toHaveAccessibleName('C♯5 · 2.1.4');
+  expect(screen.getByLabelText('Note velocity')).toHaveValue('93');
+  fireEvent.click(screen.getByLabelText('Collapse piano roll'));
+  expect(container.querySelector('.score-details')).toBeNull();
+  expect(note).toHaveAccessibleName('C♯5 · 2.1.4');
+});
+
+test('Score preview keeps exact pitches and timing when folding', () => {
+  history.replaceState(null,'','#score');
+  const {container} = render(<Playground/>);
+  fireEvent.click(screen.getByLabelText('Expand piano roll'));
+  const click = (name:string)=>fireEvent.click(screen.getByRole('button',{name}));
+  expect(screen.getByRole('link',{name:'Score preview'})).toHaveAttribute('aria-current','page');
+  const note = screen.getByRole('button',{name:'C♯5 · 2.1.3'});
+  fireEvent.click(note);
+  expect(screen.getByTitle('C♯5 · MIDI 73')).toHaveAttribute('data-selected','true');
+  expect(note).toHaveStyle({left:'56.25%',width:'6.25%'});
+  const details = container.querySelector('.score-details');
+  expect(details).toHaveTextContent('554.37 Hz');
+  expect(details).toHaveTextContent('Length 0.5 beats');
+  expect(details).toHaveTextContent('Velocity 93');
+  expect(screen.getByTitle('C5 · MIDI 72')).toBeVisible();
+  click('Fold');
+  expect(screen.queryByTitle('C5 · MIDI 72')).toBeNull();
+  expect(note).toHaveAttribute('aria-pressed','true');
+  expect(note).toHaveStyle({left:'56.25%',width:'6.25%'});
+  click('Velocity');
+  expect(container.querySelector('.score-velocity')).toBeNull();
+});
+
+test('Score edits snap to sixteenths, preserve chords and undo a whole drag at once', () => {
+  history.replaceState(null,'','#score');
+  const {container} = render(<Playground/>);
+  fireEvent.click(screen.getByLabelText('Expand piano roll'));
+  const grid = container.querySelector<HTMLElement>('.score-grid')!;
+  grid.setPointerCapture = vi.fn();
+  vi.spyOn(grid,'getBoundingClientRect').mockReturnValue({left:0,top:0,width:960,height:400} as DOMRect);
+  const pointer = {pointerId:1,button:0,clientX:5,clientY:10};
+  fireEvent.pointerDown(grid,pointer);
+  fireEvent.pointerMove(grid,{...pointer,clientX:35});
+  fireEvent.pointerMove(grid,{...pointer,clientX:65});
+  fireEvent.pointerUp(grid,{...pointer,clientX:65});
+  const note = screen.getByRole('button',{name:'D5 · 1.1.1'});
+  expect(note).toHaveStyle({width:'9.375%'});
+  expect(screen.getByRole('button',{name:'F♯4 · 1.1.1'})).toBeVisible();
+  fireEvent.click(screen.getByLabelText('Undo'));
+  expect(note).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText('Redo'));
+  const restored = screen.getByRole('button',{name:'D5 · 1.1.1'});
+  fireEvent.keyDown(restored,{key:'ArrowDown'});
+  fireEvent.keyDown(restored,{key:'ArrowRight'});
+  fireEvent.keyDown(restored,{key:'ArrowRight',shiftKey:true});
+  expect(restored).toHaveAccessibleName('C♯5 · 1.1.2');
+  expect(restored).toHaveStyle({left:'3.125%',width:'12.5%'});
+  fireEvent.change(screen.getByLabelText('Note velocity'),{target:{value:'71'}});
+  expect(container.querySelector('.score-details')).toHaveTextContent('Velocity 71');
+  fireEvent.keyDown(restored,{key:'Delete'});
+  expect(restored).not.toBeInTheDocument();
+  fireEvent.keyDown(grid,{key:'z',metaKey:true});
+  expect(screen.getByRole('button',{name:'C♯5 · 1.1.2'})).toBeVisible();
+  fireEvent.click(screen.getByLabelText('Reset notes'));
+  expect(screen.queryByRole('button',{name:'C♯5 · 1.1.2'})).toBeNull();
+});
+
+test('Grid scroll changes pitches, horizontal gestures pan, and Show all notes restores both axes', () => {
+  history.replaceState(null,'','#score');
+  const {container} = render(<Playground/>);
+  const grid = container.querySelector('.score-grid')!;
+  const wheel = {cancelable:true,deltaY:-32};
+  expect(fireEvent.wheel(grid,{...wheel,deltaX:90})).toBe(true);
+  expect(fireEvent.wheel(grid,{...wheel,shiftKey:true})).toBe(true);
+  expect(screen.queryByTitle('E5 · MIDI 76')).toBeNull();
+  expect(fireEvent.wheel(grid,wheel)).toBe(false);
+  expect(screen.getByTitle('E5 · MIDI 76')).toBeVisible();
+  fireEvent.wheel(grid,{...wheel,metaKey:true});
+  const track = container.querySelector('.score-track')!;
+  expect(track).not.toHaveStyle({width:'100%'});
+  fireEvent.click(screen.getByLabelText('Show all notes'));
+  expect(track).toHaveStyle({width:'100%'});
+  expect(screen.queryByTitle('E5 · MIDI 76')).toBeNull();
+  expect(screen.getByTitle('G3 · MIDI 55')).toBeVisible();
+});
+
+test('The ruler seeks within a beat after zooming and panning, with beat starts for keyboard activation', () => {
+  history.replaceState(null,'','#score');
+  const {container} = render(<Playground/>);
+  const beat = screen.getByLabelText('Seek to beat 5');
+  const playhead = container.querySelector('.score-playhead');
+  vi.spyOn(beat,'getBoundingClientRect').mockReturnValue({left:-50,width:400} as DOMRect);
+  fireEvent.click(beat,{clientX:250,detail:1});
+  expect(playhead).toHaveStyle({left:'59.375%'});
+  fireEvent.click(beat,{detail:0});
+  expect(playhead).toHaveStyle({left:'50%'});
+});
+
+test('Zoom buttons and modified wheel zoom the clip without taking over regular scrolling', () => {
+  history.replaceState(null,'','#score');
+  const {container} = render(<Playground/>);
+  fireEvent.click(screen.getByLabelText('Expand piano roll'));
+  const track = container.querySelector('.score-track')!;
+  const wheel = {deltaY:-100,cancelable:true};
+  expect(fireEvent.wheel(track,wheel)).toBe(true);
+  expect(track).toHaveStyle({width:'100%'});
+  fireEvent.click(screen.getByLabelText('Zoom in'));
+  expect(track).toHaveStyle({width:'200%'});
+  fireEvent.click(screen.getByLabelText('Zoom out'));
+  expect(track).toHaveStyle({width:'100%'});
+  for (const modifier of [{metaKey:true},{ctrlKey:true}]) {
+    expect(fireEvent.wheel(track,{...wheel,...modifier})).toBe(false);
+    expect(track).not.toHaveStyle({width:'100%'});
+    fireEvent.click(screen.getByLabelText('Fit both bars'));
+    expect(track).toHaveStyle({width:'100%'});
+  }
+});
+
+test('Score preview highlights playing notes only in the grid and loops after two bars', () => {
+  vi.useFakeTimers();
+  try {
+    history.replaceState(null,'','#score');
+    const {container} = render(<Playground/>);
+    const active = ()=>{
+      expect(container.querySelector('.score-key[data-active]')).toBeNull();
+      return Array.from(container.querySelectorAll('.score-note[data-active=true]'),note=>note.textContent).sort();
+    };
+    fireEvent.click(screen.getByText('Animate'));
+    expect(active()).toEqual(['B3','D4','F♯4']);
+    fireEvent.click(screen.getByRole('button',{name:'Seek to beat 5'}));
+    expect(active()).toEqual(['A3','B4','D4','F♯4']);
+    act(()=>{vi.advanceTimersByTime(2100);});
+    expect(active()).toEqual(['B3','D4','F♯4']);
+    fireEvent.click(screen.getByText('Pause'));
+    expect(active()).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
 test('Loop indicators shares the preview clock across the rulers, plots, tracks and player', () => {
   vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
   const request = vi.spyOn(globalThis,'fetch');
@@ -370,4 +516,34 @@ test('feedback stays local and distinguishes the two PianoRoll elements across r
   fireEvent.click(screen.getByText('Notes 1'));
   expect(screen.getByRole('textbox',{name:'PianoRoll · Views'})).toHaveValue('Check the cursor');
   expect(screen.queryByRole('textbox',{name:'PianoRoll · Controls'})).toBeNull();
+});
+
+test('The key ruler browses and edits pitches beyond the clip without changing time zoom', () => {
+  history.replaceState(null,'','#score');
+  const {container} = render(<Playground/>);
+  const ruler = screen.getByRole('group',{name:'Pitch range'});
+  const grid = container.querySelector<HTMLElement>('.score-grid')!;
+  grid.setPointerCapture = vi.fn();
+  vi.spyOn(grid,'getBoundingClientRect').mockReturnValue({left:0,top:0,width:960,height:187} as DOMRect);
+  expect(fireEvent.wheel(ruler,{deltaY:-32,cancelable:true})).toBe(false);
+  expect(screen.getByTitle('E5 · MIDI 76')).toBeVisible();
+  fireEvent.keyDown(ruler,{key:'PageUp'});
+  expect(screen.getByTitle('E6 · MIDI 88')).toBeVisible();
+  const pointer = {pointerId:1,button:0,clientX:5,clientY:4};
+  fireEvent.pointerDown(grid,pointer);
+  fireEvent.pointerUp(grid,pointer);
+  expect(screen.getByLabelText('E6 · 1.1.1')).toBeVisible();
+  fireEvent.keyDown(ruler,{key:'PageDown'});
+  expect(screen.queryByLabelText('E6 · 1.1.1')).toBeNull();
+  fireEvent.doubleClick(ruler);
+  expect(screen.getByLabelText('E6 · 1.1.1')).toBeVisible();
+  expect(screen.getByTitle('G3 · MIDI 55')).toBeVisible();
+  const rows = ruler.childElementCount;
+  expect(fireEvent.wheel(grid,{altKey:true,deltaY:-100,cancelable:true})).toBe(false);
+  expect(ruler.childElementCount).toBeLessThan(rows);
+  expect(container.querySelector('.score-track')).toHaveStyle({width:'100%'});
+  fireEvent.wheel(ruler,{deltaY:5000});
+  expect(screen.getByTitle('C-1 · MIDI 0')).toBeVisible();
+  fireEvent.wheel(ruler,{deltaY:-5000});
+  expect(screen.getByTitle('G9 · MIDI 127')).toBeVisible();
 });

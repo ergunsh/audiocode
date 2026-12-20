@@ -236,7 +236,9 @@ test('the piano roll can inspect and loop the second bar without seeking',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Next bar for Notes'}));
   expect(vi.mocked(useSignals).mock.lastCall?.slice(3,5)).toEqual([480000,576000]);
   expect(setLoop).not.toHaveBeenCalled();
-  expect(screen.getByRole('img',{name:/1 note,/})).toBeVisible();
+  const plot=screen.getByRole('img',{name:'1 note, MIDI 48 to 48, C3'});
+  expect(plot).toBeVisible();
+  expect(screen.getByTitle('C3 · MIDI 48')).toBeVisible();
   dragOn(screen.getByRole('slider',{name:'Notes loop'}),75,25);
   expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:10.5,end:11.5},{playFromStart:true});
 });

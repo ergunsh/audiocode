@@ -151,3 +151,5 @@
   .pg-editors>div {grid-template-columns:minmax(0,1fr);margin-block:10px}
   .pg-loops .deck strong {display:none}
 }
+
+.pg .score-layout .canvas-page {border:1px solid var(--edge);border-radius:14px}

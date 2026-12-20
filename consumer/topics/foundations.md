@@ -104,7 +104,17 @@ its own sound. Individual MultiSelect options can have their own `solo` lists.
   each. Bind each option independently to 0 or 1.
 - `Steps` uses one `key` for a 16-digit pattern of 0, 1 or 2 and a
   `presets` object with up to four named patterns.
-- `PianoRoll` and `Curve` take 2–16 ordered `keys`, one per column, with
+- For editable chords or a melody with variable note lengths, use
+  `{type:"PianoRoll", id:"keys", title:"Electric piano", label:"Piano", key:"notes", bars:2}`.
+  Bind `notes` to a string such as `JSON.stringify([[0,4,60,90],[0,4,64,80]])`.
+  Each tuple gives the zero-based start and length in sixteenths, MIDI
+  pitch (0–127) and velocity (1–127). Use 1, 2 or 4 bars of 4/4. Keep each
+  note inside the clip and avoid overlapping notes on the same pitch.
+  Each of up to eight rolls accepts 0–64 notes. In `preview`, parse the
+  string, stack simultaneous notes, use `silence` for empty slots and
+  repeat the phrase from bar one. Convert length to `beats(length / 4)`
+  and velocity to `norm(velocity / 127)`. Click the ruler to seek.
+- For a fixed set of choices, `PianoRoll` and `Curve` take 2–16 ordered `keys`, one per column, with
   zero-based indices into 2–16 named `levels`. Decide what each level means
   in the score. For an editable melody, include a level called `Rest` or
   `–` and emit no note for that index. Clicking a note again or pressing
@@ -122,8 +132,9 @@ and six levels below the root. Layout nodes contain data only.
 Place a view next to the choice it helps the listener make. For a change
 to the song structure, use `{type:"Arrangement"}` so they can loop the
 revised sections. For a phrase, use `{type:"PianoRoll", source:"sax"}`
-with a pattern or visible bus ID to show the resulting notes. The editable
-PianoRoll control above still needs its own keys.
+with a pattern or visible bus ID to show the resulting notes. This view
+is read-only. To let the listener change the phrase, add a PianoRoll
+control and have the score play its value.
 
 For sound design, try `{type:"Waveform", source:"kick"}` for the transient,
 `{type:"Envelope", source:"kick"}` for its level over time, or
@@ -131,7 +142,7 @@ For sound design, try `{type:"Waveform", source:"kick"}` for the transient,
 is adjusting. Omit `source` for the master mix. The [drum and bass
 recipe](../recipes/canvas.ts) pairs two views with their controls.
 
-Waveform, Envelope and the read-only PianoRoll share one inspected bar.
+Waveform, Envelope and an explicitly placed PianoRoll view share one inspected bar.
 By default, a new loop opens on its first bar. **Playhead** locks all
 three views to the bar being heard. Click it again to hold the current
 bar, or use either arrow to stop following and browse without seeking
@@ -151,7 +162,7 @@ which controls the listener can edit.
 Click the bottom player to seek. Drag in either direction and release to
 play the selection on repeat. You can also drag across Arrangement lanes,
 section strips, notes, waveforms and envelopes. The Arrangement ruler
-snaps to bars. In editable Steps, PianoRoll and Curve controls, drag on
+snaps to bars. In Steps, fixed-choice PianoRoll and Curve controls, drag on
 the strip above the cells to loop whole steps in the current bar. Use
 **Exit loop** in the player to return to normal playback.
 

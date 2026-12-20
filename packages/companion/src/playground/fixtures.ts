@@ -4,7 +4,7 @@ import {mixKey} from '@/data/mix';
 import {store} from '@/state/store';
 import type {Transport, TransportSnapshot} from '@/transport/scheduler.js';
 import type {Signal} from '@/features/canvas/signals';
-import {scopeSources,type CanvasLayout,type Values} from '../../../sdk/src/canvas';
+import {scopeSources,type PianoRollNote,type CanvasLayout,type Values} from '../../../sdk/src/canvas';
 
 const series = (length:number, build:(i:number)=>number) => Array.from({length}, (_,i) => build(i));
 const amplitude = series(256, i => {
@@ -147,3 +147,11 @@ export function previewClock(score:Arrangement) {
   }
   return {transport,tick};
 }
+
+// A two-bar 4/4 clip at 120 BPM. Starts and gates are in sixteenths.
+export const events:PianoRollNote[] = [
+  [0,3,66,106],[0,7,59,86],[0,7,62,62],[3,1,69,76],[4,2,71,98],[6,2,69,87],
+  [8,3,66,101],[8,7,55,80],[8,7,59,60],[8,7,62,39],[11,1,64,69],[12,4,69,112],
+  [16,2,71,104],[16,7,57,84],[16,7,62,60],[16,7,66,42],[18,2,73,93],[20,3,74,119],[23,1,73,74],
+  [24,3,71,108],[24,7,57,88],[24,7,61,65],[24,7,64,44],[27,1,69,79],[28,4,66,96],
+];

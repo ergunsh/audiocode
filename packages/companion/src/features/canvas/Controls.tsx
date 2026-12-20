@@ -14,6 +14,7 @@ export function describe(c: Control, v: Values) {
   if (c.type === 'Choice') return c.options[Number(v[c.key])]!;
   if (c.type === 'MultiSelect') return c.options.filter(o=>v[o.key]).map(o=>o.label).join(' · ')||'None';
   if ('levels' in c) return c.keys.map(k=>c.levels[Number(v[k])]).join(' · ');
+  if (c.type === 'PianoRoll') return JSON.parse(String(v[c.key])).length+' notes';
   if (c.type === 'Steps') {
     const n = String(v[c.key]).replace(/0/g,'').length;
     return n + (n === 1 ? ' hit' : ' hits');
@@ -159,7 +160,8 @@ function Sequence({control:c, values, applied, change, step}: EditorProps & {con
   function finish(e:React.PointerEvent<HTMLDivElement>){
     if(drag.current?.id===e.pointerId)drag.current=null;
   }
-  return <div className="sequence" data-shape={c.type}
+  const ruler=<StepRuler title={c.label} count={count} step={step}/>;
+  const grid=<div className="sequence" data-shape={c.type}
     style={{'--columns':count,'--levels':max+1} as CSSProperties}
     onPointerDown={e=>{
       if(e.button!==0||drag.current)return;
@@ -183,10 +185,24 @@ function Sequence({control:c, values, applied, change, step}: EditorProps & {con
               change({[key]:rest});
             }
           }}/>
-        {index!==rest&&<i style={{bottom:(index+.5)*100/(max+1)+'%'}}/>}
-        <span>{c.levels[index]}</span>
+        {index!==rest&&<i style={{bottom:(index+.5)*100/(max+1)+'%'}} aria-hidden="true">
+          {c.type==='PianoRoll'&&c.levels[index]}
+        </i>}
+        {c.type==='Curve'&&<span>{c.levels[index]}</span>}
       </div>;
     })}
+  </div>;
+  if(c.type==='Curve')return <>{ruler}{grid}</>;
+  // These rows are authored choices, including arbitrary names and optional rests.
+  return <div className="score-body fixed-roll" style={{'--levels':c.levels.length} as CSSProperties}>
+    {ruler}
+    <div className="score-keys" aria-hidden="true">
+      {[...c.levels].reverse().map((name,i)=><div key={i} className="score-key" title={name}
+        data-sharp={/^[A-G][#♯b♭]/.test(name)}>
+        <span>{name}</span>
+      </div>)}
+    </div>
+    {grid}
   </div>;
 }
 
@@ -205,10 +221,7 @@ export const ControlView = memo(function ControlView(props:EditorProps) {
     case 'Pad': return <Pad {...props} control={control} values={resolved}/>;
     case 'Decay': return <Decay {...props} control={control} values={resolved}/>;
     case 'Curve':
-    case 'PianoRoll': return <>
-      <StepRuler title={control.label} count={control.keys.length} step={props.step}/>
-      <Sequence {...props} control={control} values={resolved}/>
-    </>;
+    case 'PianoRoll': return 'key' in control ? null : <Sequence {...props} control={control} values={resolved}/>;
     case 'Knob': return <SingleKnob knob={{...control.axis,label:control.label}}
       value={Number(resolved[control.axis.key])} initial={props.initial} change={props.change}/>;
     case 'Slider': {
