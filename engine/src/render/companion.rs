@@ -152,15 +152,14 @@ pub(crate) fn notes(project: &ProjectIr, hash: &str, query: NoteQuery) -> Result
             PlacementBudget::Notes(&mut budget),
         )?;
         for (event, onset, id) in placed {
-            let note = NoteEvent::new(
-                CanonicalEventId::new(Arc::<str>::from(id.as_str())).map_err(schedule_error)?,
+            let Some((note, scheduled)) = schedule_placed_note(
+                &source.pattern,
+                event,
                 onset,
-                parse_beat(&event.duration.numerator, &event.duration.denominator)?,
-                decimal_beat(event.gate)?,
-            )
-            .map_err(schedule_error)?;
-            let Some(scheduled) =
-                schedule_note(&note, &tempo, query.sample_rate).map_err(schedule_error)?
+                &id,
+                &tempo,
+                query.sample_rate,
+            )?
             else {
                 continue;
             };
@@ -204,7 +203,17 @@ pub(crate) fn notes(project: &ProjectIr, hash: &str, query: NoteQuery) -> Result
                 section_cut_frame: cut,
                 onset_beats: onset.into(),
                 gate_end_beats: note.note_off_beat().map_err(schedule_error)?.into(),
-                onset_bars: meter.bar_at(onset).map_err(schedule_error)?.into(),
+                onset_bars: meter
+                    .bar_at(onset)
+                    .map_err(|error| {
+                        pattern_time_error(
+                            &source.pattern,
+                            event,
+                            "bar position",
+                            schedule_error(error),
+                        )
+                    })?
+                    .into(),
             });
         }
         Ok(())

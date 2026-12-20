@@ -67,6 +67,7 @@ import {
   ratCmp,
   ratDiv,
   ratFloor,
+  ratFromDecimal,
   ratFromJson,
   ratFromNumber,
   ratGte,
@@ -777,7 +778,7 @@ interface PatternMeta {
 const DEFAULT_CYCLE_LENGTH: PatternMeta["cycleLength"] = Object.freeze({ unit: "bars" as const, value: 1 });
 
 function offsetJsonFrom(value: Cycles | Beats | Ms): OffsetJson {
-  const rat = ratFromNumber(value.value);
+  const rat = value.unit === "cycles" ? ratFromNumber(value.value) : ratFromDecimal(value.value);
   assertRationalLimits(rat, "pattern.offset");
   return { unit: value.unit, value: ratToJson(rat) };
 }

@@ -7,10 +7,38 @@ import {
   arrange, audioClip, bars, beats, bipolar, bpm, bus, control, dB, dc, delayFx,
   contributors, dynamics, env, estimate, freeze, hz, impulse, instrument, lfo, master, ms, norm, notes,
   occupancy, phaseCorrelation, spectralOverlap, transients,
-  project, render, s, sec, section, seq, sine, standalone,
+  note, NotePattern, project, render, s, sec, section, seq, sine, stack, standalone,
 } from "../packages/sdk/src/index.js";
+import { compileProjectIr } from "../packages/sdk/src/ir.js";
 import { tempoMap, meterMap } from "../packages/sdk/src/musical-time.js";
 import type { BarRange, BeatRange, TimeRange } from "../packages/sdk/src/index.js";
+
+test("Buğu staggered chord preserves decimal nudges and long note durations through native rendering", async t => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-bugu-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const voice = instrument(() => impulse().gain(dB(-12))).id("mist-choir");
+  const chord = NotePattern.from(stack(
+    note("A2", { duration: beats(14.93) }).nudge(beats(.15 / 4)),
+    note("E3", { duration: beats(14.88) }).nudge(beats(.42 / 4)),
+    note("C4", { duration: beats(15.09) }).nudge(beats(1.71 / 4)),
+    note("G4", { duration: beats(14.49) }).nudge(beats(2.38 / 4)),
+  )).cycle(bars(4)).sound(voice).id("atrium");
+  const song = arrange(section("underpass", { length: bars(4), layers: [chord] }));
+  const authored = project({ tempo: bpm(122), arrangement: song,
+    master: master({ input: bus({ id: "main", input: song }) }), executionContext: { projectRoot: root } });
+  const events = compileProjectIr(authored).ir.patterns.atrium!.events;
+  assert.deepEqual(events.map(({onset, duration}) => [onset, duration]), [
+    [{numerator:"3", denominator:"80"}, {numerator:"1493", denominator:"100"}],
+    [{numerator:"21", denominator:"200"}, {numerator:"372", denominator:"25"}],
+    [{numerator:"171", denominator:"400"}, {numerator:"1509", denominator:"100"}],
+    [{numerator:"119", denominator:"200"}, {numerator:"1449", denominator:"100"}],
+  ]);
+  const result = await render(authored, "master", { sampleRate: 48000 });
+  const samples = channel(inspectWav(await readFile(result.path)));
+  const hits = [];
+  for (const [frame, sample] of samples.entries()) if (sample !== 0) hits.push(frame);
+  assert.deepEqual(hits, [.0375, .105, .4275, .595].map(beat => Math.round(beat * 48000 * 60 / 122)));
+});
 
 test("existing factual queries share the native mapped range resolver", async (t) => {
   const root=await mkdtemp(resolve(tmpdir(),"audiocode-clock-queries-"));

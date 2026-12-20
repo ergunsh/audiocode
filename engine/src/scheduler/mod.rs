@@ -11,7 +11,8 @@ mod time;
 mod voice;
 
 pub(crate) use event::{
-    CanonicalEventId, EventKind, NoteEvent, TimedEvent, schedule_note, sort_timed_events,
+    CanonicalEventId, EventKind, NoteEvent, ScheduledNote, TimedEvent, schedule_note,
+    sort_timed_events,
 };
 pub(crate) use time::{
     BeatTime, MeterMap, MeterPoint, ScheduleError, ScheduleResult, Tempo, TempoMap, TempoPoint,

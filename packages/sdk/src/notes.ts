@@ -1,4 +1,5 @@
 import { AudioCodeError, beats, hz, norm, type Beats, type DbGain, type Hz, type Norm } from "./units.js";
+import { ratFromDecimal } from "./rational.js";
 
 export type NoteName = "C" | "C#" | "Db" | "D" | "D#" | "Eb" | "E" | "F" | "F#" | "Gb" | "G" | "G#" | "Ab" | "A" | "A#" | "Bb" | "B";
 export interface Pitch { readonly midi: number; readonly frequency: Hz }
@@ -54,16 +55,8 @@ function gcd(left: bigint, right: bigint): bigint { let a = left < 0n ? -left : 
 /** Converts the authoring number to a reduced exact decimal rational for IR. */
 export function beatRational(value: Beats): BeatRational {
   if (!Number.isFinite(value.value)) throw new AudioCodeError("PATTERN_RESOURCE_LIMIT", "beat value must be finite");
-  const text = String(Object.is(value.value, -0) ? 0 : value.value);
-  const parts = text.toLowerCase().split("e"); const coefficient = parts[0]!; const exponent = parts[1] === undefined ? 0 : Number(parts[1]);
-  const negative = coefficient.startsWith("-"); const unsigned = negative ? coefficient.slice(1) : coefficient;
-  const decimal = unsigned.split("."); const digits = `${decimal[0] ?? "0"}${decimal[1] ?? ""}`.replace(/^0+(?=\d)/, "") || "0";
-  const scale = (decimal[1]?.length ?? 0) - exponent;
-  let numerator = BigInt(digits) * (negative ? -1n : 1n); let denominator = 1n;
-  if (scale >= 0) denominator = 10n ** BigInt(scale); else numerator *= 10n ** BigInt(-scale);
-  const divisor = gcd(numerator, denominator); numerator /= divisor; denominator /= divisor;
-  if (numerator < -I64 || numerator > I64 || denominator < 1n || denominator > I64) throw new AudioCodeError("PATTERN_RESOURCE_LIMIT", "beat value exceeds signed 64-bit rational limits");
-  return Object.freeze({ numerator: numerator.toString(), denominator: denominator.toString() });
+  const { n, d } = ratFromDecimal(value.value);
+  return beatRationalFrom(n, d);
 }
 
 /** Converts an exact rational to the canonical signed-64/positive-64 IR pair. */

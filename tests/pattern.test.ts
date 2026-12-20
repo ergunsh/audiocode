@@ -464,6 +464,17 @@ test("swing(norm(0)) is identity; swing(norm(2/3)) delays every odd 8th by the d
 // ---------------------------------------------------------------------------
 // 9. nudge/off signed direction and exact-once boundary crossing.
 
+test("decimal nudges and beat offsets keep their authored fractions", () => {
+  const source = pure("x");
+  const span = cycleRange(0, 1);
+  assert.deepEqual(source.nudge(beats(.0375)).query(span)[0]!.start, r(3, 320));
+  assert.deepEqual(source.off(beats(.105), p => p).query(span)[1]!.start, r(21, 800));
+  assert.deepEqual(source.nudge(beats(-.0375)).query(cycleRange(-1, 0))[0]!.start, r(-3, 320));
+  assert.deepEqual(source.nudge(ms(.1)).query(span)[0]!.start, r(1, 20000));
+  assert.deepEqual(source.nudge(beats(1e-7)).query(span)[0]!.start, r(1, 40000000));
+  assert.throws(() => source.nudge(beats(1e-20)), throwsCode("PATTERN_RESOURCE_LIMIT"));
+});
+
 test("nudge/off are signed (positive later, negative earlier) and cross boundaries exactly once", () => {
   const positive = pure("x").nudge(beats(2)).query(cycleRange(r(0), r(1)));
   assert.equal(positive.length, 1);

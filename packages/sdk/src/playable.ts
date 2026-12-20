@@ -20,7 +20,7 @@ import { Control } from "./controls.js";
 import { DEGREE_ATOM, parseMiniNotation, topLevelSlots, type AtomReader, type NotationSelector } from "./mininotation.js";
 import { Pattern, cycleRange, pure, silence, stack, type PatternNodeIr } from "./pattern.js";
 import { noteSpec, pitch, validateNoteSpec, type NoteSpec, type Pitch } from "./notes.js";
-import { ratAdd, ratMul, ratSub, rational, type Rational } from "./rational.js";
+import { ratAdd, ratFromDecimal, ratMul, ratSub, rational, type Rational } from "./rational.js";
 import { PatternClock, type PatternPlacementClock, type MeterMap } from "./musical-time.js";
 import { AudioCodeError, type Beats, type DbGain, type Norm } from "./units.js";
 import { degreePitch, slotDuration, type DegreeOptions } from "./harmony.js";
@@ -286,7 +286,7 @@ export class PlayablePattern<T extends PlayableSpec = PlayableSpec> extends Patt
       if (isNoteSpec(value)) {
         return Object.freeze({
           onsetBeats,
-          durationBeats: beatsOf(value.duration),
+          durationBeats: ratFromDecimal(value.duration.value),
           pitch: value.pitch,
           velocity: value.velocity.value,
           gate: value.gate.value,
@@ -331,14 +331,6 @@ export class PlayablePattern<T extends PlayableSpec = PlayableSpec> extends Patt
     }
     return Object.freeze(checked);
   }
-}
-
-/** An exact rational from an authored beat value. */
-function beatsOf(value: Beats): Rational {
-  const text = String(value.value);
-  const [whole, fraction = ""] = text.split(".");
-  const digits = `${whole}${fraction}`;
-  return rational(BigInt(digits), 10n ** BigInt(fraction.length));
 }
 
 export class TriggerPattern extends PlayablePattern<TriggerSpec> {

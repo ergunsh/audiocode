@@ -133,6 +133,20 @@ export function ratNum(a: Rational): number {
   return Number(a.n) / Number(a.d);
 }
 
+// Authored timing uses the number's shortest round-tripping decimal spelling.
+// Keep offsets and note lengths on the same basis when computing note ends.
+export function ratFromDecimal(value: number): Rational {
+  if (!Number.isFinite(value)) {
+    throw new AudioCodeError("INVALID_UNIT_VALUE", "rational conversion requires a finite number", { value });
+  }
+  if (Number.isSafeInteger(value)) return rational(value);
+  const [mantissa, exponent = "0"] = String(value).split("e");
+  const [whole, fraction = ""] = mantissa!.split(".");
+  const digits = BigInt(`${whole}${fraction}`);
+  const scale = fraction.length - Number(exponent);
+  return scale < 0 ? rational(digits * 10n ** BigInt(-scale)) : rational(digits, 10n ** BigInt(scale));
+}
+
 // Exact for any finite double: decompose the IEEE754 bit pattern into
 // sign * mantissa * 2^exponent and fold the power of two into numerator or
 // denominator, so the result is bit-for-bit exact for the value the double

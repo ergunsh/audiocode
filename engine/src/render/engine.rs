@@ -73,6 +73,7 @@ use crate::ir::clock::compile_tempo_map;
 use crate::ir::plan::{ExecutionPlan, compile_plan};
 use crate::ir::route_control::RouteValue;
 use crate::ir::types::{BusInputIr, DuckSourceIr, EffectIr, MaterializationIr, ProjectIr};
+use crate::ir::validate::pattern_time_error;
 use crate::scheduler::{
     BeatTime, CanonicalEventId, ChokeGroupId, EventKind, NoteEvent, TempoMap, VoiceAllocator,
     VoiceStart, VoiceStealingPolicy, schedule_note, sort_timed_events,
@@ -127,6 +128,33 @@ mod cache_tests {
     }
 
     #[test]
+    fn late_note_overflow_identifies_the_authored_pattern() {
+        // Buğu's bass note fits locally but its old binary offset overflows
+        // when the second section adds sixteen beats to the note end.
+        let event: crate::ir::types::PatternEventIr = serde_json::from_value(json!({
+            "id": "note-31b1a9947a6ec186d9619531", "occurrenceIndex": 2,
+            "pitch": { "midi": 31, "frequencyHz": 48.9994294977187 }, "velocity": 0.49, "gate": 1,
+            "onset": { "numerator": "5697053528623677", "denominator": "4503599627370496" },
+            "duration": { "numerator": "39", "denominator": "250" }
+        }))
+        .unwrap();
+        let tempo = TempoMap::constant(crate::scheduler::Tempo::new(122, 1).unwrap());
+        let local = parse_beat(&event.onset.numerator, &event.onset.denominator).unwrap();
+        let schedule = |at| schedule_placed_note("shifting", &event, at, &event.id, &tempo, 48000);
+        assert!(schedule(local).unwrap().is_some());
+        let later = local.checked_add(BeatTime::new(16, 1).unwrap()).unwrap();
+        let error = schedule(later).unwrap_err();
+        assert_eq!(error.code, "PATTERN_RESOURCE_LIMIT");
+        assert!(
+            error
+                .message
+                .contains("Pattern 'shifting', note 3 (MIDI 31)")
+        );
+        assert!(error.message.contains("1.265 beats"));
+        assert_eq!(error.details.unwrap()["field"], "playback timing");
+    }
+
+    #[test]
     fn effective_placements_are_available_without_preparing_materialized_audio() {
         // Ordinary SDK fixture: two four-beat sections at 120 BPM, an eight-beat
         // note in each, and a frozen two-second clip in the first section.
@@ -154,7 +182,7 @@ mod cache_tests {
                             placement,
                             PlacementBudget::Playback(None),
                         )?;
-                        let timed = schedule_placed_events(&placed, &tempo, rate)?;
+                        let timed = schedule_placed_events(&source.pattern, &placed, &tempo, rate)?;
                         notes.push(timed.iter().map(|event| event.frame).collect::<Vec<_>>());
                         envelopes.push(envelope.unwrap());
                     }
@@ -2959,6 +2987,9 @@ fn place_playable_events<'a>(
         placed.push((event, onset, id));
         Ok(())
     };
+    let placement_error = |event, error| {
+        pattern_time_error(&source.pattern, event, "placement", schedule_error(error))
+    };
     match placement {
         PlayablePlacement::Section {
             instance_id,
@@ -2985,11 +3016,13 @@ fn place_playable_events<'a>(
                             &event.onset.numerator,
                             &event.onset.denominator,
                         )?)
-                        .map_err(schedule_error)?;
+                        .map_err(|error| placement_error(event, error))?;
                     if local < length {
                         push(
                             event,
-                            offset.checked_add(local).map_err(schedule_error)?,
+                            offset
+                                .checked_add(local)
+                                .map_err(|error| placement_error(event, error))?,
                             format!("{instance_id}:{cycle_index}:{}", event.id),
                         )?;
                     }
@@ -3017,7 +3050,7 @@ fn place_playable_events<'a>(
                             &event.onset.numerator,
                             &event.onset.denominator,
                         )?)
-                        .map_err(schedule_error)?;
+                        .map_err(|error| placement_error(event, error))?;
                     push(
                         event,
                         onset,
@@ -3043,7 +3076,30 @@ fn place_playable_events<'a>(
     Ok(placed)
 }
 
+fn schedule_placed_note(
+    pattern_id: &str,
+    event: &crate::ir::types::PatternEventIr,
+    onset: BeatTime,
+    placed_id: &str,
+    tempo_map: &TempoMap,
+    sample_rate: u32,
+) -> Result<Option<(NoteEvent, crate::scheduler::ScheduledNote)>> {
+    let note = NoteEvent::new(
+        CanonicalEventId::new(Arc::<str>::from(placed_id)).map_err(schedule_error)?,
+        onset,
+        parse_beat(&event.duration.numerator, &event.duration.denominator)?,
+        decimal_beat(event.gate)
+            .map_err(|error| pattern_time_error(pattern_id, event, "gate", error))?,
+    )
+    .map_err(schedule_error)?;
+    let scheduled = schedule_note(&note, tempo_map, sample_rate).map_err(|error| {
+        pattern_time_error(pattern_id, event, "playback timing", schedule_error(error))
+    })?;
+    Ok(scheduled.map(|pair| (note, pair)))
+}
+
 fn schedule_placed_events(
+    pattern_id: &str,
     placed: &[PlacedPlayableEvent<'_>],
     tempo_map: &TempoMap,
     sample_rate: u32,
@@ -3051,15 +3107,8 @@ fn schedule_placed_events(
     let capacity = super::preparation::multiply(placed.len(), 2)?;
     let mut timed = Vec::with_capacity(capacity);
     for (event, onset, placed_id) in placed {
-        let note = NoteEvent::new(
-            CanonicalEventId::new(Arc::<str>::from(placed_id.as_str())).map_err(schedule_error)?,
-            *onset,
-            parse_beat(&event.duration.numerator, &event.duration.denominator)?,
-            decimal_beat(event.gate)?,
-        )
-        .map_err(schedule_error)?;
-        if let Some(scheduled) =
-            schedule_note(&note, tempo_map, sample_rate).map_err(schedule_error)?
+        if let Some((_, scheduled)) =
+            schedule_placed_note(pattern_id, event, *onset, placed_id, tempo_map, sample_rate)?
         {
             if let Some(on) = scheduled.note_on.clip_to_project() {
                 timed.push(on);
@@ -3171,7 +3220,7 @@ fn compile_playable_layer(
         placement,
         PlacementBudget::Playback(object_cache.preparation.as_mut()),
     )?;
-    let timed = schedule_placed_events(&placed, tempo_map, sample_rate)?;
+    let timed = schedule_placed_events(&source.pattern, &placed, tempo_map, sample_rate)?;
     let max_voices = reachable_voice_slots(instrument, &architecture, &timed, sample_rate);
     if let Some(reservation) = &mut object_cache.preparation {
         // Use the very schedule and template that will own the voice pool.

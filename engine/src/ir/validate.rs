@@ -2954,6 +2954,45 @@ fn validate_parameter_reads(
     }
 }
 
+/// Preserve the authored note coordinates even when arithmetic fails only
+/// after a pattern has been repeated or placed later in an arrangement.
+pub(crate) fn pattern_time_error(
+    pattern_id: &str,
+    event: &super::types::PatternEventIr,
+    field: &str,
+    error: EngineError,
+) -> EngineError {
+    // Decimal values are for display only. Keep the exact IR fractions in details.
+    let beats = |value: &super::types::BeatRationalIr| match BeatTime::from_decimal_strings(
+        &value.numerator,
+        &value.denominator,
+    ) {
+        Ok(t) => (t.numerator() as f64 / t.denominator() as f64).to_string(),
+        Err(_) => format!("{}/{}", value.numerator, value.denominator),
+    };
+    let mut message = format!(
+        "Pattern '{pattern_id}', note {} (MIDI {}) starts at {} beats and lasts {} beats. Cannot compute its {field} because {}.",
+        event.occurrence_index.saturating_add(1),
+        event.pitch.midi,
+        beats(&event.onset),
+        beats(&event.duration),
+        error.message
+    );
+    if error.code == "PATTERN_RESOURCE_LIMIT" {
+        message.push_str(" Try fewer decimal places for the offset, duration or gate.");
+    }
+    EngineError {
+        code: error.code,
+        message,
+        details: Some(json!({
+            "patternId": pattern_id, "eventId": event.id, "eventIndex": event.occurrence_index,
+            "midi": event.pitch.midi, "field": field, "gate": event.gate,
+            "onset": { "numerator": event.onset.numerator, "denominator": event.onset.denominator },
+            "duration": { "numerator": event.duration.numerator, "denominator": event.duration.denominator },
+        })),
+    }
+}
+
 fn validate_pattern(
     pattern: &PatternIr,
     instrument: &super::types::InstrumentIr,
@@ -3000,8 +3039,10 @@ fn validate_pattern(
                 "trigger patterns must carry the canonical trigger pitch, velocity, gate, and no articulation",
             ));
         }
-        let onset = parse_beat(&event.onset)?;
-        let duration = parse_beat(&event.duration)?;
+        let onset = parse_beat(&event.onset)
+            .map_err(|error| pattern_time_error(&pattern.id, event, "onset", error))?;
+        let duration = parse_beat(&event.duration)
+            .map_err(|error| pattern_time_error(&pattern.id, event, "duration", error))?;
         if onset.is_negative() || duration <= BeatTime::ZERO {
             return Err(EngineError::new(
                 "INVALID_NOTE",
@@ -3057,9 +3098,14 @@ fn validate_pattern(
             ));
         }
         previous = Some(current);
-        let end = onset
-            .checked_add(duration)
-            .map_err(|error| EngineError::new(error.code, error.message))?;
+        let end = onset.checked_add(duration).map_err(|error| {
+            pattern_time_error(
+                &pattern.id,
+                event,
+                "end",
+                EngineError::new(error.code, error.message),
+            )
+        })?;
         if end > maximum_end {
             maximum_end = end;
         }
@@ -3559,6 +3605,39 @@ fn validate_bounded_mod(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pattern_overflow_identifies_the_note_and_preserves_exact_timing() {
+        let project: ProjectIr =
+            serde_json::from_str(include_str!("../../tests/fixtures/playable-chord.ir.json"))
+                .unwrap();
+        // Buğu's first pad note as emitted before nudges used decimal beat values.
+        let pattern: PatternIr = serde_json::from_value(json!({
+            "id": "atrium", "kind": "note-pattern", "instrument": "synth",
+            "events": [{
+                "id": "note-4ef670e2de0153e3d5174643", "occurrenceIndex": 0,
+                "pitch": { "midi": 45, "frequencyHz": 110 }, "velocity": 0.72, "gate": 1,
+                "onset": { "numerator": "5404319552844595", "denominator": "144115188075855872" },
+                "duration": { "numerator": "1493", "denominator": "100" }
+            }]
+        }))
+        .unwrap();
+        let error = validate_pattern(&pattern, &project.instruments["synth"]).unwrap_err();
+        assert_eq!(error.code, "PATTERN_RESOURCE_LIMIT");
+        assert!(error.message.contains("Pattern 'atrium', note 1 (MIDI 45)"));
+        assert!(
+            error
+                .message
+                .contains("starts at 0.0375 beats and lasts 14.93 beats")
+        );
+        let details = error.details.unwrap();
+        assert_eq!(details["patternId"], "atrium");
+        assert_eq!(details["eventId"], pattern.events[0].id);
+        assert_eq!(details["eventIndex"], 0);
+        assert_eq!(details["field"], "end");
+        assert_eq!(details["onset"]["denominator"], "144115188075855872");
+        assert_eq!(details["duration"]["numerator"], "1493");
+    }
 
     #[test]
     fn shared_voice_graph_proof_checks_topology_before_compiling_the_voice() {
