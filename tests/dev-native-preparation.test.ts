@@ -6,9 +6,10 @@ import {join} from 'node:path';
 import {arrange,audioClip,beats,bpm,bus,dB,hz,master,ms,project,registry,render,sample,sec,section,sine,standalone} from '../packages/sdk/src/index.js';
 import {build,estimate,prepareProject} from '../packages/sdk/src/runtime.js';
 import {NativeDevSession} from '../packages/sdk/src/dev/native-session.js';
+import {queryMetadata} from '../packages/sdk/src/dev/metadata.js';
 import {startDevServer} from '../packages/sdk/src/dev/server.js';
 import {darwinHeadroom, PlaybackMemory, playbackMemory} from '../packages/sdk/src/dev/playback-memory.js';
-import {delayFx, kick808, norm, s} from '../packages/sdk/src/index.js';
+import {AudioCodeError, delayFx, kick808, norm, s} from '../packages/sdk/src/index.js';
 
 const MiB = 1024 * 1024;
 const stats = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
@@ -39,6 +40,62 @@ test('a replacement rechecks headroom without borrowing other listeners’ reser
   assert.equal(pool.reserve(undefined, 512 * MiB).bytes, Math.floor(176 * MiB / 3));
   listener.release();
   assert.equal(listener.refresh(512 * MiB), 0);
+});
+
+test('a live timeline above 64 MiB can open and migrate only when the listener budget fits', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'audiocode-large-live-plan-'));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  // Keep the reservation deterministic even on a busy test host. The score
+  // expands a compact pattern into thousands of scheduled events in Rust.
+  const pool = new PlaybackMemory(16384 * MiB, 0);
+  t.mock.method(playbackMemory, 'reserve', (limit?:number) => pool.reserve(limit, 2048 * MiB));
+  const prepare = async (pitch:number) => {
+    const part = s(kick808({tune:hz(pitch)})).pattern('x*32').cycle(beats(4)).id('kick');
+    const arrangement = arrange(section('loop', {length:beats(800), layers:[part]}));
+    return prepareProject(project({tempo:bpm(120), arrangement,
+      master:master({input:bus({id:'main', input:arrangement})}), executionContext:{projectRoot:root}}));
+  };
+  const {prepared:base, provenancePath} = await prepare(47), {prepared:edit} = await prepare(55);
+  // The notes reader projects the same repetitions without copying DSP bindings.
+  const page = await queryMetadata('notes', base, provenancePath, 48000,
+    {sourceId:'kick', startFrame:0, endFrame:48000, offset:0, limit:64},
+    new AbortController().signal) as {notes:unknown[]};
+  assert.equal(page.notes.length, 16);
+  const open = (mib:number) => NativeDevSession.open(base, 48000, 'interactive', undefined, mib * MiB);
+  await assert.rejects(open(64), (error:unknown) => {
+    assert.ok(error instanceof AudioCodeError);
+    assert.equal(error.code, 'RESOURCE_LIMIT');
+    assert.partialDeepStrictEqual(error.details, {reason:'session-state-limit', limitBytes:64*MiB});
+    return true;
+  });
+  for (const mib of [128, 256]) {
+    const live = await open(mib);
+    try {
+      assert.ok(live.opened.preparationBytesBound > 64 * MiB);
+      assert.ok(live.opened.reservedResourceBytes <= mib * MiB);
+      const first = await live.advanceFrames(0, 3600);
+      assert.ok(first.bytes.subarray(44).some(byte => byte !== 0));
+      await live.prepareRevision(edit, 1);
+      const deadline = Date.now() + 5000;
+      let status = await live.candidateStatus(1);
+      while (status.state === 'preparing' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        status = await live.candidateStatus(1);
+      }
+      if (mib === 128) {
+        assert.partialDeepStrictEqual(status, {state:'failed', error:{code:'RESOURCE_LIMIT',
+          details:{reason:'session-state-limit', activeBytes:live.opened.reservedResourceBytes, limitBytes:mib*MiB}}});
+        assert.equal(live.opened.projectHash, base.projectHash);
+      } else {
+        assert.equal(status.state, 'ready', JSON.stringify(status));
+        assert.ok(status.candidate.preparationBytesBound > 64 * MiB);
+        assert.ok(status.candidate.reservedResourceBytes <= mib * MiB);
+        assert.equal((await live.applyRevision(1)).applicationFrame, 3600);
+        assert.equal(live.opened.projectHash, edit.projectHash);
+      }
+      assert.equal((await live.advanceFrames(3600, 8400)).cursorFrame, 8400);
+    } finally { await live.close(); }
+  }
 });
 
 test('live edits can prepare beside a playing revision larger than half the free-page lease', async () => {

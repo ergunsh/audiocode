@@ -149,7 +149,7 @@ pub(crate) fn notes(project: &ProjectIr, hash: &str, query: NoteQuery) -> Result
             &tempo,
             query.sample_rate,
             placement,
-            Some(&mut budget),
+            PlacementBudget::Notes(&mut budget),
         )?;
         for (event, onset, id) in placed {
             let note = NoteEvent::new(

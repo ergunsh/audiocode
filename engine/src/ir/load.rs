@@ -17,18 +17,31 @@ pub(crate) fn load_project(path: &Path) -> Result<(ProjectIr, Value, String)> {
 }
 
 pub(crate) fn load_prepared_project(path: &Path) -> Result<(ProjectIr, Value, String)> {
-    let limit = crate::render::preparation::MAX_PLAN_BYTES;
+    load_bounded_project(path, None)
+}
+
+pub(crate) fn load_bounded_project(
+    path: &Path,
+    budget: Option<crate::audio::playback_cache::InputBudget>,
+) -> Result<(ProjectIr, Value, String)> {
+    let limit = budget.map_or(crate::render::preparation::DEFAULT_PLAN_BYTES, |b| {
+        b.available()
+    });
+    let file = fs::File::open(path)?;
+    if let Some(budget) = budget {
+        budget.check(usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX))?;
+    }
     let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if let Some(budget) = budget {
+        budget.check(bytes.len())?;
+    } else if bytes.len() > limit {
         return Err(crate::error::EngineError::new(
             "RESOURCE_LIMIT",
             "Interactive IR input exceeds 64 MiB",
         ));
     }
-    crate::render::preparation::preflight_json(&bytes)?;
+    crate::render::preparation::preflight_json(&bytes, budget)?;
     decode_project(&bytes)
 }
 

@@ -146,8 +146,14 @@ mod cache_tests {
                         placement,
                         envelope,
                     } => {
-                        let placed =
-                            place_playable_events(&project, source, &tempo, rate, placement, None)?;
+                        let placed = place_playable_events(
+                            &project,
+                            source,
+                            &tempo,
+                            rate,
+                            placement,
+                            PlacementBudget::Playback(None),
+                        )?;
                         let timed = schedule_placed_events(&placed, &tempo, rate)?;
                         notes.push(timed.iter().map(|event| event.frame).collect::<Vec<_>>());
                         envelopes.push(envelope.unwrap());
@@ -2881,13 +2887,18 @@ enum PlayablePlacement<'a> {
 
 type PlacedPlayableEvent<'a> = (&'a crate::ir::types::PatternEventIr, BeatTime, String);
 
+enum PlacementBudget<'a> {
+    Playback(Option<&'a mut super::preparation::PlanReservation>),
+    Notes(&'a mut super::preparation::PlanReservation),
+}
+
 fn place_playable_events<'a>(
     project: &'a ProjectIr,
     source: &crate::ir::types::PlayableSourceIr,
     tempo_map: &TempoMap,
     sample_rate: u32,
     placement: PlayablePlacement<'_>,
-    reservation: Option<&mut super::preparation::PlanReservation>,
+    budget: PlacementBudget<'_>,
 ) -> Result<Vec<PlacedPlayableEvent<'a>>> {
     let pattern = project
         .patterns
@@ -2900,11 +2911,6 @@ fn place_playable_events<'a>(
     // Temporary preflight also has a bounded expansion; Interactive passes its
     // shared plan reservation so all retained layers charge the same owner.
     let mut local = super::preparation::PlanReservation::default();
-    let reservation = reservation.unwrap_or(&mut local);
-    let instrument = project
-        .instruments
-        .get(&source.instrument)
-        .ok_or_else(|| EngineError::new("INVALID_IR", "placement instrument missing"))?;
     let binding_bytes = |bindings: &crate::ir::types::EventParameterBindingIr| {
         bindings.values.iter().try_fold(0, |bytes, (name, value)| {
             super::preparation::add(
@@ -2916,26 +2922,39 @@ fn place_playable_events<'a>(
             )
         })
     };
-    let variant_bytes = instrument
-        .variants
-        .iter()
-        .try_fold(0, |bytes: usize, variant| {
-            Ok::<_, EngineError>(bytes.max(binding_bytes(&variant.parameters)?))
-        })?;
+    // The notes reader borrows the events and never copies instrument bindings.
+    let (reservation, variant_bytes) = match budget {
+        PlacementBudget::Notes(reservation) => (reservation, None),
+        PlacementBudget::Playback(reservation) => {
+            let instrument = project
+                .instruments
+                .get(&source.instrument)
+                .ok_or_else(|| EngineError::new("INVALID_IR", "placement instrument missing"))?;
+            let largest = instrument
+                .variants
+                .iter()
+                .try_fold(0, |bytes: usize, variant| {
+                    Ok::<_, EngineError>(bytes.max(binding_bytes(&variant.parameters)?))
+                })?;
+            (reservation.unwrap_or(&mut local), Some(largest))
+        }
+    };
     let mut push = |event: &'a crate::ir::types::PatternEventIr, onset, id: String| -> Result<()> {
         // Placement growth, two timed events, native binding/map entries and
         // sample-note metadata. String/parameter copies are charged explicitly.
-        let bindings = event
-            .parameters
-            .as_ref()
-            .map(&binding_bytes)
-            .transpose()?
-            .unwrap_or(0);
-        let bytes = super::preparation::add(1024, super::preparation::multiply(id.len(), 8)?)?;
-        let bytes = super::preparation::add(
-            bytes,
-            super::preparation::multiply(super::preparation::add(bindings, variant_bytes)?, 2)?,
-        )?;
+        let mut bytes = super::preparation::add(1024, super::preparation::multiply(id.len(), 8)?)?;
+        if let Some(variant_bytes) = variant_bytes {
+            let bindings = event
+                .parameters
+                .as_ref()
+                .map(&binding_bytes)
+                .transpose()?
+                .unwrap_or(0);
+            bytes = super::preparation::add(
+                bytes,
+                super::preparation::multiply(super::preparation::add(bindings, variant_bytes)?, 2)?,
+            )?;
+        }
         reservation.reserve(bytes)?;
         placed.push((event, onset, id));
         Ok(())
@@ -3150,7 +3169,7 @@ fn compile_playable_layer(
         tempo_map,
         sample_rate,
         placement,
-        object_cache.preparation.as_mut(),
+        PlacementBudget::Playback(object_cache.preparation.as_mut()),
     )?;
     let timed = schedule_placed_events(&placed, tempo_map, sample_rate)?;
     let max_voices = reachable_voice_slots(instrument, &architecture, &timed, sample_rate);

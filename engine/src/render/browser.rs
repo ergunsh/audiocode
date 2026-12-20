@@ -69,7 +69,7 @@ fn limit() -> EngineError {
 }
 
 fn render_memory(data: &mut Exchange) -> Result<Value> {
-    crate::render::preparation::preflight_json(&data.input)?;
+    crate::render::preparation::preflight_json(&data.input, None)?;
     let (project, _, hash) = crate::ir::load::decode_project(&data.input)?;
     if !project.assets.is_empty()
         || !project.materializations.is_empty()

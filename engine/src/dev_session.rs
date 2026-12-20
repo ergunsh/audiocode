@@ -17,7 +17,7 @@ use crate::dsp::{
 };
 use crate::error::{EngineError, Result};
 use crate::ir::canonical::{canonical_json, sha256_prefixed};
-use crate::ir::load::load_prepared_project;
+use crate::ir::load::load_bounded_project;
 use crate::ir::plan::compile_plan;
 use crate::ir::types::BusInputIr;
 use crate::render::engine::{
@@ -247,11 +247,13 @@ impl SourceSession {
                     )
                 })?,
         };
-        assets.begin_session(resource_budget_bytes, active_bytes)?;
+        let input_budget = assets.begin_session(resource_budget_bytes, active_bytes)?;
         require_absolute_root(&project_root, "project root")?;
         require_absolute_root(&artifact_root, "artifact root")?;
         let (project, mut project_value, project_hash) =
-            crate::render::manifest::with_engine_profile(|| load_prepared_project(&ir_path))?;
+            crate::render::manifest::with_engine_profile(|| {
+                load_bounded_project(&ir_path, Some(input_budget))
+            })?;
         check_current()?;
         let render_options: RenderOptions = serde_json::from_slice(&fs::read(options_path)?)?;
         validate_render_options(&render_options)?;

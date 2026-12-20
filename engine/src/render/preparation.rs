@@ -4,7 +4,9 @@ use crate::error::{EngineError, Result};
 use crate::ir::types::{NodeIr, PatternEventIr, ProjectIr};
 use serde_json::Value;
 
-pub(crate) const MAX_PLAN_BYTES: usize = 64 * 1024 * 1024;
+// Readers without a playback lease (including metadata and WebAssembly)
+// and individual voice graph expansions retain a fixed safety bound.
+pub(crate) const DEFAULT_PLAN_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct PlanReservation {
@@ -16,7 +18,7 @@ pub(crate) struct PlanReservation {
 fn limit() -> EngineError {
     EngineError::new(
         "RESOURCE_LIMIT",
-        "prepared configuration, timeline and workspace exceed 64 MiB",
+        "prepared configuration, timeline or workspace exceeds its safety bound",
     )
 }
 
@@ -60,22 +62,22 @@ impl PlanReservation {
     }
 
     pub(crate) fn reserve(&mut self, bytes: usize) -> Result<()> {
-        match self.bytes.checked_add(bytes) {
-            Some(next) if next <= MAX_PLAN_BYTES => {
-                if let Some(live) = &self.live {
-                    live.admit_private_bytes(add(next, self.state)?)?;
-                }
-                self.bytes = next;
-                Ok(())
-            }
-            _ => Err(EngineError {
+        let next = add(self.bytes, bytes)?;
+        if let Some(live) = &self.live {
+            // The session already accounts for the playing take, shared
+            // assets, mutable DSP state and output. Use the remaining space.
+            live.admit_private_bytes(add(next, self.state)?)?;
+        } else if next > DEFAULT_PLAN_BYTES {
+            return Err(EngineError {
                 details: Some(serde_json::json!({
                     "reason": "prepared-plan-limit", "reservedBytes": self.bytes,
-                    "requestedBytes": bytes, "limitBytes": MAX_PLAN_BYTES,
+                    "requestedBytes": bytes, "limitBytes": DEFAULT_PLAN_BYTES,
                 })),
                 ..limit()
-            }),
+            });
         }
+        self.bytes = next;
+        Ok(())
     }
 
     pub(crate) fn bytes(&self) -> usize {
@@ -164,7 +166,7 @@ pub(crate) fn voice_configuration_bytes(graph: &crate::ir::types::GraphIr) -> Re
     let mut unique = 0;
     for node in graph.nodes.values() {
         unique = add(unique, multiply(node_bytes(node)?, 3)?)?;
-        if unique > MAX_PLAN_BYTES {
+        if unique > DEFAULT_PLAN_BYTES {
             return Err(limit());
         }
     }
@@ -203,7 +205,7 @@ pub(crate) fn flattened_voice_configuration_bytes(
             let (input_bytes, input_sources) = visit(graph, input, cache, visiting)?;
             bytes = add(bytes, input_bytes)?;
             sources = add(sources, input_sources)?;
-            if bytes > MAX_PLAN_BYTES {
+            if bytes > DEFAULT_PLAN_BYTES {
                 return Err(limit());
             }
         }
@@ -216,7 +218,7 @@ pub(crate) fn flattened_voice_configuration_bytes(
             2
         };
         bytes = add(bytes, multiply(node_bytes(node)?, copies)?)?;
-        if bytes > MAX_PLAN_BYTES {
+        if bytes > DEFAULT_PLAN_BYTES {
             return Err(limit());
         }
         visiting.remove(id);
@@ -235,10 +237,38 @@ pub(crate) fn flattened_voice_configuration_bytes(
 /// Count the same reservation directly from JSON tokens before allocating the
 /// Value tree or typed IR. Only the JSON parser's bounded string scratch and
 /// recursion stack are needed; an oversized array cannot allocate its contents.
-pub(crate) fn preflight_json(bytes: &[u8]) -> Result<()> {
+pub(crate) fn preflight_json(
+    bytes: &[u8],
+    budget: Option<crate::audio::playback_cache::InputBudget>,
+) -> Result<()> {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+    // The temporary JSON tree is sized before allocation. The retained
+    // configuration is charged separately once event arrays are consumed.
+    struct JsonReservation {
+        bytes: usize,
+        budget: Option<crate::audio::playback_cache::InputBudget>,
+    }
+    impl JsonReservation {
+        fn reserve(&mut self, bytes: usize) -> Result<()> {
+            let next = add(self.bytes, bytes)?;
+            if let Some(budget) = self.budget {
+                budget.check(next)?;
+            } else if next > DEFAULT_PLAN_BYTES {
+                return Err(EngineError {
+                    message: "IR JSON reservation exceeds 64 MiB".into(),
+                    details: Some(serde_json::json!({
+                        "reason": "prepared-json-limit", "reservedBytes": self.bytes,
+                        "requestedBytes": bytes, "limitBytes": DEFAULT_PLAN_BYTES,
+                    })),
+                    ..limit()
+                });
+            }
+            self.bytes = next;
+            Ok(())
+        }
+    }
     struct Sizer<'a> {
-        reservation: &'a mut PlanReservation,
+        reservation: &'a mut JsonReservation,
         exhausted: &'a mut Option<EngineError>,
         key: bool,
     }
@@ -249,11 +279,7 @@ pub(crate) fn preflight_json(bytes: &[u8]) -> Result<()> {
         ) -> std::result::Result<(), E> {
             bytes
                 .and_then(|bytes| self.reservation.reserve(bytes))
-                .map_err(|mut error| {
-                    if let Some(details) = &mut error.details {
-                        details["reason"] = "prepared-json-limit".into();
-                    }
-                    error.message = "Interactive IR JSON reservation exceeds 64 MiB".into();
+                .map_err(|error| {
                     let parse_error = E::custom(&error.message);
                     *self.exhausted = Some(error);
                     parse_error
@@ -329,7 +355,7 @@ pub(crate) fn preflight_json(bytes: &[u8]) -> Result<()> {
             Ok(())
         }
     }
-    let mut reservation = PlanReservation::default();
+    let mut reservation = JsonReservation { bytes: 0, budget };
     let mut exhausted = None;
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let result = Sizer {
@@ -349,30 +375,74 @@ pub(crate) fn preflight_json(bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::playback_cache::SharedPlaybackCache;
+
+    #[test]
+    fn live_plans_share_the_lease_with_state_assets_and_the_playing_take() {
+        let mut assets = SharedPlaybackCache::default();
+        let mib = 1024 * 1024;
+        assets.begin_session(128 * mib, 32 * mib).unwrap();
+        let _pending = assets.reserve_audio("sample".into(), mib, 2).unwrap();
+        let mut plan = PlanReservation::for_session(assets);
+        plan.reserve_state(8 * mib).unwrap();
+        plan.reserve(80 * mib).unwrap();
+        let error = plan.reserve(1).unwrap_err();
+        let details = error.details.unwrap();
+        assert_eq!(details["reason"], "session-state-limit");
+        assert_eq!(details["limitBytes"], 128 * mib);
+        assert_eq!(details["activeBytes"], 32 * mib);
+        assert_eq!(details["preparedPcmBytes"], 8 * mib);
+        assert_eq!(details["preparingBytes"], 88 * mib + 1);
+        assert_eq!(plan.bytes(), 80 * mib);
+        assert!(plan.reserve_state(1).is_err());
+        plan.set_state(7 * mib).unwrap();
+        plan.reserve(mib).unwrap();
+        assert!(plan.reserve(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn live_json_preflight_uses_available_headroom_without_charging_the_final_plan_twice() {
+        let mut assets = SharedPlaybackCache::default();
+        assets.begin_session(4096, 0).unwrap();
+        let _pending = assets.reserve_audio("sample".into(), 128, 2).unwrap();
+        let input = assets.begin_session(4096, 2560).unwrap();
+        assert_eq!(input.available(), 512);
+        preflight_json(b"[1]", Some(input)).unwrap();
+        let error = preflight_json(b"[1,2]", Some(input)).unwrap_err();
+        let details = error.details.unwrap();
+        assert_eq!(details["reason"], "session-state-limit");
+        assert_eq!(details["requestedBytes"], 4352);
+        assert_eq!(details["preparingBytes"], 768);
+        PlanReservation::for_session(assets).reserve(512).unwrap();
+    }
 
     #[test]
     fn preparation_reservations_are_aggregate_checked_and_transactional() {
         let mut plan = PlanReservation::default();
-        plan.reserve(MAX_PLAN_BYTES - 4096).unwrap();
+        plan.reserve(DEFAULT_PLAN_BYTES - 4096).unwrap();
         plan.reserve(4096).unwrap();
         let error = plan.reserve(1).unwrap_err();
         assert_eq!(error.code, "RESOURCE_LIMIT");
         let details = error.details.unwrap();
         assert_eq!(details["reason"], "prepared-plan-limit");
         assert_eq!(details["requestedBytes"], 1);
-        assert_eq!(details["reservedBytes"], MAX_PLAN_BYTES);
-        assert_eq!(plan.bytes(), MAX_PLAN_BYTES);
+        assert_eq!(details["reservedBytes"], DEFAULT_PLAN_BYTES);
+        assert_eq!(plan.bytes(), DEFAULT_PLAN_BYTES);
         assert_eq!(plan.reserve(usize::MAX).unwrap_err().code, "RESOURCE_LIMIT");
         assert_eq!(multiply(usize::MAX, 2).unwrap_err().code, "RESOURCE_LIMIT");
-        assert_eq!(preflight_json(b"[}").unwrap_err().code, "INVALID_IR");
+        assert_eq!(preflight_json(b"[}", None).unwrap_err().code, "INVALID_IR");
         preflight_json(
             r#"{"text":"escaped\nUnicode λ", "values":[null,true,-1,2,3.5]}"#.as_bytes(),
+            None,
         )
         .unwrap();
-        let oversized = format!("[{}0]", "0,".repeat(MAX_PLAN_BYTES / 256));
-        let error = preflight_json(oversized.as_bytes()).unwrap_err();
+        let oversized = format!("[{}0]", "0,".repeat(DEFAULT_PLAN_BYTES / 256));
+        let error = preflight_json(oversized.as_bytes(), None).unwrap_err();
         assert_eq!(error.code, "RESOURCE_LIMIT");
         assert_eq!(error.details.unwrap()["reason"], "prepared-json-limit");
+        let assets = SharedPlaybackCache::default();
+        let input = assets.begin_session(DEFAULT_PLAN_BYTES + 512, 0).unwrap();
+        preflight_json(oversized.as_bytes(), Some(input)).unwrap();
         assert!(value_bytes(&serde_json::json!({"points": [1, 2, 3]})).unwrap() > 1024);
     }
 }

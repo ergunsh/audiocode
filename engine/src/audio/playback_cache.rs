@@ -35,6 +35,30 @@ struct LiveLimit {
     preparing: usize,
 }
 
+/// Snapshot for the single preparation worker before it decodes the IR.
+/// The asset inventory is stable during parsing. Check tokens locally rather
+/// than taking the cache lock for every JSON value.
+#[derive(Clone, Copy)]
+pub(crate) struct InputBudget {
+    live: LiveLimit,
+    pcm: usize,
+    kernels: usize,
+}
+
+impl InputBudget {
+    pub(crate) fn available(self) -> usize {
+        self.live.limit - self.live.active - self.pcm - self.kernels
+    }
+
+    pub(crate) fn check(self, bytes: usize) -> Result<()> {
+        LiveLimit {
+            preparing: bytes,
+            ..self.live
+        }
+        .check(self.pcm, self.kernels)
+    }
+}
+
 impl LiveLimit {
     fn check(&self, pcm: usize, kernels: usize) -> Result<()> {
         let total = self
@@ -73,7 +97,7 @@ pub(crate) struct SharedPlaybackCache {
     inner: Arc<std::sync::Mutex<PlaybackCache>>,
 }
 impl SharedPlaybackCache {
-    pub(crate) fn begin_session(&self, limit: usize, active: usize) -> Result<()> {
+    pub(crate) fn begin_session(&self, limit: usize, active: usize) -> Result<InputBudget> {
         let mut cache = self.inner.lock().expect("playback cache lock poisoned");
         let live = LiveLimit {
             limit,
@@ -82,16 +106,21 @@ impl SharedPlaybackCache {
         };
         live.check(cache.pcm_bytes, cache.kernels.bytes())?;
         cache.live = Some(live);
-        Ok(())
+        Ok(InputBudget {
+            live,
+            pcm: cache.pcm_bytes,
+            kernels: cache.kernels.bytes(),
+        })
     }
 
     pub(crate) fn admit_private_bytes(&self, bytes: usize) -> Result<()> {
         let mut cache = self.inner.lock().expect("playback cache lock poisoned");
-        if let Some(mut live) = cache.live {
-            live.preparing = bytes;
-            live.check(cache.pcm_bytes, cache.kernels.bytes())?;
-            cache.live = Some(live);
-        }
+        let mut live = cache.live.ok_or_else(|| {
+            EngineError::new("RESOURCE_LIMIT", "missing Interactive playback budget")
+        })?;
+        live.preparing = bytes;
+        live.check(cache.pcm_bytes, cache.kernels.bytes())?;
+        cache.live = Some(live);
         Ok(())
     }
 

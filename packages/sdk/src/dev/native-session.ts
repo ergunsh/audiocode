@@ -199,7 +199,7 @@ function validateOpened(first: NativeFrame, projectHash: string, sampleRate: num
       || opened.reservedResourceBytes !== privateSessionBytes(opened) + (active ? privateSessionBytes(active) : 0)
           + opened.preparedPcmBytes + opened.preparedKernelBytes
       || !Number.isSafeInteger(opened.pendingPcmBytesBound) || opened.pendingPcmBytesBound < 0 || opened.pendingPcmBytesBound > 16 * 1024 * 1024
-      || !Number.isSafeInteger(opened.preparationBytesBound) || opened.preparationBytesBound < 0 || opened.preparationBytesBound > 64 * 1024 * 1024
+      || !Number.isSafeInteger(opened.preparationBytesBound) || opened.preparationBytesBound < 0 || opened.preparationBytesBound > budget
       || !Number.isSafeInteger(opened.effectWorkspaceBytesBound) || opened.effectWorkspaceBytesBound < 0 || opened.effectWorkspaceBytesBound > 64 * 1024 * 1024
       || !Number.isSafeInteger(opened.preparedPcmBytes) || opened.preparedPcmBytes < 0 || opened.preparedPcmBytes > 512 * 1024 * 1024
       || !Number.isSafeInteger(opened.preparedKernelBytes) || opened.preparedKernelBytes < 0 || opened.preparedKernelBytes > 64 * 1024 * 1024) {
