@@ -128,7 +128,7 @@ export function previewClock(score:Arrangement) {
   const duration = score.durationFrames/score.sampleRate;
   const state = store<TransportSnapshot>({
     ...identity,duration,position:0,loop:null,playing:false,ready:true,buildStatus:'ready',
-    mode:'interactive',requestedMode:'interactive',requestedRevision:null,clientId:'sample',
+    mode:'interactive',requestedRevision:null,clientId:'sample',
     takeId:null,transportEpoch:0,status:{kind:'ready',label:'Preview',detail:''},
   });
   const update = (patch:Partial<TransportSnapshot>) => state.set({...state.getSnapshot(),...patch});

@@ -4,7 +4,7 @@ import {followLoop,type SongClock} from './loop';
 import {VisualProvider,visualLanes} from './Visuals';
 import {useWaveformLoop} from './WaveformLoop';
 import { ArrangementView } from '@/features/arrangement/ArrangementView';
-import { ListeningNotice, PlaybackOptions } from '@/features/transport/TransportControls';
+import { LiveLimitNotice, PlaybackOptions } from '@/features/transport/TransportControls';
 import { songName } from '@/data/song';
 import { Check, ChevronDown, History as HistoryIcon, Grid2X2, Repeat2, RotateCcw, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
 import { type ComponentProps, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -37,19 +37,18 @@ function time(seconds:number) {
 // Audio demand and the clock publish much more often than editor state
 // changes. Leave exact cursor updates to the meter and arrangement painters.
 type EditorState = Pick<TransportSnapshot,
-  'revision' | 'requestedRevision' | 'buildStatus' | 'liveOverload' | 'liveLimit' | 'duration' | 'playing' | 'ready' | 'mode' | 'requestedMode' | 'loop' | 'status'>;
+  'revision' | 'requestedRevision' | 'buildStatus' | 'liveLimit' | 'duration' | 'playing' | 'ready' | 'loop' | 'status'>;
 function useEditorState(transport: Transport) {
   const read = useMemo(() => {
     let previous: EditorState | undefined;
     return () => {
-      const {revision, requestedRevision, buildStatus, liveOverload, liveLimit, duration, playing, ready, mode, requestedMode, loop, status} = transport.getSnapshot();
+      const {revision, requestedRevision, buildStatus, liveLimit, duration, playing, ready, loop, status} = transport.getSnapshot();
       if (previous && previous.revision === revision && previous.duration === duration &&
-        previous.requestedRevision === requestedRevision && previous.buildStatus === buildStatus && previous.liveOverload === liveOverload && previous.liveLimit === liveLimit &&
-        previous.playing === playing && previous.ready === ready && previous.mode === mode &&
-        previous.requestedMode === requestedMode && previous.loop === loop &&
+        previous.requestedRevision === requestedRevision && previous.buildStatus === buildStatus && previous.liveLimit === liveLimit &&
+        previous.playing === playing && previous.ready === ready && previous.loop === loop &&
         previous.status.kind === status.kind && previous.status.label === status.label &&
         previous.status.detail === status.detail) return previous;
-      return previous = {revision, requestedRevision, buildStatus, liveOverload, liveLimit, duration, playing, ready, mode, requestedMode, loop, status};
+      return previous = {revision, requestedRevision, buildStatus, liveLimit, duration, playing, ready, loop, status};
     };
   }, [transport]);
   return useSyncExternalStore(transport.subscribe, read);
@@ -117,7 +116,7 @@ export default function Canvas(props:Props) {
   const [expanded,setExpanded]=useState(true);
   const playable=useSyncExternalStore(props.transport.subscribe,()=>{
     const player=props.transport.getSnapshot();
-    return player.ready&&player.revision===props.source.revision&&(!player.liveLimit||player.mode==='offline');
+    return player.ready&&player.revision===props.source.revision&&!player.liveLimit;
   });
   const activity=useSongActivity(props.source,props.progress,playable);
   return <Editor key={props.source.canvas?.session} {...props} prior={prior}
@@ -145,9 +144,8 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
   const end=Math.min(clock?.end || player.duration,player.duration)||source.durationSeconds;
   const waveform=useWaveformLoop(transport,player.loop,end);
   const active=player.revision===source.revision;
-  const live=player.mode==='interactive'&&player.requestedMode==='interactive';
-  const interactive=live&&!player.liveLimit;
-  const recovering=live&&!!player.liveLimit&&!source.comparing;
+  const interactive=!player.liveLimit;
+  const recovering=!!player.liveLimit&&!source.comparing;
   const edit=useAudition(base,source,interactive && active && mix.status!=='pending' && mix.status!=='loading',recovering);
   // The listener must be able to leave a historical take that exceeds a
   // live limit, even though its variation editor cannot accept changes.
@@ -284,7 +282,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
       </div>
     </header>
     <div id="ac-channel-stage">
-      <ListeningNotice state={player} transport={transport}/>
+      <LiveLimitNotice state={player} transport={transport}/>
       <span className="sr-only" aria-live="polite">{solo.adjusted&&mixLabel}</span>
       {held||source.comparing?<div className="take-line" role="status">
         {held?<><strong>New take ready</strong>{source.incoming}
@@ -311,7 +309,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
             <VisualProvider domains={domains} waveform={waveform} model={active&&clock?.model.revision===player.revision?clock.model:undefined}
               layout={snapshot.layout} base={base} transport={transport} notes={notes} ready={edit.ready&&!problem}>
             <PlayingSurface transport={transport} grid={grid} sampleRate={source.sampleRate} end={end}
-              edit={edit} snapshot={snapshot} held={held||(!interactive&&!recovering)}
+              edit={edit} snapshot={snapshot} held={held}
               blocked={!!problem||!interactive} passage={passage}/>
             </VisualProvider>
           </SoloContext.Provider>:

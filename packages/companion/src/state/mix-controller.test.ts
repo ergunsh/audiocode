@@ -11,7 +11,7 @@ const target={kind:'bus' as const,id:'main'};
 function fixture(firstReadError?:Error){
   vi.useFakeTimers();const domains=createDomains();domains.acceptAuthored(source);
   const readMix=vi.fn(async()=>reply()),requests:{generation:number;adjustments:readonly MixAdjustment[];resolve(value:MixReply):void;reject(error:Error):void}[]=[];
-  const transport={getSnapshot:()=>({ready:true,mode:'interactive',requestedMode:'interactive',revision:source.revision}),subscribe:()=>()=>{},readMix,
+  const transport={getSnapshot:()=>({ready:true,mode:'interactive',revision:source.revision}),subscribe:()=>()=>{},readMix,
     applyMix:(generation:number,adjustments:readonly MixAdjustment[])=>new Promise<MixReply>((resolve,reject)=>requests.push({generation,adjustments,resolve,reject}))} as unknown as Transport;
   if(firstReadError)readMix.mockRejectedValueOnce(firstReadError);
   const owner=startMixController(domains,transport,{session:'session',listener:'listener'});return {domains,owner,requests,readMix};

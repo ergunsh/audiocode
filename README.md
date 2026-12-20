@@ -186,12 +186,12 @@ starts with a 150 ms buffer target and can grow to 350 ms for long processing
 paths or slow audio delivery. **Playback options** shows the target and
 processing lead. Larger buffers can delay live changes.
 
-If a take needs more memory than the player can reserve or playback keeps
-falling behind, choose **Listen to rendered audio**. This plays the authored
-mix with live controls disabled. It can buffer.
-You can also find it in **Playback options** to compare live mastering with
-the offline renderer. Only an explicit export writes the final WAV.
+If a take needs more memory than the player can reserve, Companion shows
+which take is selected. Edit the score or free memory and choose
+**Retry live playback**.
+
 Live limiting and seeks can sound different from the finished render.
+Only an explicit export writes the final WAV.
 Release verification is still in progress.
 Use [GitHub Issues](https://github.com/ergunsh/audiocode/issues) to report
 problems. Include the OS, Node version and a small example. Omit private

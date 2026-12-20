@@ -17,9 +17,9 @@ covers the musical choices separately.
 
 ### Rendered listening left the transport waiting
 
-**Confirmed delay.** Play the 176-bar arrangement in Stable mode. At
-44.98 seconds choose **Listen to rendered audio**. Expect a buffered
-passage and a way to return to Interactive while it loads.
+**Confirmed delay in the former playback mode.** The switch to a render
+occurred at 44.98 seconds during Stable playback of the 176-bar arrangement.
+Companion has since removed this option.
 
 The clock stayed at 0:44 for over 100 seconds across multiple checks.
 Companion showed “Rendering revision-16…” and “native work in progress”
@@ -94,11 +94,11 @@ The exact trigger remains unknown.
 
 ### A rendered seek produced a silent capture
 
-**Observed, cause uncertain.** In Stable mode play the four-bar loop,
-choose **Listen to rendered audio** and press Right on Song position.
-Expect audio at the new location after buffering. At 5.57 seconds the
-system output recording contained 2.22 seconds of silence while Pause
-was visible. The capture was too short to establish a permanent stall.
+**Observed, cause uncertain.** During Stable playback of the four-bar
+loop, the listener switched to the former rendered mode and pressed Right
+on Song position. At 5.57 seconds the system output recording contained
+2.22 seconds of silence while Pause was visible. The capture was too short
+to establish a permanent stall.
 Exiting the loop and starting from the top produced audible playback in
 both modes.
 

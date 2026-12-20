@@ -88,10 +88,8 @@ switching starts paused and releases its old work. **Play** starts Interactive
 playback. After a seek, the engine warms up from at most 250 ms before the
 playhead. While playing in Responsive mode, a Canvas change that resets the
 audio uses up to 32 ms of history. Stable mode keeps the longer warmup.
-Long delay and reverb tails can sound different after either reset. Live limiting can
-also differ from the exported master. Use **Playback options → Listen to rendered
-audio** to check the authored mix through the offline renderer. It renders short
-passages as you listen, with tails cut at the end of the score. It may buffer.
+Long delay and reverb tails can sound different after either reset.
+Live limiting can also differ from the exported master.
 Only an explicit export writes the final WAV and checks its delivery ceiling.
 
 If the current and edited takes cannot fit in memory together, Companion
@@ -100,8 +98,6 @@ playhead. This can briefly interrupt playback or change long effect tails.
 If the edit still exceeds a live limit, Companion identifies the selected
 revision and pauses when the old worker has already closed. Use **Undo**,
 adjust the controls or choose **Retry live playback** after freeing memory.
-**Listen to rendered audio** remains optional. While listening to a render you
-can seek and loop, but Canvas editing and temporary mix changes are unavailable.
 Companion tries live playback again when a new revision arrives.
 
 Save source/literal imports to rebuild;
@@ -131,10 +127,8 @@ can delay edits and mix changes. **Playback options** shows the current target
 and processing lead while playing. Pause to change the per-project preference.
 
 The server shares available memory across listeners and reserves space for
-live edits. When playback repeatedly falls behind, Companion offers rendered
-listening while keeping live controls available until you switch.
-Timeline selection, seeking, zoom and loops leave the exported arrangement
-unchanged.
+live edits. Timeline selection, seeking, zoom and loops leave the exported
+arrangement unchanged.
 
 If in-app tools are unavailable, use ordinary dev without --no-open to open
 the system browser. If visible opening itself is blocked, return a fresh URL and

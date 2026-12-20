@@ -142,7 +142,7 @@ async function player(options: { routeLatencyFrames?: number; duration?: number;
       if (url.startsWith("/audio/")) {
         if (failedAudio.delete(Number(url.slice(7)))) throw new Error("Audio transfer failed");
         const body = requests[Number(url.slice(7))]!.body;
-        const seconds = audioDurations.get(Number(url.slice(7))) ?? (body.playbackMode === "interactive" ? (body.startSeconds === 0 ? 0.075 : 0.1) : 2);
+        const seconds = audioDurations.get(Number(url.slice(7))) ?? (body.startSeconds === 0 ? 0.075 : 0.1);
         return { ok: true, arrayBuffer: async () => new Float64Array([seconds]).buffer };
       }
       assert.equal(url, "/api/excerpts");
@@ -162,7 +162,7 @@ async function player(options: { routeLatencyFrames?: number; duration?: number;
     const request = requests[index]!;
     const body = request.body;
     const start = applicationFrame === undefined ? body.startSeconds : applicationFrame / nativeSampleRate;
-    const end = applicationFrame === undefined ? Math.min(body.endSeconds ?? start + (body.playbackMode === "interactive" ? (start === 0 ? .075 : .1) : 2), duration)
+    const end = applicationFrame === undefined ? Math.min(body.endSeconds ?? start + (start === 0 ? .075 : .1), duration)
       : Math.min(start + (start === 0 ? .075 : .1), duration);
     audioDurations.set(index, (Math.round(end * nativeSampleRate) - Math.round(start * nativeSampleRate)) / nativeSampleRate);
     request.resolve({ ok: true, json: async () => ({
@@ -176,10 +176,10 @@ async function player(options: { routeLatencyFrames?: number; duration?: number;
       }, ...(withMix && {removedMixTargets:[]})}),
       excerpt: { revision: body.revision, playbackMode: body.playbackMode, playbackProfile: body.playbackProfile, channelPeaks,
         routeLatencyFrames: options.routeLatencyFrames ?? 0,
-        backend: body.playbackMode === "offline" ? "offline-render" : "native-session",
+        backend: "native-session",
         url: `/audio/${index}`, startFrame: Math.round(start * nativeSampleRate),
-        takeId: body.playbackMode === "interactive" ? `sha256:${take.repeat(64)}` : null,
-        transportPolicy: body.playbackMode === "interactive" ? "interactive-reset-v3" : null,
+        takeId: `sha256:${take.repeat(64)}`,
+        transportPolicy: "interactive-reset-v3",
         endFrame: Math.round(end * nativeSampleRate), sampleRate: nativeSampleRate, channels: 2, playbackDurationFrames: duration * nativeSampleRate },
     }) });
   };
@@ -271,17 +271,20 @@ test("the overview reads each decoded channel once per extent and never leaks mu
 
 test("player holds the playhead while an excerpt is buffering", async () => {
   const ui = await player();
-  void ui.transport.listenRendered();
+  await ui.transport.play();
   await settle();
   ui.context.currentTime = 3;
   ui.tick();
   assert.equal(ui.element("elapsed").textContent, "00:00.000");
   ui.complete(0);
   await settle();
-  assert.equal(ui.starts.length, 1);
-  ui.context.currentTime = 3.25;
+  assert.equal(ui.starts.length, 0);
+  ui.complete(1);
+  await settle();
+  assert.equal(ui.starts[0]!.when, 3);
+  ui.context.currentTime = 3.05;
   ui.tick();
-  assert.equal(ui.element("elapsed").textContent, "00:00.250");
+  assert.equal(ui.element("elapsed").textContent, "00:00.050");
 });
 
 test("seek during a pending excerpt replaces the obsolete epoch and starts newest audio", async () => {
@@ -317,56 +320,44 @@ test("an obsolete request failure cannot stop a newer playing source", async () 
   assert.equal(ui.element("elapsed").textContent, "00:04.050");
 });
 
-test("offline rendering queues the adjacent passage before the current one ends", async () => {
+test("live playback schedules adjacent packets before the first source ends", async () => {
   const ui = await player();
-  void ui.transport.listenRendered();
-  await settle();
-  ui.complete(0);
-  await settle();
-  assert.equal(ui.requests.length, 2, "first decoded source starts the next demand before ending");
-  ui.complete(1);
-  await settle();
-  assert.equal(ui.requests.length, 2);
-  ui.context.currentTime=2; ui.tick(); await settle();
-  assert.equal(ui.requests.length, 3);
-  ui.complete(2);
-  await settle();
-  assert.deepEqual(
-    ui.starts.map(({ when, offset, duration }) => ({ when, offset, duration })),
-    [
-      { when: 0, offset: 0, duration: 2 },
-      { when: 2, offset: 0, duration: 2 },
-      { when: 4, offset: 0, duration: 2 },
-    ],
-  );
-  assert(ui.starts.every((entry) => entry.source.onended !== null));
+  await ui.transport.play();
+  ui.complete(0); await settle();
+  assert.equal(ui.requests[1]!.body.startSeconds, .075);
+  ui.complete(1); await settle();
+  assert.deepEqual(ui.starts.map(({when,offset,duration}) => ({when,offset,duration})), [
+    {when:0,offset:0,duration:.075},
+    {when:.075,offset:0,duration:.075},
+  ]);
+  assert(ui.starts.every(entry => entry.source.onended !== null));
 });
 
 test("audio-clock underflow freezes project time and resumes from the exact next frame", async () => {
   const ui = await player();
-  void ui.transport.listenRendered();
+  await ui.transport.play();
   await settle();
   ui.complete(0);
   await settle();
-  assert.equal(ui.requests[1]!.body.startSeconds, 2);
-  ui.context.currentTime = 2.5;
+  assert.equal(ui.requests[1]!.body.startSeconds, .075);
+  ui.context.currentTime = .25;
   ui.tick();
   await settle();
-  assert.equal(ui.element("elapsed").textContent, "00:02.000");
+  assert.equal(ui.element("elapsed").textContent, "00:00.075");
   assert.equal(ui.element("status-label").textContent, "Buffering");
   ui.complete(1);
   await settle();
-  assert.equal(ui.starts[1]!.when, 2.5, "recovery reanchors to the current audio clock");
+  assert.equal(ui.starts[1]!.when, .25, "recovery reanchors to the current audio clock");
   assert.equal(ui.starts[1]!.offset, 0, "recovery begins at the next excerpt frame");
-  ui.context.currentTime = 2.75;
+  ui.context.currentTime = .3;
   ui.tick();
-  assert.equal(ui.element("elapsed").textContent, "00:02.250");
+  assert.equal(ui.element("elapsed").textContent, "00:00.125");
   assert.equal(ui.element("status-label").textContent, "Playing");
 });
 
-test("seek cancels every ahead-scheduled source before requesting the new epoch", async () => {
+test("seek replaces the entire live queue once the new epoch is decoded", async () => {
   const ui = await player();
-  void ui.transport.listenRendered();
+  await ui.transport.play();
   await settle();
   ui.complete(0);
   await settle();
@@ -376,28 +367,11 @@ test("seek cancels every ahead-scheduled source before requesting the new epoch"
   ui.element("scrubber").value = "7";
   ui.element("scrubber").fire("input");
   await settle();
-  assert.equal(ui.stops.length, 2);
+  assert.equal(ui.stops.length, 0);
   assert.equal(ui.requests.at(-1)!.body.startSeconds, 7);
   assert(ui.requests.at(-1)!.body.transportEpoch > ui.requests[1]!.body.transportEpoch);
-});
-
-test("loop coverage wraps on one contiguous audio clock without fades or onended production", async () => {
-  const ui = await player();
-  ui.transport.setLoop({start:1,end:3});
-  void ui.transport.listenRendered();
-  await settle();
-  ui.complete(0);
-  await settle();
-  ui.context.currentTime=2; ui.tick(); await settle();
-  assert.deepEqual(
-    ui.starts.slice(0, 3).map(({ when, offset, duration }) => ({ when, offset, duration })),
-    [
-      { when: 0, offset: 0, duration: 2 },
-      { when: 2, offset: 0, duration: 2 },
-      { when: 4, offset: 0, duration: 2 },
-    ],
-  );
-  assert.equal(ui.requests.length, 1, "resident loop audio fills ahead without new production");
+  ui.complete(ui.requests.length-1, "b"); await settle();
+  assert.deepEqual(ui.stops, [0,1]);
 });
 
 for (const rate of [44_100,48_000,96_000]) test(`playback requests a ${rate} Hz context to avoid independent chunk resampling`, async () => {
@@ -409,114 +383,77 @@ for (const rate of [44_100,48_000,96_000]) test(`playback requests a ${rate} Hz 
 
 test("device-rate conversion preserves native-frame coverage and decoded-frame adjacency", async () => {
   const ui = await player({ nativeSampleRate: 44_100, deviceSampleRate: 48_000, decodedFrameAdjustment: -1 });
-  void ui.transport.listenRendered();
-  await settle();
-  const decodedDuration = 95_999 / 48_000;
-  for (let index = 0; index < 3; index += 1) {
-    if (index === 2) {
-      assert.equal(ui.requests.length, 2, "rounding cannot trigger a third passage before a slot opens");
-      ui.context.currentTime = decodedDuration;
-      ui.tick();
-      await settle();
-    }
+  ui.transport.selectListeningPolicy("stable");
+  await ui.transport.play();
+  for (let index = 0; index < 3; index++) {
     ui.complete(index);
     await settle();
   }
-  assert.equal(ui.context.sampleRate, 48_000);
-  assert.deepEqual(ui.starts.map(({ offset, duration }) => ({ offset, duration })), [
-    { offset: 0, duration: decodedDuration },
-    { offset: 0, duration: decodedDuration },
-    { offset: 0, duration: decodedDuration },
-  ]);
-  assert.equal(ui.starts[1]!.when, ui.starts[0]!.when + ui.starts[0]!.duration);
-  assert.equal(ui.starts[2]!.when, ui.starts[1]!.when + ui.starts[1]!.duration);
-  assert.deepEqual(ui.requests.slice(0, 3).map((request) => request.body.startSeconds), [0, 2, 4]);
+  assert.equal(ui.starts.length, 3);
+  for (const [index, source] of ui.starts.entries()) {
+    const {startSeconds,endSeconds} = ui.requests[index]!.body;
+    const nativeFrames = Math.round(endSeconds * 44_100) - Math.round(startSeconds * 44_100);
+    assert.equal(source.offset, 0);
+    assert.equal(source.duration, (Math.round(nativeFrames * 48_000 / 44_100) - 1) / 48_000);
+    if (!index) continue;
+    const previous = ui.starts[index-1]!;
+    assert.equal(source.when, previous.when + previous.duration);
+    assert.equal(startSeconds, Math.round(ui.requests[index-1]!.body.endSeconds * 44_100) / 44_100);
+  }
 });
 
 test("a suspended audio context freezes transport and resumes its existing queue", async () => {
   const ui = await player();
-  void ui.transport.listenRendered();
+  await ui.transport.play();
   await settle();
   ui.complete(0);
   await settle();
-  ui.context.currentTime = 0.75;
+  ui.context.currentTime = 0.025;
   ui.tick();
-  assert.equal(ui.element("elapsed").textContent, "00:00.750");
+  assert.equal(ui.element("elapsed").textContent, "00:00.025");
   ui.setContextState("suspended");
   assert.equal(ui.element("status-label").textContent, "Buffering");
   ui.tick();
-  assert.equal(ui.element("elapsed").textContent, "00:00.750");
+  assert.equal(ui.element("elapsed").textContent, "00:00.025");
   ui.setContextState("running");
-  ui.context.currentTime = 1;
+  ui.context.currentTime = .05;
   ui.tick();
-  assert.equal(ui.element("elapsed").textContent, "00:01.000");
+  assert.equal(ui.element("elapsed").textContent, "00:00.050");
   assert.equal(ui.element("status-label").textContent, "Playing");
 });
 
-test("revision activation cancels the complete old ahead queue", async () => {
+test("a save before first audio replaces the pending request without restarting the old revision", async () => {
   const ui = await player();
-  void ui.transport.listenRendered();
+  await ui.transport.play();
+  ui.sendState({revision:"revision-2",generation:2});
   await settle();
-  for (let index = 0; index < 2; index += 1) {
-    ui.complete(index);
-    await settle();
+  assert.equal(ui.requests[0]!.aborted,true);
+  const candidate=ui.requests[1]!;
+  assert.equal(candidate.body.revision,"revision-2");
+  for (const time of [.25,.5,.75]) {
+    ui.context.currentTime=time;
+    ui.tick(); await settle();
+    assert.equal(ui.requests.length,2);
+    assert.equal(candidate.aborted,false);
+    assert.equal(ui.transport.currentTime(),0);
   }
-  assert.equal(ui.starts.length, 2);
-  ui.sendState({ revision: "revision-2", generation: 2, buildStatus: "ready" });
-  await settle();
-  ui.complete(2);
-  await settle();
-  assert.equal(ui.stops.length, 2);
-  assert.equal(ui.requests[2]!.body.revision, "revision-2");
-  assert.equal(ui.starts[2]!.when, 0);
-});
-
-test("playback maintenance cannot cancel a candidate while a source save is preparing", async () => {
-  const ui = await player();
-  void ui.transport.listenRendered();
-  await settle();
-  ui.complete(0);
-  await settle();
-  assert.equal(ui.requests.length, 2, "old revision is preparing its next window");
-  ui.sendState({ revision: "revision-2", generation: 2, buildStatus: "ready" });
-  await settle();
-  assert.equal(ui.requests[1]!.aborted, true);
-  const candidate = ui.requests.length - 1;
-  assert.equal(ui.requests[candidate]!.body.revision, "revision-2");
-  for (const time of [0.25, 0.5, 0.75]) {
-    ui.context.currentTime = time;
-    ui.tick();
-    await settle();
-    assert.equal(ui.requests.length, candidate + 1, "old queue cannot supersede candidate demand");
-    assert.equal(ui.requests[candidate]!.aborted, false);
-    assert.equal(ui.element("playing-revision").textContent, "revision-1");
-    assert.equal(ui.stops.length, 0, "already scheduled old audio continues until adoption");
-  }
-  ui.complete(candidate);
-  await settle();
-  // The playing offline passage advanced beyond the first live packet.
-  assert.equal(ui.requests[candidate+1]!.body.startSeconds,.75);
-  ui.complete(candidate+1); await settle();
-  assert.equal(ui.element("playing-revision").textContent, "revision-2");
-  assert.equal(ui.element("status-label").textContent, "Playing");
-  assert.equal(ui.stops.length, 1);
-  assert.equal(ui.starts.length, 2);
-  assert.equal(ui.requests.at(-1)!.body.revision, "revision-2", "maintenance resumes for the accepted revision");
+  ui.complete(1,"b"); await settle();
+  assert.equal(ui.transport.getSnapshot().revision,"revision-2");
+  assert.equal(ui.starts[0]!.when,.75);
+  assert.equal(ui.requests.at(-1)!.body.revision,"revision-2");
 });
 
 test("failed candidate preparation resumes the usable old playback queue", async () => {
   const ui = await player();
-  void ui.transport.listenRendered();
+  await ui.transport.play();
   await settle();
   ui.complete(0);
   await settle();
   ui.sendState({ revision: "revision-2", generation: 2, buildStatus: "ready" });
   await settle();
-  const candidate = ui.requests.length - 1;
-  ui.tick();
+  ui.candidates[0]!.resolve({ok:false,json:async()=>({error:{message:"candidate preparation failed"}})});
   await settle();
-  ui.requests[candidate]!.reject(new Error("candidate preparation failed"));
-  await settle();
+  assert.match(ui.transport.getSnapshot().status.detail,/candidate preparation failed/);
   assert.equal(ui.element("playing-revision").textContent, "revision-1");
   assert.equal(ui.stops.length, 0);
   assert.equal(ui.requests.at(-1)!.body.revision, "revision-1");
@@ -524,23 +461,6 @@ test("failed candidate preparation resumes the usable old playback queue", async
   await settle();
   assert.equal(ui.element("status-label").textContent, "Playing");
   assert.equal(ui.starts.length, 2);
-});
-
-test("returning to live playback cancels the rendered queue", async () => {
-  const ui = await player();
-  void ui.transport.listenRendered();
-  await settle();
-  for (let index = 0; index < 2; index += 1) {
-    ui.complete(index);
-    await settle();
-  }
-  void ui.transport.retryLive();
-  await settle();
-  ui.complete(2);
-  await settle();
-  assert.equal(ui.stops.length, 2);
-  assert.equal(ui.requests[2]!.body.playbackMode, "interactive");
-  assert.equal(ui.transport.getSnapshot().mode, "interactive");
 });
 
 test("one hundred rapid seeks retain only one cancellable browser demand", async () => {
@@ -562,7 +482,7 @@ test("one hundred rapid seeks retain only one cancellable browser demand", async
 
 test("decoded excerpt and scheduled-source retention stay within declared caps", async () => {
   const ui = await player({ duration: 300 });
-  void ui.transport.listenRendered();
+  await ui.transport.play();
   await settle();
   for (let index = 0; index < 40; index += 1) {
     const requestIndex = ui.requests.length - 1;
@@ -721,7 +641,7 @@ test("long routes prime adjacent PCM and expose the processing lead without shif
   }
 });
 
-test("persistent late delivery grows the buffer, offers rendered listening and recovers live", async () => {
+test("persistent late delivery grows the buffer and recovers without leaving live playback", async () => {
   const ui = await responsiveReserve();
   let completed = 3;
   for (let i = 0; i < 4; i++) {
@@ -730,7 +650,7 @@ test("persistent late delivery grows the buffer, offers rendered listening and r
     ui.tick(); await settle();
     const snapshot = ui.transport.getSnapshot();
     assert.equal(snapshot.liveBufferSeconds, [.15, .25, .35, .35][i]);
-    assert.equal(snapshot.liveOverload, i === 3);
+    assert.equal(snapshot.playing, true);
     assert.equal(snapshot.liveLimit, undefined);
     assert.equal(snapshot.mode, "interactive");
   }
@@ -742,7 +662,6 @@ test("persistent late delivery grows the buffer, offers rendered listening and r
     }
   }
   assert.equal(ui.transport.getSnapshot().liveBufferSeconds, .15);
-  assert.equal(ui.transport.getSnapshot().liveOverload, false);
   assert(ui.requests.every(request => request.body.playbackMode === "interactive"));
   assert(ui.debug().highWater.scheduledSources <= 4);
   await ui.transport.destroy();
@@ -1385,11 +1304,11 @@ test("Interactive loop de-click envelopes span scheduling fragments", async () =
 
 test("transport destruction cancels audio demand and rejects late state without reactivation", async () => {
   const ui = await player();
-  void ui.transport.listenRendered();
+  await ui.transport.play();
   await settle();
   ui.complete(0);
   await settle();
-  ui.context.currentTime = 1.9;
+  ui.context.currentTime = .06;
   ui.tick();
   await settle();
   const starts = ui.starts.length;
@@ -2030,39 +1949,24 @@ test("a retired worker that cannot reopen holds the clock and retries the new re
   await ui.transport.destroy();
 });
 
-test("an initial live mix refusal offers offline playback and a saved edit returns to live audio", async () => {
+test("an initial live mix refusal waits for a successful live retry", async () => {
   const ui = await player({duration:2});
   const read = ui.transport.readMix();
   await settle();
   ui.mixes[0]!.resolve({ok:false, json:async()=>({error:memoryFailure})});
   await assert.rejects(read, /available memory/);
   assert.equal(ui.transport.getSnapshot().liveLimit,memoryFailure.message);
-  void ui.transport.listenRendered();
-  await settle();
-  assert.equal(ui.requests[0]!.body.playbackMode,"offline");
-  assert.equal(ui.requests[0]!.body.playbackProfile,"offline-master-v1");
-  assert.equal("offline" in ui.requests[0]!.body,false);
+  assert.equal(ui.requests.length,0);
+  await ui.transport.retryLive();
+  assert.equal(ui.requests[0]!.body.playbackMode,"interactive");
   assert.equal(ui.requests[0]!.body.revision,"revision-1");
   ui.complete(0); await settle();
-  assert.equal(ui.transport.getSnapshot().mode,"offline");
-  assert.equal(ui.starts.length,1);
-  await assert.rejects(ui.transport.readMix(),/requires the current ready project/);
-  ui.sendState({buildStatus:"error",buildError:{message:"invalid save"}});
-  assert.equal(ui.transport.getSnapshot().revision,"revision-1");
-  assert.equal(ui.transport.getSnapshot().playing,true);
-  ui.sendState({revision:"revision-2",generation:3});
-  await settle();
-  assert.equal(ui.requests[1]!.body.playbackMode,"interactive");
-  assert.equal(ui.requests[1]!.body.offline,undefined);
-  ui.complete(1); await settle();
-  assert.equal(ui.transport.getSnapshot().mode,"interactive");
-  assert.equal(ui.transport.getSnapshot().revision,"revision-2");
   assert.equal(ui.transport.getSnapshot().liveLimit,undefined);
-  assert.equal(ui.starts.length,2);
+  assert.equal(ui.starts.length,1);
   await ui.transport.destroy();
 });
 
-test("a failed live revision preserves the prior take and renders only the requested revision on demand", async () => {
+test("a failed live revision preserves the prior take until retrying the requested revision", async () => {
   const ui = await player({duration:2});
   void ui.transport.play(); await settle();
   ui.complete(0); await settle();
@@ -2078,18 +1982,20 @@ test("a failed live revision preserves the prior take and renders only the reque
   void ui.transport.play(); await settle();
   assert.equal(ui.transport.getSnapshot().playing,true);
   assert.equal(ui.transport.getSnapshot().revision,"revision-1");
-  void ui.transport.listenRendered(); await settle();
+  void ui.transport.retryLive(); await settle();
+  assert.equal(ui.candidates[1]!.body.revision,"revision-2");
+  ui.candidateReady(1,2); await settle();
   const next=ui.requests.at(-1)!;
   assert.equal(next.body.revision,"revision-2");
-  assert.equal(next.body.playbackMode,"offline");
-  ui.complete(ui.requests.length-1);await settle();
+  assert.equal(next.body.playbackMode,"interactive");
+  ui.complete(ui.requests.length-1,"b",next.body.applicationFrame); await settle();
   assert.equal(ui.transport.getSnapshot().revision,"revision-2");
-  assert.equal(ui.transport.getSnapshot().mode,"offline");
+  assert.equal(ui.transport.getSnapshot().liveLimit,undefined);
   assert.equal(ui.transport.getSnapshot().playing,true);
   await ui.transport.destroy();
 });
 
-test("other resource failures stay visible without an offline recovery suggestion", async () => {
+test("other resource failures stay visible without a live limit notice", async () => {
   const ui=await player();
   void ui.transport.play();await settle();
   ui.requests[0]!.resolve({ok:false,json:async()=>({error:{code:"RESOURCE_LIMIT",message:"all workers busy"}})});
@@ -2100,96 +2006,32 @@ test("other resource failures stay visible without an offline recovery suggestio
   await ui.transport.destroy();
 });
 
-test("returning from a rendered loop reopens live playback even with decoded audio on hand", async () => {
-  const ui=await player({duration:2});
-  ui.transport.setLoop({start:0,end:.05});
-  void ui.transport.play(); await settle();
-  ui.complete(0); await settle();
-  void ui.transport.listenRendered(); await settle();
-  const offline=ui.requests.length-1;
-  assert.equal(ui.requests[offline]!.body.playbackMode,"offline");
-  assert.equal(ui.requests[offline]!.body.endSeconds,.05);
-  ui.complete(offline); await settle();
-  assert.equal(ui.transport.getSnapshot().mode,"offline");
-  void ui.transport.retryLive(); await settle();
-  assert.equal(ui.requests[offline+1]!.body.playbackMode,"interactive");
-  ui.complete(offline+1,"b"); await settle();
-  assert.equal(ui.transport.getSnapshot().mode,"interactive");
-  assert.equal(ui.transport.getSnapshot().takeId,"sha256:"+"b".repeat(64));
-  assert.equal(ui.transport.getSnapshot().loop.end,.05);
-  await ui.transport.destroy();
-});
-
-test("a failed offline comparison leaves the live take selectable and exposes the error", async () => {
-  const ui=await player({duration:2});
-  void ui.transport.play();await settle();
-  ui.complete(0);await settle();
-  void ui.transport.listenRendered();await settle();
-  ui.requests.at(-1)!.reject(new Error("offline artifact transfer failed"));await settle();
-  const state=ui.transport.getSnapshot();
-  assert.equal(state.requestedMode,"interactive");
-  assert.equal(state.status.kind,"error");
-  assert.match(state.status.detail,/offline artifact transfer failed/);
-  void ui.transport.play();await settle();
-  assert.equal(ui.transport.getSnapshot().playing,true);
-  assert.equal(ui.transport.getSnapshot().revision,"revision-1");
-  await ui.transport.destroy();
-});
-
-test("a profile or backend mismatch cannot substitute live audio for a render or vice versa", async () => {
-  for (const mode of ["interactive", "offline"]) {
-    for (const mismatch of ["playbackProfile", "backend"]) {
-      const ui = await player();
-      if (mode === "interactive") void ui.transport.play();
-      else void ui.transport.listenRendered();
-      await settle();
-      const request = ui.requests[0]!;
-      const {revision, transportEpoch, playbackMode, playbackProfile} = request.body;
-      assert.equal(playbackMode, mode);
-      assert.equal(playbackProfile, mode === "interactive" ? "interactive-audition-v3" : "offline-master-v1");
-      assert(!("offline" in request.body));
-      request.resolve({ok:true,json:async()=>({ok:true,revision,transportEpoch,excerpt:{
-        revision,playbackMode,playbackProfile,
-        startFrame:0,endFrame:Math.round(request.body.endSeconds * 48_000),
-        sampleRate:48_000,channels:2,playbackDurationFrames:480_000,url:"/audio/0",
-        backend:mode === "interactive" ? "native-session" : "offline-render",
-        takeId:mode === "interactive" ? "sha256:" + "a".repeat(64) : null,
-        transportPolicy:mode === "interactive" ? "interactive-reset-v3" : null,
-        [mismatch]:mismatch === "playbackProfile" ? "obsolete-profile" : mode === "interactive" ? "offline-render" : "native-session",
-      }})});
-      await settle();
-      assert.equal(ui.transport.getSnapshot().status.kind, "error");
-      assert.match(ui.transport.getSnapshot().status.detail, mismatch === "playbackProfile"
-        ? /requested playback profile/ : mode === "interactive" ? /Interactive response/ : /offline master/);
-      assert.equal(ui.transport.getSnapshot().liveLimit, undefined);
-      assert.equal(ui.starts.length, 0);
-      assert.equal(ui.requests.length, 1);
-      await ui.transport.destroy();
-    }
+test("the live transport rejects offline responses and oversized packets", async () => {
+  for (const [field, value, reason] of [
+    ["playbackMode", "offline", /requested playback profile/],
+    ["playbackProfile", "offline-master-v1", /requested playback profile/],
+    ["backend", "offline-render", /Interactive response/],
+    ["endFrame", 96_000, /Invalid audio excerpt metadata/],
+  ] as const) {
+    const ui = await player();
+    await ui.transport.play();
+    const request = ui.requests[0]!;
+    const {revision, transportEpoch, playbackMode, playbackProfile} = request.body;
+    assert.equal(playbackMode, "interactive");
+    assert.equal(playbackProfile, "interactive-audition-v3");
+    request.resolve({ok:true,json:async()=>({ok:true,revision,transportEpoch,excerpt:{
+      revision,playbackMode,playbackProfile,
+      startFrame:0,endFrame:Math.round(request.body.endSeconds * 48_000),
+      sampleRate:48_000,channels:2,playbackDurationFrames:480_000,url:"/audio/0",
+      backend:"native-session",takeId:"sha256:" + "a".repeat(64),transportPolicy:"interactive-reset-v3",
+      [field]:value,
+    }})});
+    await settle();
+    assert.equal(ui.transport.getSnapshot().status.kind, "error");
+    assert.match(ui.transport.getSnapshot().status.detail, reason);
+    assert.equal(ui.transport.getSnapshot().liveLimit, undefined);
+    assert.equal(ui.starts.length, 0);
+    assert.equal(ui.requests.length, 1);
+    await ui.transport.destroy();
   }
-});
-
-test("a short rendered loop reuses its authored PCM without live fades or clock gaps", async () => {
-  const ui = await player();
-  ui.transport.setLoop({start:0,end:.01});
-  void ui.transport.listenRendered();
-  await settle();
-  ui.complete(0); await settle();
-  for (let index = 0; index < 12; index++) {
-    ui.context.currentTime += .033;
-    ui.tick(); await settle();
-    assert(ui.transport.currentTime() >= 0 && ui.transport.currentTime() <= .01);
-  }
-  assert.equal(ui.requests.length, 1);
-  assert(ui.starts.length > 4);
-  for (const [index, item] of ui.starts.entries()) {
-    assert.equal(item.source.loop, true);
-    assert.equal(item.source.loopEnd, .01);
-    assert.equal(item.source.gain, ui.context.destination);
-    if (index) {
-      const previous = ui.starts[index - 1]!;
-      assert(Math.abs(previous.when + previous.duration - item.when) < 1e-9);
-    }
-  }
-  await ui.transport.destroy();
 });

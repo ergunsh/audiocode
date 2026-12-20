@@ -9,7 +9,7 @@ import { showScore, type Score } from './model';
 const initial: TransportSnapshot = {
   status: { kind: 'busy', label: 'Rendering', detail: '' }, playing: false, position: 0, duration: 0,
   revision: null, requestedRevision: null, projectPath: '', buildStatus: 'building', mode: 'offline',
-  requestedMode: 'offline', loop: null, ready: false, sampleRate: 48000, clientId: 'web', transportEpoch: 0, takeId: null,
+  loop: null, ready: false, sampleRate: 48000, clientId: 'web', transportEpoch: 0, takeId: null,
 };
 
 function buffer(pcm: Stereo, sampleRate: number) {

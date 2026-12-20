@@ -20,7 +20,7 @@ function fixture() {
   const domains = createDomains(); domains.acceptAuthored(authored);
   domains.acknowledgeListening({session:'s',project:authored.projectPath,listener:'l',generation:2,adjustments:{piano:{trimDb:-3,mute:false,solo:true}}});
   const listeners = new Set<() => void>();
-  let snapshot: TransportSnapshot = {status:{kind:'ready',label:'Playing',detail:'Native audio'},playing:true,position:3,duration:12,revision:'revision-1',requestedRevision:'revision-1',projectPath:authored.projectPath,buildStatus:'ready',mode:'interactive',requestedMode:'interactive',loop:null,ready:true,sampleRate:48000,clientId:'l',transportEpoch:3,takeId:'take'};
+  let snapshot: TransportSnapshot = {status:{kind:'ready',label:'Playing',detail:'Native audio'},playing:true,position:3,duration:12,revision:'revision-1',requestedRevision:'revision-1',projectPath:authored.projectPath,buildStatus:'ready',mode:'interactive',loop:null,ready:true,sampleRate:48000,clientId:'l',transportEpoch:3,takeId:'take'};
   const transport: Transport = {ready:Promise.resolve(),getSnapshot:()=>snapshot,subscribe:listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};},currentTime:()=>snapshot.position,play:vi.fn(async()=>{}),pause:vi.fn(),seek:vi.fn(async()=>{}),replay:vi.fn(async()=>{}),setLoop:vi.fn(),rebuild:vi.fn(async()=>{}),destroy:vi.fn(async()=>{})};
   return {domains,transport,listeners,update:(patch:Partial<TransportSnapshot>)=>{snapshot={...snapshot,...patch};for(const listener of listeners)listener();}};
 }
@@ -247,31 +247,30 @@ test('clock ticks update the song timer and scrubber without refreshing the edit
   expect(f.listeners.size).toBe(0);
 });
 
-test('Canvas offers a revision-specific rendered listen, locks edits and lets the listener retry live playback',async()=>{
+test('Canvas keeps live controls available as the buffer grows and only offers retry for a live limit',async()=>{
   const f=fixture(), user=userEvent.setup();
-  f.transport.listenRendered=vi.fn(async()=>{});
   f.transport.retryLive=vi.fn(async()=>{});
   f.domains.acceptAuthored({...authored,canvas:{
     session:'session-1',sourceHash:'hash',initial:{tone:1},values:{tone:1},kept:{},
     controls:[{type:'Choice',kind:'bus',id:'keys',label:'Keys',title:'Choose the keys',key:'tone',options:['Soft','Bright']}]
   }});
-  f.update({liveLimit:'Live session exceeds the available memory',playing:false});
   const view=render(<App domains={f.domains} transport={f.transport}/>);
-  await user.click(await screen.findByRole('button',{name:'Listen to rendered audio'}));
-  expect(f.transport.listenRendered).toHaveBeenCalledOnce();
-  act(()=>f.update({mode:'offline',requestedMode:'offline',playing:true}));
-  expect(screen.getByText(/Rendered audio · revision-1/)).toHaveTextContent('Live controls and temporary mix changes are off');
-  expect(view.container.querySelector('.composition')).toHaveAttribute('inert');
-  expect(screen.getByRole('button',{name:'Save variation'})).toBeDisabled();
-  await user.click(screen.getByRole('button',{name:'Retry live playback'}));
-  expect(f.transport.retryLive).toHaveBeenCalledOnce();
-  act(()=>f.update({mode:'interactive',requestedMode:'interactive',liveLimit:undefined}));
-  act(()=>f.update({liveOverload:true,liveBufferSeconds:.35,processingLeadSeconds:3680/48000}));
-  expect(screen.getByText(/Live playback is falling behind/)).toBeVisible();
+  await screen.findByRole('heading',{name:'Choose the keys'});
+  act(()=>f.update({liveBufferSeconds:.35,processingLeadSeconds:3680/48000}));
+  expect(view.container.querySelector('.listening-notice')).toBeNull();
   expect(view.container.querySelector('.composition')).not.toHaveAttribute('inert');
-  act(()=>f.update({liveOverload:false}));
   await user.click(screen.getByLabelText('Playback options'));
   expect(screen.getByText(/Buffer target 350 ms · Processing lead 77 ms/)).toBeVisible();
+  expect(screen.queryByRole('button',{name:/rendered/i})).toBeNull();
   expect(screen.queryByLabelText('Playback mode')).toBeNull();
-  expect(screen.getByRole('button',{name:'Listen to rendered audio'})).toBeVisible();
+  await user.click(screen.getByLabelText('Playback options'));
+  act(()=>f.update({liveLimit:'Live session exceeds the available memory',requestedRevision:'revision-2'}));
+  const notice=screen.getByText(/Live playback unavailable for revision-2/);
+  expect(notice).toHaveTextContent('available memory');
+  expect(notice).toHaveTextContent('The previous take (revision-1) is still selected.');
+  expect(screen.queryByRole('button',{name:/rendered/i})).toBeNull();
+  await user.click(screen.getByRole('button',{name:'Retry live playback'}));
+  expect(f.transport.retryLive).toHaveBeenCalledOnce();
+  act(()=>f.update({liveLimit:undefined,requestedRevision:'revision-1'}));
+  expect(view.container.querySelector('.listening-notice')).toBeNull();
 });

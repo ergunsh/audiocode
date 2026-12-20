@@ -394,7 +394,7 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     semanticNoop: false,
     initialPlaybackMode: "interactive",
     playbackProfiles,
-    limitation: "Interactive playback approximates mastering and seek history. Offline listening renders the authored master without temporary mix changes.",
+    limitation: "Live mastering and seeks can differ from export. Temporary mix changes apply only to live playback.",
     sequence: 0,
     resourceCaps: Object.freeze({
       eventClients: MAX_EVENT_CLIENTS,

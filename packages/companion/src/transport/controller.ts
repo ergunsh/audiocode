@@ -7,7 +7,7 @@ import type { Domains } from '../state/domains';
 import { store } from '../state/store';
 import { createTransport, type Transport, type TransportSnapshot } from './scheduler.js';
 export type CompanionSession=Transport & {selectProject(id:string):Promise<void>;retryMetadata():void};
-const empty:TransportSnapshot={status:{kind:'busy',label:'Opening workspace',detail:''},playing:false,position:0,duration:0,revision:null,requestedRevision:null,projectPath:'',buildStatus:'building',mode:'interactive',requestedMode:'interactive',loop:null,ready:false,sampleRate:48000,clientId:'',transportEpoch:0,takeId:null};
+const empty:TransportSnapshot={status:{kind:'busy',label:'Opening workspace',detail:''},playing:false,position:0,duration:0,revision:null,requestedRevision:null,projectPath:'',buildStatus:'building',mode:'interactive',loop:null,ready:false,sampleRate:48000,clientId:'',transportEpoch:0,takeId:null};
 export function startSession(domains: Domains):CompanionSession {
   let listener:string=crypto.randomUUID();
   try {listener=sessionStorage.getItem('audiocode.listener')??listener;sessionStorage.setItem('audiocode.listener',listener);}catch{}
@@ -110,7 +110,6 @@ export function startSession(domains: Domains):CompanionSession {
   },25);
   return {ready,getSnapshot:state.getSnapshot,subscribe:state.subscribe,currentTime:()=>active?.currentTime()??0,
     channelLevels:()=>active?.channelLevels?.()??null,
-    listenRendered:async()=>{await active?.listenRendered?.();},
     retryLive:async()=>{await active?.retryLive?.();},
     peaks:end=>active?.peaks?.(end)??new Float32Array(),
     play:async()=>{await active?.play();},pause:()=>active?.pause(),seek:async position=>{await active?.seek(position);},replay:async()=>{await active?.replay();},

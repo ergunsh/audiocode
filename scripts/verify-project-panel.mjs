@@ -1,7 +1,7 @@
 // Exercise the real sandbox through a pointer and a keyboard edit during playback.
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {cp,mkdir,readdir,readFile,writeFile} from "node:fs/promises";
+import {cp,glob,mkdir,readFile,writeFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
 import {startWorkspaceServer} from "../dist/dev/workspace-server.js";
@@ -32,7 +32,7 @@ await mkdir(out,{recursive:true});
 // request or a decoded buffer that never started cannot satisfy this check.
 const observer = "window.__productionBrowserObserver";
 const mark = () => evaluate(`${observer}.mark("edit")`);
-async function heardSince(before, mode, action) {
+async function heardSince(before, action) {
   const heard=await waitFor(`(async()=>{
     const {rows,context}=await ${observer}.snapshot();
     const requests=rows.requests.slice(${before.requests});
@@ -46,8 +46,10 @@ async function heardSince(before, mode, action) {
       if(!(d?.rms>.001&&d.peak>.01&&d.maxNativeDifference===0))continue;
       const r=requests.find(r=>r.id===d.requestId);
       const e=r?.excerpt;
-      if(e?.playbackMode!=="${mode}"||e.backend!=="${mode==="interactive"?"native-session":"offline-render"}"||
+      if(e?.playbackMode!=="interactive"||e.backend!=="native-session"||
           (takeId&&e.takeId!==takeId)||r.wavHash!==d.wavHash)continue;
+      // Restoring an earlier score can reuse the take still playing during the save.
+      if(action==="save"&&e.revision!==applied.request.revision)continue;
       if(action==="seek"&&e.startFrame!==0)continue;
       // The first post-trim packet can still contain previously processed
       // audio. Wait through the full downstream lead and gain transition.
@@ -102,7 +104,7 @@ async function verifyListening(policy) {
   await using copy=await scratchDirectory(resolve(out,"listening-"));
   const path=resolve(copy.path,"song.ts");
   // Two 45 s stereo f32 delay lines exceed 32 MiB at 48 kHz, even
-  // without checkpoint overhead. Keep the offline passage short.
+  // without checkpoint overhead. The previous take must keep playing.
   const save=(lookahead,oversized=false)=>writeFile(path,`
     import {arrange,beats,bpm,bus,compressor,dbfs,delayFx,kick808,master,ms,norm,project,projectContext,ratio,s,section} from "audiocode";
     const arrangement=arrange(section("loop",{length:beats(32),layers:[s(kick808()).pattern("x*8").id("part")]}));
@@ -133,7 +135,7 @@ async function verifyListening(policy) {
     await evaluate(await readFile("scripts/production-browser-observer.js","utf8"));
     const start=await mark();
     await browser("click","#play");
-    const first=await heardSince(start,"interactive","play");
+    const first=await heardSince(start,"play");
     assert.equal(first.latency,896); // 800 frames from the kick plus 2 ms at 48 kHz.
     assert((await evaluate('document.querySelector(\'[aria-label="Listening stability"]\').textContent')).toLowerCase().startsWith(policy));
     async function checkTrim({revision,take},db) {
@@ -141,15 +143,18 @@ async function verifyListening(policy) {
         const {rows,ui}=await ${observer}.snapshot();
         return ui["playing-revision"]==="${revision}"&&!document.querySelector(".listening-notice")&&
           document.querySelector('${trim}')?.getAttribute("aria-valuenow")==="${db}"&&
-          rows.requests.some(r=>r.takeId==="${take}"&&r.request.revision==="${revision}"&&
-            r.mixState?.adjustments.some(a=>a.id==="part"&&a.trimDb===${db}));
+          rows.requests.some(r=>{
+            const mix=r.revisionApplication?.session??r;
+            return mix.takeId==="${take}"&&r.request.revision==="${revision}"&&
+              mix.mixState?.adjustments.some(a=>a.id==="part"&&a.trimDb===${db});
+          });
       })()`);
     }
     async function lowerTrim(previous,db) {
       await browser("focus",trim);
       const before=await mark();
       await browser("press","ArrowLeft");
-      const mixed=await heardSince(before,"interactive","mix");
+      const mixed=await heardSince(before,"mix");
       assert.notEqual(mixed.take,previous.take);
       assert.equal(mixed.revision,previous.revision);
       assert.equal(mixed.downstream,previous.latency);
@@ -159,7 +164,7 @@ async function verifyListening(policy) {
     async function edit(lookahead,db) {
       const before=await mark();
       await save(lookahead);
-      const heard=await heardSince(before,"interactive","save");
+      const heard=await heardSince(before,"save");
       assert.equal(heard.latency,800+lookahead*48);
       await checkTrim(heard,db);
       return heard;
@@ -173,7 +178,7 @@ async function verifyListening(policy) {
     await browser("focus",'[aria-label="Seek position in seconds"]');
     const seek=await mark();
     await browser("press","Home");
-    const sought=await heardSince(seek,"interactive","seek");
+    const sought=await heardSince(seek,"seek");
     assert.equal(sought.latency,long.latency);
     await browser("press","Shift+PageUp");
     await browser("press","Enter");
@@ -195,8 +200,8 @@ async function verifyListening(policy) {
     if(policy==="responsive"){
       const before=await mark();
       await save(2,true);
-      const renderButton=".listening-notice button:first-of-type";
-      await waitFor(`document.querySelector("${renderButton}")?.textContent==="Listen to rendered audio"`);
+      await waitFor('document.querySelector(".listening-notice button")?.textContent==="Retry live playback"');
+      assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".listening-notice button"),b=>b.textContent)'),["Retry live playback"]);
       const refused=await evaluate(`(async()=>{
         const {rows}=await ${observer}.snapshot();
         const r=rows.requests.slice(${before.requests}).find(r=>r.candidateStatus?.error);
@@ -206,25 +211,15 @@ async function verifyListening(policy) {
       const {requestedBytes,limitBytes}=refused.error.details;
       assert(limitBytes>0&&limitBytes<=playbackBudgetBytes&&requestedBytes>limitBytes);
       assert.equal(await evaluate('document.querySelector("#playing-revision").textContent'),restored.revision);
-      const continuing=await heardSince(await mark(),"interactive","play");
+      const continuing=await heardSince(await mark(),"play");
       assert.equal(continuing.take,restored.take);
       assert.equal(continuing.revision,restored.revision);
-      const render=await mark();
-      await browser("click",renderButton);
-      const rendered=await heardSince(render,"offline","render");
-      assert.equal(rendered.revision,refused.revision);
-      assert((await evaluate('document.querySelector(".listening-notice").innerText')).includes(rendered.revision));
-      assert.equal(await evaluate(`!!document.querySelector('${trim}')`),false);
-      const recover=await mark();
-      await save(2);
-      const live=await heardSince(recover,"interactive","play");
+      const notice=await evaluate('document.querySelector(".listening-notice").innerText');
+      assert(notice.includes(refused.revision)&&notice.includes(restored.revision));
+      const live=await edit(2,-1);
       assert.notEqual(live.revision,restored.revision);
-      await checkTrim(live,-1);
-      const renders=resolve(copy.path,".audio","renders");
-      const manifests=(await readdir(renders)).filter(name=>name.endsWith(".manifest.json"));
-      assert(manifests.length>0);
-      for(const file of manifests)assert.equal(JSON.parse(await readFile(resolve(renders,file),"utf8")).intent,"preview");
-      console.log("State limit recovery passed",{rendered:rendered.revision,live:live.revision});
+      assert.deepEqual(await Array.fromAsync(glob(".audio/renders/*.manifest.json",{cwd:copy.path})),[]);
+      console.log("State limit recovery passed",{refused:refused.revision,live:live.revision});
     }
   } finally {
     await browser("close").catch(()=>{});
@@ -234,7 +229,7 @@ async function verifyListening(policy) {
 for(const policy of ["responsive","stable"])await verifyListening(policy);
 
 async function heardRevision(mark){
-  const {classification,peak,rms,ms}=await heardSince(mark,"interactive","save");
+  const {classification,peak,rms,ms}=await heardSince(mark,"save");
   return {classification,peak,rms,ms};
 }
 

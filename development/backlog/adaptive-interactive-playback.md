@@ -18,8 +18,9 @@ the meters with the output and preserves the authored settings. The previous
   44.1, 48 and 96 kHz.
 - [x] Keep the 2 → 60 → 2 ms save sequence live in the
   [browser test](../../scripts/verify-project-panel.mjs). Verify nonzero PCM
-  scheduled on each revision, active mix controls and no export. Exercise
-  rendered recovery with two 45-second delays under a 32 MiB budget.
+  scheduled on each revision, active mix controls and no export. Under a
+  32 MiB budget, add two 45-second delays and verify that the previous
+  take keeps playing until a valid edit replaces it.
 
 One instrumented Chromium run recorded the following times in milliseconds.
 These include browser automation and end at the Web Audio clock. Device and
@@ -45,8 +46,8 @@ Run `npm run test:dsp` to repeat the checks.
   shared between revisions and an edit that fits only after the old take
   is released.
 - [x] Preserve the last playable take on refusal. Simulate sustained slow
-  delivery, explain the extra delay and offer rendered listening. Surface
-  unrelated project and server errors independently.
+  delivery and verify that playback stays live as the buffer grows.
+  Surface unrelated project and server errors independently.
 
 The [SDK](../../packages/sdk/src/dev/playback-memory.ts) shares up to one
 eighth of host or container memory across native workers in a server process,
@@ -60,7 +61,6 @@ still apply.
 The [scheduler](../../packages/companion/src/transport/scheduler.js) uses
 the larger of 150 ms and the processing lead plus one packet, up to 350 ms.
 Repeated late packets raise the Responsive target. Stable targets 350 ms.
-After four successive late packets the player offers rendered listening
-without switching modes. Healthy packets clear the warning and reduce the
-extra buffering. The [scheduler tests](../../tests/dev-player.test.ts)
+Healthy packets gradually reduce the extra buffering.
+The [scheduler tests](../../tests/dev-player.test.ts)
 exercise overload and recovery with a controlled audio clock.
