@@ -117,9 +117,9 @@ fn decay_gain(age: u64, rate: u32, milliseconds: f64) -> Result<f32> {
     Ok((-(age as f32 / rate as f32) / seconds).exp())
 }
 
-// A seek starts graph history from scratch. A one-shot may still occupy a
-// slot long after all paths to its output have decayed to exact f32 zero.
-// Check once at the seek anchor, using the graph's existing node scratch.
+// A one-shot may still occupy a slot long after all paths to its
+// output have decayed to exact f32 zero. At a seek or block boundary
+// the graph's node scratch can be reused without disturbing its filters.
 impl InstrumentProgram {
     pub(crate) fn retire_silent_graph_tail(&mut self, slot: usize) -> Result<bool> {
         let Some(plan) = &self.spec.graph else {
@@ -377,6 +377,21 @@ mod tests {
         }
         result
     }
+    #[test]
+    fn silent_skip_preserves_right_only_delay_after_migration() {
+        let mut old = program(48_000, 1);
+        let mut new = program(48_000, 1);
+        for p in [&mut old, &mut new] {
+            p.configure_timing(8, 4096).unwrap();
+        }
+        old.alignment_right[3] = 0.25;
+        old.migrate_into(&mut new, &[]);
+        assert!(!new.advance_silent(8, 0));
+        assert_eq!(render(&mut new, 8)[3], [0.0, 0.25]);
+        assert!(new.advance_silent(8, 8));
+        assert!(new.advance_silent(8, 16));
+    }
+
     #[test]
     fn seek_skips_only_one_shots_with_exactly_silent_graph_outputs() {
         for rate in [44_100, 48_000, 96_000] {

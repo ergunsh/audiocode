@@ -217,6 +217,55 @@ mod cache_tests {
     }
 
     #[test]
+    fn interactive_taps_drain_one_shots_then_skip_only_silent_blocks() {
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/playable-hat.ir.json");
+        let (project, _, _) = load_project(&fixture).unwrap();
+        let mut cache = CacheContext::new(Path::new("."), &project.schema_version, "tail-unit");
+        let rate = 48_000;
+        let mut live = open_playable_session(&project, rate, 0, &mut cache).unwrap();
+        let mut reference = open_playable_session(&project, rate, 0, &mut cache).unwrap();
+        for session in [&mut live, &mut reference] {
+            let layer = &mut session.layers[0];
+            layer.program.configure_timing(800, 48_000).unwrap();
+            layer.values.values_mut().next().unwrap().parameters =
+                Arc::from([(Arc::from("decay"), 1.0)]);
+            // Leave no more events on this one-shot after its attack.
+            layer.timed.truncate(1);
+        }
+        for frames in [317, 511, 4096, 11_000, 997] {
+            let actual = live
+                .advance_sources(frames, None, SourceTapSelection::Interactive)
+                .unwrap();
+            let expected = reference
+                .advance_sources(frames, None, SourceTapSelection::All)
+                .unwrap();
+            assert_eq!(
+                encode_planar_pcm(&actual.sum),
+                encode_planar_pcm(&expected.sum)
+            );
+            let mut tap = actual.playable_taps["hat"].clone();
+            for channel in &mut tap.data {
+                channel.resize(frames, 0.0);
+            }
+            assert_eq!(
+                encode_planar_pcm(&tap),
+                encode_planar_pcm(&expected.playable_taps["hat"])
+            );
+        }
+        assert!(!live.layers[0].program.slot_is_active(0));
+        assert!(reference.layers[0].program.slot_is_active(0));
+        let silent = live
+            .advance_sources(512, None, SourceTapSelection::Interactive)
+            .unwrap();
+        assert_eq!(silent.playable_taps["hat"].frames(), 0);
+        assert_eq!(
+            encode_planar_pcm(&silent.sum),
+            encode_planar_pcm(&reference.advance(512).unwrap())
+        );
+    }
+
+    #[test]
     fn parallel_sources_preserve_ordered_pcm_taps_gains_and_chokes() {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/playable-parallel-sources.ir.json");
@@ -241,11 +290,13 @@ mod cache_tests {
             for frames in [1, 127, 128, 511, 997, 4096, 18000, 12000] {
                 audit::begin(true);
                 let actual = parallel
-                    .advance_sources(frames, Some(&gains), true)
+                    .advance_sources(frames, Some(&gains), SourceTapSelection::All)
                     .unwrap();
                 let mut actual_work = audit::finish().unwrap();
                 audit::begin(true);
-                let expected = serial.advance_sources(frames, Some(&gains), true).unwrap();
+                let expected = serial
+                    .advance_sources(frames, Some(&gains), SourceTapSelection::All)
+                    .unwrap();
                 let mut expected_work = audit::finish().unwrap();
                 actual_work.scope_ms.clear();
                 expected_work.scope_ms.clear();
@@ -3350,14 +3401,16 @@ impl PlayableSession {
         frames: usize,
         gains: Option<&BTreeMap<String, AuditionGain>>,
     ) -> Result<DecodedAudio> {
-        Ok(self.advance_sources(frames, gains, false)?.sum)
+        Ok(self
+            .advance_sources(frames, gains, SourceTapSelection::None)?
+            .sum)
     }
 
     pub(crate) fn advance_sources(
         &mut self,
         frames: usize,
         gains: Option<&BTreeMap<String, AuditionGain>>,
-        taps: bool,
+        taps: SourceTapSelection<'_>,
     ) -> Result<ArrangementSessionBlock> {
         let start = self.cursor;
         let end = start
@@ -3369,11 +3422,7 @@ impl PlayableSession {
             self.sample_rate,
             start,
             end,
-            if taps {
-                SourceTapSelection::All
-            } else {
-                SourceTapSelection::None
-            },
+            taps,
             false,
             gains,
         )?;
@@ -3605,7 +3654,10 @@ pub(crate) fn playable_duration_frames(project: &ProjectIr, sample_rate: u32) ->
 }
 
 #[derive(Clone, Copy)]
-enum SourceTapSelection<'a> {
+pub(crate) enum SourceTapSelection<'a> {
+    // Native routing zero-pads short inputs. Keep each tap identity, but
+    // only allocate its stereo samples when a layer actually renders.
+    Interactive,
     All,
     None,
     Selected(&'a BTreeSet<String>),
@@ -3614,7 +3666,7 @@ enum SourceTapSelection<'a> {
 impl SourceTapSelection<'_> {
     fn contains(self, id: &str) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::Interactive => true,
             Self::None => false,
             Self::Selected(ids) => ids.contains(id),
         }
@@ -4050,7 +4102,7 @@ impl ArrangementSession {
         self.advance_with_selected_taps(
             frames,
             if retain_taps {
-                SourceTapSelection::All
+                SourceTapSelection::Interactive
             } else {
                 SourceTapSelection::None
             },
@@ -4730,10 +4782,15 @@ fn render_playable_layers_range(
     let frames = end_frame - start_frame;
     let mut audio = empty_audio(sample_rate, frames);
     let mut taps = BTreeMap::new();
+    let tap_frames = if matches!(selection, SourceTapSelection::Interactive) {
+        0
+    } else {
+        frames
+    };
     for layer in layers.iter() {
         if selection.contains(&layer.tap_id) {
             taps.entry(layer.tap_id.clone())
-                .or_insert_with(|| empty_audio(sample_rate, frames));
+                .or_insert_with(|| empty_audio(sample_rate, tap_frames));
         }
     }
     let PlayableScratch {
@@ -4800,6 +4857,14 @@ fn render_playable_layers_range(
                 continue;
             }
             let prepared = parallel.then_some(&sources.outputs[index].audio);
+            let mut tap = taps.get_mut(&layer.tap_id);
+            if let Some(audio) = tap.as_deref_mut()
+                && audio.frames() == 0
+            {
+                for channel in &mut audio.data {
+                    channel.resize(frames, 0.0);
+                }
+            }
             if let Some(audition) = gains
                 .and_then(|gains| gains.get(&layer.tap_id))
                 .filter(|gain| !gain.is_neutral(frame))
@@ -4817,7 +4882,7 @@ fn render_playable_layers_range(
                     let right = (tap_block.right[offset] * envelope) * scale;
                     block.left[offset] += left;
                     block.right[offset] += right;
-                    if let Some(tap) = taps.get_mut(&layer.tap_id) {
+                    if let Some(tap) = tap.as_deref_mut() {
                         tap.data[0][output_offset + offset] += left;
                         tap.data[1][output_offset + offset] += right;
                     }
@@ -4832,12 +4897,12 @@ fn render_playable_layers_range(
                     let right = tap_block.right[offset] * scale;
                     block.left[offset] += left;
                     block.right[offset] += right;
-                    if let Some(tap) = taps.get_mut(&layer.tap_id) {
+                    if let Some(tap) = tap.as_deref_mut() {
                         tap.data[0][output_offset + offset] += left;
                         tap.data[1][output_offset + offset] += right;
                     }
                 }
-            } else if let Some(tap) = taps.get_mut(&layer.tap_id) {
+            } else if let Some(tap) = tap {
                 tap_block.clear(chunk);
                 source_batch::add(layer, block, Some(tap_block), chunk, frame as u64, prepared)?;
                 let output_offset = frame - start_frame;
@@ -4855,6 +4920,16 @@ fn render_playable_layers_range(
         for layer in layers.iter_mut() {
             for slot in 0..layer.allocator.max_voices() {
                 if let Some(level) = layer.program.slot_detector_level(slot) {
+                    // A spent placement cannot steal or reuse a slot. Apply
+                    // the same exact tail proof as a seek during long runs.
+                    // Alignment audio still drains through advance_silent.
+                    if matches!(selection, SourceTapSelection::Interactive)
+                        && layer.event_index == layer.timed.len()
+                        && let InstrumentProgram::Synth(program) = &mut layer.program
+                        && program.retire_silent_graph_tail(slot)?
+                    {
+                        continue;
+                    }
                     layer.allocator.set_detector_level(slot, level);
                 }
             }

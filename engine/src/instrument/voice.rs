@@ -1306,6 +1306,9 @@ pub(crate) struct InstrumentProgram {
     source_end: Option<usize>,
     alignment: Vec<f32>,
     alignment_right: Vec<f32>,
+    // Once drained, idle placements can skip checking every delay cell
+    // until rendering or replacing the rings invalidates this proof.
+    alignment_drained: bool,
 }
 
 impl InstrumentProgram {
@@ -1370,6 +1373,10 @@ impl InstrumentProgram {
         }
         std::mem::swap(&mut self.alignment, &mut candidate.alignment);
         std::mem::swap(&mut self.alignment_right, &mut candidate.alignment_right);
+        std::mem::swap(
+            &mut self.alignment_drained,
+            &mut candidate.alignment_drained,
+        );
     }
 
     pub(crate) fn rebind_migrated_parameters(
@@ -1391,6 +1398,7 @@ impl InstrumentProgram {
         }
         self.alignment.fill(0.0);
         self.alignment_right.fill(0.0);
+        self.alignment_drained = true;
         self.cursor = frame;
         // Ordinary slot reuse initializes oscillators, envelopes and bindings.
         // No old FIR drain remains audible after this discontinuity.
@@ -1438,6 +1446,7 @@ impl InstrumentProgram {
             source_end: None,
             alignment: Vec::new(),
             alignment_right: Vec::new(),
+            alignment_drained: false,
         })
     }
 
@@ -1792,7 +1801,6 @@ impl InstrumentProgram {
             return false;
         };
         if frames > BLOCK_SIZE
-            || self.alignment.iter().any(|sample| sample.to_bits() != 0)
             || self.voices.iter().any(|voice| {
                 voice.active
                     || voice.output.as_ref().is_some_and(|output| {
@@ -1801,6 +1809,17 @@ impl InstrumentProgram {
             })
         {
             return false;
+        }
+        if !self.alignment_drained {
+            if self
+                .alignment
+                .iter()
+                .chain(&self.alignment_right)
+                .any(|s| s.to_bits() != 0)
+            {
+                return false;
+            }
+            self.alignment_drained = true;
         }
         for voice in &mut self.voices {
             if let Some(output) = &mut voice.output {
@@ -1858,6 +1877,7 @@ impl InstrumentProgram {
             ));
         }
         let audit_enabled = audit::enabled();
+        self.alignment_drained = false;
         let prepared = self.parallel.render(
             &mut self.voices,
             &self.spec,
@@ -2370,6 +2390,7 @@ impl InstrumentProgram {
         }
         self.alignment = alignment;
         self.alignment_right = alignment_right;
+        self.alignment_drained = false;
         self.cursor = frame as usize;
         Ok(())
     }

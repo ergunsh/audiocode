@@ -111,7 +111,11 @@ fn render_memory(data: &mut Exchange) -> Result<Value> {
         "playable" => {
             let mut session = open_playable_session(project, RATE, 0, &mut cache)?;
             let delay = session.latency_frames();
-            let block = session.advance_sources((source + delay).min(end), None, true)?;
+            let block = session.advance_sources(
+                (source + delay).min(end),
+                None,
+                SourceTapSelection::All,
+            )?;
             stems = block.playable_taps;
             let mut sum = block.sum;
             pad_audio(&mut sum, end);

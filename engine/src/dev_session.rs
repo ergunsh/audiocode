@@ -21,10 +21,10 @@ use crate::ir::load::load_prepared_project;
 use crate::ir::plan::compile_plan;
 use crate::ir::types::BusInputIr;
 use crate::render::engine::{
-    ArrangementSession, ArrangementSessionBlock, PlayableSession, arrangement_duration_frames,
-    arrangement_session_voice_state_reservation, graph_tail_frames, open_arrangement_execution,
-    open_playable_session, playable_duration_frames, playable_session_voice_state_reservation,
-    prepare_graph_execution, resolve_duration,
+    ArrangementSession, ArrangementSessionBlock, PlayableSession, SourceTapSelection,
+    arrangement_duration_frames, arrangement_session_voice_state_reservation, graph_tail_frames,
+    open_arrangement_execution, open_playable_session, playable_duration_frames,
+    playable_session_voice_state_reservation, prepare_graph_execution, resolve_duration,
 };
 use crate::render::manifest::engine_profile;
 use crate::render::request::{RenderOptions, validate_render_options};
@@ -999,8 +999,11 @@ impl SourceSession {
                         "playable scheduler cursor diverged from source cursor",
                     ));
                 }
-                let sources =
-                    session.advance_sources(frames, Some(&self.source_gains.patterns), true)?;
+                let sources = session.advance_sources(
+                    frames,
+                    Some(&self.source_gains.patterns),
+                    SourceTapSelection::Interactive,
+                )?;
                 (
                     RouteSourceBlock {
                         sum: sources.sum,
