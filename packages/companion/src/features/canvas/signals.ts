@@ -1,6 +1,7 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {scopeSources,type CanvasLayout} from '../../../../sdk/src/canvas';
 import type {Arrangement} from '@/data/arrangement';
+import type {FrameRange} from '@/music/timeline';
 
 export interface Signal {
   min:number[];
@@ -64,19 +65,18 @@ async function readBar(base:string,model:Arrangement,query:Query,signal:AbortSig
 }
 
 export function useSignals(base:string,model:Arrangement|undefined,layout:CanvasLayout|undefined,
-  startFrame:number,endFrame:number,ready:boolean) {
+  startFrame:number,endFrame:number,ready:boolean,next?:FrameRange) {
   const sources=useMemo(()=>Array.from(scopeSources(layout)),[layout]);
-  const key=JSON.stringify(sources);
-  const identity=JSON.stringify([base,model?.revision,model?.generation,key,startFrame,endFrame]);
-  const cache=useRef<{identity:string;data:Results}>(undefined);
-  const [results,set]=useState<{identity:string;data:Results}>();
+  const key=JSON.stringify([base,model?.projectPath,model?.projectHash,model?.revision,model?.generation,sources]);
+  const identity=key+':'+startFrame+':'+endFrame;
+  const [cache,setCache]=useState(()=>new Map<string,Results>());
+  const nextStart=next?.start,nextEnd=next?.end;
   useEffect(()=>{
     if(!ready||!model||!sources.length||endFrame<=startFrame)return;
     const controller=new AbortController();
-    // Solo and Save temporarily block edits without changing the score.
-    if(cache.current?.identity!==identity)cache.current={identity,data:new Map()};
-    const data=cache.current.data;
-    const load=async()=>{
+    const load=async(startFrame:number,endFrame:number)=>{
+      const id=key+':'+startFrame+':'+endFrame;
+      const data=new Map(cache.get(id));
       for(const source of sources) {
         if(typeof data.get(source)==='object')continue;
         const matches=model.parts.nodes.filter(node=>node.id===source&&node.kind!=='master');
@@ -88,11 +88,29 @@ export function useSignals(base:string,model:Arrangement|undefined,layout:Canvas
           if(!controller.signal.aborted)data.set(source,'Sound unavailable');
         }
         if(controller.signal.aborted)return;
-        set({identity,data:new Map(data)});
+        const snapshot=new Map(data);
+        setCache(previous=>{
+          const updated=new Map(previous);
+          updated.set(id,snapshot);
+          // Reuse short loops without retaining plots for the whole song.
+          if(updated.size>8){
+            // Reading ahead must never evict the bar currently on screen.
+            const oldest=Array.from(updated.keys()).find(entry=>entry!==identity)!;
+            updated.delete(oldest);
+          }
+          return updated;
+        });
       }
     };
-    const timer=setTimeout(()=>void load(),180);
+    // The server admits one scope request at a time. Finish the current
+    // plots before reading ahead so a bar change can use them immediately.
+    const timer=setTimeout(async()=>{
+      await load(startFrame,endFrame);
+      if(!controller.signal.aborted&&nextStart!==undefined&&nextEnd!==undefined){
+        await load(nextStart,nextEnd);
+      }
+    },nextStart===undefined?180:0);
     return ()=>{clearTimeout(timer);controller.abort();};
-  },[identity,base,model,ready,startFrame,endFrame,key]);
-  return results?.identity===identity?results.data:undefined;
+  },[key,base,model,ready,startFrame,endFrame,nextStart,nextEnd]);
+  return cache.get(identity);
 }

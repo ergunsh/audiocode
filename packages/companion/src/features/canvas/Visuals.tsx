@@ -57,7 +57,7 @@ export function VisualProvider(props:Inputs & {children:ReactNode;signals?:(inde
     canvasOverview.set(true);
     return ()=>canvasOverview.set(false);
   },[canvasOverview,hasNotes]);
-  const live=useSignals(base,model,layout,focus.start,focus.end,ready&&!props.signals);
+  const live=useSignals(base,model,layout,focus.start,focus.end,ready&&!props.signals,focus.next);
   const signals=useMemo(()=>props.signals?props.signals(focus.index):live,[props.signals,focus.index,live]);
   return <Context.Provider value={{...props,signals,focus}}>{children}</Context.Provider>;
 }
@@ -218,7 +218,7 @@ function Roll({id,title}:{id:string;title:string}){
       {pending?null:issue?<p>{issue}</p>:<>
         {list?.length?<NotePlot notes={list} from={start} to={end}/>:<p>No notes in this bar</p>}
         {interactive&&model&&<WaveformLoop key={JSON.stringify([model.revision,start,end])} control={waveform} title={title}
-          from={start} to={end} rate={model.sampleRate}/>}
+          from={start} to={end} rate={model.sampleRate} hold={focus.hold}/>}
         <Cursor transport={transport} from={start} to={end} rate={model!.sampleRate}/></>}
     </div>
     {scale}
@@ -312,7 +312,7 @@ function AudioPlot({type,source,title}:{type:Plot;source:string;title:string}){
     <div className="visual-plot" aria-hidden={pending}>
       {!shape?<p>Loading {type.toLowerCase()}…</p>:typeof shape==='string'?<p>{shape}</p>:<SignalPlot type={type} data={shape}/>}
       {interactive&&model&&<WaveformLoop key={JSON.stringify([model.revision,start,end])} control={waveform} title={title}
-        from={start} to={end} rate={model.sampleRate}/>}
+        from={start} to={end} rate={model.sampleRate} hold={focus.hold}/>}
       {!spectrum&&model&&data&&typeof data!=='string'&&<Cursor transport={transport} from={start} to={end} rate={model.sampleRate}/>}
     </div>
     {controls?.scale??<div className="visual-scale"><span>20 Hz</span><span>200</span><span>2k</span><span>20 kHz</span></div>}

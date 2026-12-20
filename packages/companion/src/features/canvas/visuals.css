@@ -26,9 +26,9 @@
 }
 .canvas-page .slot .visual .plot-navigation button:enabled:hover {color:var(--ink);background:var(--hover)}
 .canvas-page .slot .visual .plot-navigation button:first-child {
-  width:auto;min-width:24px;gap:4px;padding-inline:5px 1px;font-size:12px;
+  width:auto;min-width:26px;gap:4px;padding-inline:6px;font-size:12px;
 }
-.canvas-page .slot .visual .plot-navigation button:first-child:enabled {color:var(--active)}
+.canvas-page .slot .visual .plot-navigation button:first-child[aria-pressed=true] {color:var(--active);background:var(--wash)}
 .plot-navigation button:first-child svg {width:14px;height:14px}
 @container plot (max-width:330px) {
   .plot-navigation button span {display:none}

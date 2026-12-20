@@ -1,4 +1,4 @@
-import {useEffect,useId,useState} from 'react';
+import {useEffect,useId,useLayoutEffect,useState} from 'react';
 import {adjacentBoundary,snappedLoop,type FrameRange} from '@/music/timeline';
 import {interval,loopTime,RangeTint,useLoopDrag,visibleLoop} from '../transport/LoopSelection';
 import type {LoopRange,Transport} from '@/transport/scheduler.js';
@@ -29,14 +29,22 @@ export type WaveformControl=ReturnType<typeof useWaveformLoop>;
 
 export const loopHint=(selection?:LoopRange)=>selection?'Drag to change loop':'Drag to loop';
 
-export function WaveformLoop({control,title,from,to,rate,boundaries}:{
+export function WaveformLoop({control,title,from,to,rate,boundaries,hold}:{
   control:WaveformControl;title:string;from:number;to:number;rate:number;boundaries?:number[];
+  hold?:()=>()=>void;
 }){
   const description=useId();
   const [cursor,setCursor]=useState(from);
   const [anchor,setAnchor]=useState<number>();
   const snap=boundaries?(a:number,b:number)=>snappedLoop(boundaries,a,b):undefined;
-  const drag=useLoopDrag({from,to,snap,onSelect:commit,onStart:frame=>{setAnchor(undefined);setCursor(frame);}});
+  const [pressed,setPressed]=useState(false);
+  const drag=useLoopDrag({from,to,snap,onSelect:commit,onStart:frame=>{
+    setPressed(true);
+    setAnchor(undefined);
+    setCursor(frame);
+  }});
+  const selecting=pressed||anchor!==undefined;
+  useLayoutEffect(()=>{if(selecting)return hold?.();},[selecting,hold]);
   const {selection}=control;
   const draft=drag.preview??(anchor===undefined?null:interval(anchor,cursor));
   const range=draft??visibleLoop(control.loop,from,to,rate,Math.round(control.songDuration*rate));
@@ -44,6 +52,7 @@ export function WaveformLoop({control,title,from,to,rate,boundaries}:{
   const seconds=(frame:number)=>(frame/rate).toFixed(3);
   function cancel(){
     drag.cancel();
+    setPressed(false);
     setAnchor(undefined);
   }
   function commit(value:FrameRange){
@@ -57,6 +66,9 @@ export function WaveformLoop({control,title,from,to,rate,boundaries}:{
       aria-valuenow={cursor/rate} aria-valuetext={seconds(cursor)+' seconds'+
         (range?', loop '+seconds(range.start)+' to '+seconds(range.end)+' seconds':'')}
       {...drag.handlers}
+      onPointerUpCapture={()=>setPressed(false)}
+      onPointerCancelCapture={()=>setPressed(false)}
+      onLostPointerCapture={event=>{setPressed(false);drag.handlers.onLostPointerCapture(event);}}
       onBlur={cancel}
       onDoubleClick={control.restore}
       onKeyDown={event=>{

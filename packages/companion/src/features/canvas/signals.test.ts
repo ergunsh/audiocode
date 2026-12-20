@@ -41,6 +41,36 @@ test('a busy waveform reader retries once and drops the retry if the plot disapp
   }finally{vi.unstubAllGlobals();vi.useRealTimers();}
 });
 
+test('following reads the next bar after the current one and reuses both until the score changes',async()=>{
+  vi.useFakeTimers();
+  const model={projectHash:'hash',revision:'a',sampleRate:100,parts:{nodes:[]}} as unknown as Arrangement;
+  const layout={type:'Waveform'} as const;
+  const starts:number[]=[];
+  vi.stubGlobal('fetch',async(_url:string,options:RequestInit)=>{
+    const {query,revision}=JSON.parse(String(options.body));
+    starts.push(query.startFrame);
+    return {ok:true,json:async()=>({ok:true,revision,projectHash:'hash',data:{
+      ...query,min:Array(256).fill(-.1),max:Array(256).fill(query.startFrame/1000),
+      rms:Array(256).fill(.1),spectrum:Array(64).fill(-20),
+    }})};
+  });
+  try{
+    const view=renderHook(({score,start,next})=>useSignals('/song',score,layout,start,start+200,true,
+      {start:next,end:next+200}),{initialProps:{score:model,start:0,next:200}});
+    await act(async()=>{await vi.advanceTimersByTimeAsync(200);});
+    expect(starts).toEqual([0,200]);
+    view.rerender({score:model,start:200,next:0});
+    expect(view.result.current?.get('master')).toMatchObject({max:Array(256).fill(.2)});
+    await act(async()=>{await vi.advanceTimersByTimeAsync(200);});
+    expect(starts).toEqual([0,200]);
+    view.rerender({score:{...model,revision:'b'},start:200,next:0});
+    expect(view.result.current).toBeUndefined();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(200);});
+    expect(starts).toEqual([0,200,200,0]);
+    view.unmount();
+  }finally{vi.unstubAllGlobals();vi.useRealTimers();}
+});
+
 test('a slow inspected bar is read in order without crossing the three-second scope limit',async()=>{
   vi.useFakeTimers();
   const model={projectHash:'hash',revision:'a',sampleRate:100,parts:{nodes:[]}} as unknown as Arrangement;

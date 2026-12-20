@@ -1,4 +1,4 @@
-import {fireEvent, render, screen, within} from '@testing-library/react';
+import {act, fireEvent, render, screen, within} from '@testing-library/react';
 import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {validSpec} from '../../../sdk/src/canvas';
 import {elements, elementsIn, examples, samples} from './catalog';
@@ -134,7 +134,7 @@ test('bar navigation links the three inspectors and leaves playback alone until 
   expect(button('Next bar for Piano roll')).toBeDisabled();
   expect(player).toHaveAttribute('aria-valuenow','2');
   expect(button('Two bars')).toHaveAttribute('aria-pressed','true');
-  fireEvent.click(button('Show playhead in Piano roll'));
+  fireEvent.click(button('Follow playhead in Piano roll'));
   check(2,'Verse');
   fireEvent.click(button('Next bar for Piano roll'));
   fireEvent.click(button('Loop Piano roll'));
@@ -151,8 +151,43 @@ test('bar navigation links the three inspectors and leaves playback alone until 
   fireEvent.pointerUp(player,{pointerId:1,button:0,clientX:50});
   expect(player).toHaveAttribute('aria-valuenow','5');
   check(2,'Verse');
-  fireEvent.click(button('Show playhead in Waveform'));
+  fireEvent.click(button('Follow playhead in Waveform'));
   check(3,'Chorus');
+});
+
+test('Playhead follows playback across all three plots until toggled off or browsed manually',()=>{
+  vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
+  vi.useFakeTimers();
+  try {
+    history.replaceState(null,'','#loops');
+    render(<Playground/>);
+    const click=(name:string)=>fireEvent.click(screen.getByRole('button',{name}));
+    const check=(bar:number,following:boolean)=>{
+      expect(screen.getAllByText('Bar '+bar+' of 4')).toHaveLength(3);
+      expect(screen.getAllByRole('button',{name:/Follow playhead in/,pressed:following})).toHaveLength(3);
+      for(const name of ['Waveform','Envelope','Piano roll']){
+        expect(screen.getByRole('slider',{name:name+' loop'})).toHaveAttribute('aria-valuemin',String((bar-1)*2));
+      }
+    };
+    const advance=(ms:number)=>act(()=>{vi.advanceTimersByTime(ms);});
+    click('Two bars');
+    check(2,false);
+    click('Follow playhead in Envelope');
+    check(2,true);
+    click('Animate');
+    advance(2100);
+    check(3,true);
+    advance(2000);
+    check(2,true);
+    click('Follow playhead in Piano roll');
+    advance(2000);
+    check(2,false);
+    click('Follow playhead in Waveform');
+    check(3,true);
+    click('Previous bar for Envelope');
+    check(2,false);
+    expect(screen.getByRole('button',{name:'Two bars'})).toHaveAttribute('aria-pressed','true');
+  }finally{vi.useRealTimers();}
 });
 
 test('selecting the whole piano roll loops just the inspected bar', () => {

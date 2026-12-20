@@ -91,6 +91,30 @@ function interactive(){
   return {...view,slider,setLoop,passage,player,score};
 }
 
+test('following holds a loop selection across a bar boundary and catches up on cancellation',()=>{
+  const {player,score,rerender,slider,setLoop}=interactive();
+  let time=8;
+  const live={...player,getSnapshot:()=>({...player.getSnapshot(),position:time})};
+  rerender(<TestViews score={score} player={live}/>);
+  const seek=(seconds:number)=>act(()=>{time=seconds;for(const listener of listeners)listener();});
+  const follow=screen.getByRole('button',{name:'Follow playhead in Waveform'});
+  fireEvent.click(follow);
+  fireEvent.pointerDown(slider,{pointerId:1,button:0,clientX:150});
+  seek(10);
+  expect(screen.getByRole('slider',{name:'Waveform loop'})).toBe(slider);
+  fireEvent.pointerMove(slider,{pointerId:1,clientX:250});
+  fireEvent.pointerCancel(slider,{pointerId:1});
+  expect(screen.getAllByText('Bar 6 of 6')).toHaveLength(3);
+  const envelope=screen.getByRole('slider',{name:'Envelope loop'});
+  fireEvent.keyDown(envelope,{key:'End',shiftKey:true});
+  seek(8);
+  expect(screen.getAllByText('Bar 6 of 6')).toHaveLength(3);
+  fireEvent.keyDown(envelope,{key:'Escape'});
+  expect(screen.getAllByText('Bar 5 of 6')).toHaveLength(3);
+  expect(follow).toHaveAttribute('aria-pressed','true');
+  expect(setLoop).not.toHaveBeenCalled();
+});
+
 test('dragging selects the visible bar in song time, keeps the plot, and restores the previous passage',()=>{
   const {container,slider,setLoop,passage}=interactive();
   const point=(clientX:number)=>({pointerId:5,clientX,button:0});

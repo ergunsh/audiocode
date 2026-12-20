@@ -132,9 +132,10 @@ is adjusting. Omit `source` for the master mix. The [drum and bass
 recipe](../recipes/canvas.ts) pairs two views with their controls.
 
 Waveform, Envelope and the read-only PianoRoll share one inspected bar.
-A new loop opens on its first bar. The arrows let the listener compare
-bars without seeking or changing the loop. **Playhead** returns all three
-views to the bar being heard. **Loop** repeats the inspected bar in the
+By default, a new loop opens on its first bar. **Playhead** locks all
+three views to the bar being heard. Click it again to hold the current
+bar, or use either arrow to stop following and browse without seeking
+or changing the loop. **Loop** repeats the inspected bar in the
 current mix. Choosing a source for a plot does not solo it. Companion
 provides these controls automatically. With no bar grid, the arrows step
 through three-second intervals.
