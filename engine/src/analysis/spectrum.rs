@@ -90,6 +90,33 @@ impl Complex {
     }
 }
 
+// Every analysis window uses the same radix-2 stages. Generate each
+// stage by the original recurrence once so all bins retain their bits.
+fn twiddles() -> &'static [Complex] {
+    static TABLE: std::sync::OnceLock<Vec<Complex>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = vec![Complex::default(); FFT_SIZE];
+        let mut length = 2;
+        while length <= FFT_SIZE {
+            let angle = -2.0 * PI / length as f64;
+            let step = Complex {
+                re: angle.cos(),
+                im: angle.sin(),
+            };
+            let mut value = Complex { re: 1.0, im: 0.0 };
+            for entry in &mut table[length / 2..length] {
+                *entry = value;
+                value = Complex {
+                    re: value.re * step.re - value.im * step.im,
+                    im: value.re * step.im + value.im * step.re,
+                };
+            }
+            length *= 2;
+        }
+        table
+    })
+}
+
 fn fft(values: &mut [Complex]) {
     debug_assert!(values.len().is_power_of_two());
     let mut reversed = 0_usize;
@@ -104,34 +131,23 @@ fn fft(values: &mut [Complex]) {
             values.swap(index, reversed);
         }
     }
+    let table = twiddles();
     let mut length = 2;
     while length <= values.len() {
-        let angle = -2.0 * PI / length as f64;
-        let step = Complex {
-            re: angle.cos(),
-            im: angle.sin(),
-        };
-        for base in (0..values.len()).step_by(length) {
-            let mut twiddle = Complex { re: 1.0, im: 0.0 };
-            for offset in 0..length / 2 {
-                let even = values[base + offset];
-                let odd = values[base + offset + length / 2];
+        let stage = &table[length / 2..length];
+        for block in values.chunks_exact_mut(length) {
+            let (left, right) = block.split_at_mut(length / 2);
+            for ((even, odd), twiddle) in left.iter_mut().zip(right).zip(stage) {
                 let rotated = Complex {
                     re: odd.re * twiddle.re - odd.im * twiddle.im,
                     im: odd.re * twiddle.im + odd.im * twiddle.re,
                 };
-                values[base + offset] = Complex {
-                    re: even.re + rotated.re,
-                    im: even.im + rotated.im,
-                };
-                values[base + offset + length / 2] = Complex {
+                *odd = Complex {
                     re: even.re - rotated.re,
                     im: even.im - rotated.im,
                 };
-                twiddle = Complex {
-                    re: twiddle.re * step.re - twiddle.im * step.im,
-                    im: twiddle.re * step.im + twiddle.im * step.re,
-                };
+                even.re += rotated.re;
+                even.im += rotated.im;
             }
         }
         length *= 2;

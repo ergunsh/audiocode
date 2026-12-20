@@ -495,8 +495,14 @@ impl ObjectGuard {
         ));
         fs::create_dir(&temporary)?;
         let result = (|| -> Result<()> {
+            // The directory rename publishes the whole object. Its files
+            // are private until then, so sync the directory once after all
+            // file data is flushed instead of renaming and syncing per file.
+            use std::io::Write;
             for (name, bytes) in files {
-                atomic_write(&temporary.join(name), bytes)?;
+                let mut file = File::create_new(temporary.join(name))?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
             }
             File::open(&temporary)?.sync_all()?;
             fs::rename(&temporary, &self.object_path)?;

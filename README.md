@@ -170,6 +170,9 @@ The default copyable prompt always uses the public GitHub skill.
   save to first live audio and a separate four-second stereo WAV audition.
   Add `--separate` to compare separate check, build and audition scripts.
   Timings exclude writing the music, browser startup and device playback.
+- After `npm run build`, run `node benchmarks/dev-loop/audition.mjs 5`
+  to time fresh and cached takes, edits, matched comparisons and inspection
+  through npm. Append a local reference file to time that comparison too.
 - `npm run eval:agents -- list` shows the [agent guidance scenarios](verification/agent-evals/README.md).
   Compare fresh runs against a frozen package and review the listening results.
 - `npm run test:dsp` checks processor builds, native audio and both Canvas

@@ -307,7 +307,27 @@ pub(crate) fn prepare(
     let fade_out = (round_ties_even(config.fade_out_ms / 1000.0 * f64::from(sample_rate))?
         as usize)
         .min(window_frames);
-    for channel in &mut audio {
+    fade(&mut audio, fade_in, fade_out);
+    Ok(DecodedAudio {
+        channels: source.channels,
+        sample_rate,
+        data: audio,
+    })
+}
+
+pub(crate) fn fade(audio: &mut [Vec<f32>], fade_in: usize, fade_out: usize) {
+    for channel in audio {
+        let window_frames = channel.len();
+        if fade_in + fade_out <= window_frames {
+            for (index, sample) in channel.iter_mut().take(fade_in).enumerate() {
+                *sample *= (index as f64 / fade_in as f64) as f32;
+            }
+            for (index, sample) in channel.iter_mut().rev().take(fade_out).enumerate() {
+                *sample *= (index as f64 / fade_out as f64) as f32;
+            }
+            continue;
+        }
+        // Overlapping fades have a single f32 rounding after both ramps.
         for (frame, sample) in channel.iter_mut().enumerate() {
             let incoming = if fade_in == 0 {
                 1.0
@@ -322,11 +342,6 @@ pub(crate) fn prepare(
             *sample *= (incoming * outgoing) as f32;
         }
     }
-    Ok(DecodedAudio {
-        channels: source.channels,
-        sample_rate,
-        data: audio,
-    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

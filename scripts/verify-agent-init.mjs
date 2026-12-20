@@ -126,6 +126,20 @@ try {
  assert.deepEqual(await audition(['2', '2', take.renderHash]), revision);
  assert(Math.abs(revision.lufs - take.lufs + 9) < .001);
  const originalPair = await readFile(revision.comparison.wav);
+ // A valid but different WAV at the saved location must fail even when
+ // its length, channel layout and sample rate still match.
+ const originalTake = await readFile(take.wav);
+ const editedTake = await readFile(revision.wav);
+ await writeFile(take.wav, editedTake);
+ try {
+  const mismatch = await audition(['2', '2', take.renderHash], 1);
+  assert.equal(mismatch.error.code, 'INVALID_AUDITION');
+  assert.match(mismatch.error.message, /does not match/);
+ } finally { await writeFile(take.wav, originalTake); }
+ // Restore a damaged public artifact from the verified native cache.
+ await writeFile(revision.wav, originalTake);
+ assert.deepEqual(await audition(['2', '2', take.renderHash]), revision);
+ assert.deepEqual(await readFile(revision.wav), editedTake);
  const pair = decodeWav(originalPair);
  assert.equal(pair.frames, 2 * take.frames + 12000);
  assert.equal(revision.comparison.secondAt, 4);
@@ -192,6 +206,10 @@ try {
  const difference = other.balance.bandsDbFS['500-1000'] - other.comparison.firstBalance.bandsDbFS['500-1000'];
  assert(difference < 0 && other.comparison.matchedDeltaDb['500-1000'] > 1);
  assert(Math.abs(other.comparison.matchedDeltaDb['500-1000'] - (difference + other.comparison.firstLufs - other.lufs)) < .001);
+ const referenceTake = await audition(['2', '2', '--reference', take.wav]);
+ assert.deepEqual(await readFile(referenceTake.comparison.wav), originalPair);
+ assert.deepEqual(referenceTake.comparison.firstBalance, take.balance);
+ assert.equal(referenceTake.comparison.firstLufs, take.lufs);
  for (const args of [['--at', '5'], [take.renderHash, ...reference], [...reference, '--at', '0'],
                     ['--reference', audio.path, '--at', '5'], ['--bus', 'absent'],
                     ['--band', '20-120'], ['--bus', 'main', '--band', '120-20']]) {

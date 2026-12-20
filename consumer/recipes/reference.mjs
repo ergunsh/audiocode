@@ -4,8 +4,6 @@ import { execFile } from 'node:child_process';
 import { stat, writeFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { arrange, audioClip, bpm, bus, master, project, registry, render, sample, sec } from 'audiocode';
-
 const rate = 48000;
 const short = 'Reference ends before the passage. Choose an earlier offset or fewer bars.';
 
@@ -59,12 +57,5 @@ export async function reference(file, offset, frames, root) {
     throw new Error('Choose a local WAV, MP3 or FLAC file.');
   }
   const wav = format === 'wav' ? path : await decode(path, format, offset, frames, root);
-  const asset = await registry(root).import(wav, { as: 'source' });
-  const start = format === 'wav' ? Math.round(offset * rate) : 0;
-  if (Math.round(asset.frames * rate / asset.sampleRate) < start + frames) throw new Error(short);
-  const song = arrange(audioClip(sample('source'))).id('reference');
-  const score = project({ tempo: bpm(60), arrangement: song, executionContext: { projectRoot: root },
-    master: master({ input: bus({ id: 'excerpt', input: song }) }) });
-  return render(score, 'master', { sampleRate: rate, intent: 'export', tail: 'truncate',
-    range: sec(start / rate, (start + frames) / rate) });
+  return { path: wav, start: format === 'wav' ? Math.round(offset * rate) : 0 };
 }

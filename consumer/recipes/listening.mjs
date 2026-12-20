@@ -2,7 +2,7 @@
 // Keep summaries compact. Preserve nulls and full time series in the detail file.
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { arrange, audioClip, bpm, bus, contributors, eq, hz, master, project, render, sample } from 'audiocode';
+import { contributors, hz } from 'audiocode';
 
 /** @typedef {Extract<import('audiocode').Measurements, { detail: 'full' }>} Full */
 /** @param {number | null | undefined} x */
@@ -43,17 +43,9 @@ async function publish(path, bytes) {
   }
 }
 
-// Measure the native 50 ms RMS envelope after a low-pass on an isolated copy.
-// No beat or tempo assumptions about external audio.
-/** @param {string} root @param {string} name */
-export async function lowEnd(root, name) {
-  const song = arrange(audioClip(sample(name))).id('listen');
-  const low = bus({ id: 'low', input: song, chain: [eq([{ type: 'lowpass', frequency: hz(120) }])] });
-  const score = project({ tempo: bpm(60), arrangement: song, executionContext: { projectRoot: root },
-    master: master({ input: low }) });
-  const { measurements: m } = await render(score, 'master', { sampleRate: 48000, intent: 'export', tail: 'truncate' });
-  if (m.detail !== 'full') throw new Error('Missing low-pass measurements.');
-  const rms = m.envelope.rms;
+/** @typedef {Full['envelope']['rms']} Rms */
+/** @param {Rms} rms */
+export function lowEnd(rms) {
   const values = rms.values.filter(x => x !== null).sort((a, b) => a - b);
   /** @param {number} q */
   const percentile = q => db(values[Math.floor(q * (values.length - 1))] ?? 0);
@@ -63,17 +55,17 @@ export async function lowEnd(root, name) {
 /**
  * @param {import('audiocode').AudioProject} score
  * @param {import('audiocode').RenderResult} take
- * @param {string} scratch
+ * @param {Rms} rms
  * @param {string | undefined} point
  * @param {number} from @param {number} to
  */
-export async function inspect(score, take, scratch, point, from, to) {
+export async function inspect(score, take, rms, point, from, to) {
   const { analysisTaps, renderHash, manifestPath } = take;
   const buses = analysisTaps.filter(t => t.address.kind === 'bus').map(t => t.address.id);
   if (point && !buses.includes(point)) throw new Error('Choose a captured bus. Available: ' + buses.join(', '));
   const shares = point ? await contributors(score, { renderHash, summingPoint: point, band: hz(from, to) }) : undefined;
   const report = join(dirname(manifestPath), 'inspection-v1-' + renderHash.slice(7) + '.json');
-  const { rms, levels } = await lowEnd(scratch, 'after');
+  const { levels } = lowEnd(rms);
   // Include inputIndex and summingPoint. A signal can appear on multiple routes.
   const detail = { renderHash, lowPass120HzRms: rms,
     taps: analysisTaps.map(({ address, measurements }) => ({

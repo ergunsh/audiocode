@@ -1,12 +1,10 @@
 // node passage.mjs project.ts firstBar barCount [previousHash | --reference file --at seconds] [--inspect]
-import { constants } from 'node:fs';
-import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { link, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
-import { arrange, audioClip, bars, beats, bpm, bus, dB, master, ms, project,
-  projectContext, registry, render, sample } from 'audiocode';
+import { parseArgs, promisify } from 'node:util';
+import { bars, projectContext, render } from 'audiocode';
 import { balance, inspect, lowEnd, matchedDelta } from './listening.mjs';
 import { reference } from './reference.mjs';
 
@@ -57,17 +55,17 @@ function take(path, measurements, hash) {
   return { path, level, peak, hash, measurements };
 }
 
-/** @param {string} dir @param {string} previous @param {import('audiocode').RenderResult} current */
-async function savedTake(dir, previous, current) {
+/** @param {string} dir @param {string} previous @param {import('audiocode').RenderResult} current
+ * @param {{startFrame:number,endFrame:number}} range @param {string} quality @param {string} encoding */
+async function savedTake(dir, previous, current, range, quality, encoding) {
   const baseline = join(dir, previous.slice(7));
   const before = JSON.parse(await readFile(baseline + '.manifest.json', 'utf8').catch(error => {
     if (error.code === 'ENOENT') throw new Error('Previous take missing. Save a new passage in this project first.');
     throw error;
   }));
-  const now = JSON.parse(await readFile(current.manifestPath, 'utf8'));
   if (before.renderHash !== previous || before.target !== 'master' || before.sampleRate !== rate ||
-      before.quality !== now.quality || before.output.encoding !== now.output.encoding ||
-      before.range.startFrame !== now.range.startFrame || before.range.endFrame !== now.range.endFrame) {
+      before.quality !== quality || before.output.encoding !== encoding ||
+      before.range.startFrame !== range.startFrame || before.range.endFrame !== range.endFrame) {
     throw new Error('Choose a master take from the same time range at 48 kHz.');
   }
   if (before.output.nativePcmHash === current.nativePcmHash) throw new Error('These bars have identical audio.');
@@ -87,7 +85,7 @@ async function audition(args) {
   const current = await render(music, 'master', { range: bars(from, to), sampleRate: rate,
     intent: inspecting ? 'analysis' : 'export', quality: 'final', tail: 'truncate' });
   const dir = dirname(current.manifestPath);
-  const { range } = JSON.parse(await readFile(current.manifestPath, 'utf8'));
+  const { range, quality, output } = JSON.parse(await readFile(current.manifestPath, 'utf8'));
   const frames = range.endFrame - range.startFrame;
   const after = take(current.path, current.measurements, current.encodedFileHash);
   const result = {
@@ -99,35 +97,37 @@ async function audition(args) {
   };
   if (!previous && !opts.reference && !inspecting) return result;
 
-  // References, isolated meters and the listening mix never enter the score's registry.
-  const scratch = await mkdtemp(join(tmpdir(), 'audiocode-ab-'));
+  // Stage next to the destination for atomic, no-overwrite publication.
+  const scratch = await mkdtemp(join(dir, '.audition-'));
   try {
-    let first;
-    if (previous) first = await savedTake(dir, previous, current);
-    if (opts.reference) {
-      const excerpt = await reference(opts.reference, opts.offset, frames, scratch);
-      first = take(excerpt.path, excerpt.measurements, excerpt.encodedFileHash);
-    }
-    const assets = registry(scratch);
-    /** @param {ReturnType<typeof take>} source @param {string} name */
-    async function add(source, name) {
-      const asset = await assets.import(source.path, { as: name });
-      if (asset.sourceHash !== source.hash || asset.frames !== frames || asset.sampleRate !== rate) {
-        throw new Error('The saved audio does not match its render.');
-      }
-    }
-    await add(after, 'after');
-    if (first) await add(first, 'before');
+    const saved = previous ? await savedTake(dir, previous, current, range, quality, output.encoding) : undefined;
+    const source = opts.reference ? await reference(opts.reference, opts.offset, frames, scratch) : undefined;
+    const path = join(scratch, 'pair.wav');
+    /** @param {ReturnType<typeof take>} t */
+    const descriptor = ({ path, level, peak, hash }) => ({ path, level, peak, hash });
+    const details = await processAudio({
+      frames, after: descriptor(after), inspect: !!inspecting,
+      first: saved ? { saved: descriptor(saved) } : source ? { reference: source } : undefined,
+    }, path);
     const inspection = inspecting
-      ? await inspect(music, current, scratch, opts.bus, opts.low, opts.high) : undefined;
-    if (!first) return { ...result, inspection };
-    const comparison = await compare(dir, scratch, frames, first, after);
-    const firstBalance = balance(first.measurements);
-    const offsetDb = first.level - after.level;
-    const priorLow = inspection && (await lowEnd(scratch, 'before')).levels;
+      ? await inspect(music, current, details.rms, opts.bus, opts.low, opts.high) : undefined;
+    if (!saved && !source) return { ...result, inspection };
+    const first = saved?.measurements ?? details.measurements;
+    const firstBalance = balance(first);
+    const firstLufs = first.loudness.integrated.value.value;
+    const offsetDb = firstLufs - after.level;
+    const { hash, secondAt, targetLufs } = details.comparison;
+    const wav = join(dir, 'comparison-' + hash.slice(7) + '.wav');
+    try {
+      await link(path, wav);
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+      if (!(await readFile(path)).equals(await readFile(wav))) throw error;
+    }
+    const priorLow = inspection && lowEnd(details.priorRms).levels;
     return { ...result, inspection, comparison: {
-      ...comparison, first: opts.reference ? { reference: resolve(opts.reference), atSeconds: opts.offset } : { renderHash: previous },
-      firstLufs: first.level, firstBalance,
+      wav, secondAt, targetLufs, first: opts.reference ? { reference: resolve(opts.reference), atSeconds: opts.offset } : { renderHash: previous },
+      firstLufs, firstBalance,
       matchedDeltaDb: matchedDelta(firstBalance.bandsDbFS, result.balance.bandsDbFS, offsetDb),
       ...(inspection && priorLow && {
         firstLowPass120Hz: priorLow,
@@ -139,31 +139,23 @@ async function audition(args) {
   }
 }
 
-/**
- * @param {string} dir @param {string} scratch @param {number} frames
- * @param {ReturnType<typeof take>} first @param {ReturnType<typeof take>} after
- */
-async function compare(dir, scratch, frames, first, after) {
-  const target = Math.min(-18, first.level - first.peak - 2, after.level - after.peak - 2);
-  const secondAt = frames / rate + .25;
-  const clips = [first, after].map(({ level }, i) => {
-    const name = i === 0 ? 'before' : 'after';
-    return audioClip(sample(name), { start: beats(i * secondAt), gain: dB(target - level) })
-      .fade({ in: ms(3), out: ms(12) }).id(name);
-  });
-  const song = arrange(...clips).id('comparison');
-  const mix = project({ tempo: bpm(60), arrangement: song, executionContext: { projectRoot: scratch },
-    master: master({ input: bus({ id: 'pair', input: song }) }) });
-  const reel = await render(mix, 'master', { sampleRate: rate, encoding: 'wav-pcm24', tail: 'truncate' });
-  if (reel.measurements.clipping.samples) throw new Error('The comparison clipped.');
-  const wav = join(dir, 'comparison-' + reel.renderHash.slice(7) + '.wav');
+// Resolve from the installed SDK, including hoisted and multi-host packages.
+/** @param {object} request @param {string} path */
+async function processAudio(request, path) {
+  const module = new URL('./native-engine.js', import.meta.resolve('audiocode'));
+  const { resolveNativeEngine } = await import(module.href);
   try {
-    await copyFile(reel.path, wav, constants.COPYFILE_EXCL);
+    const { stdout } = await promisify(execFile)(resolveNativeEngine(), [
+      'audition', '--options', JSON.stringify(request), '--output', path,
+    ], { maxBuffer: 64 * 1024 * 1024 });
+    return JSON.parse(stdout);
   } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
-    if (!(await readFile(reel.path)).equals(await readFile(wav))) throw error;
+    if (error instanceof Error && 'stdout' in error && typeof error.stdout === 'string' && error.stdout) {
+      const { code, message } = JSON.parse(error.stdout).error;
+      throw Object.assign(new Error(message), { code });
+    }
+    throw error;
   }
-  return { wav, secondAt, targetLufs: target };
 }
 
 try {

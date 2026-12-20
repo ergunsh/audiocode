@@ -44,7 +44,7 @@ fn crossing_times(values: &[f64]) -> (Option<MsValue>, Option<MsValue>) {
     (attack, decay)
 }
 
-pub(super) fn measure(audio: &DecodedAudio) -> Envelope {
+pub(crate) fn measure(audio: &DecodedAudio) -> Envelope {
     let sample_rate = audio.sample_rate as usize;
     let window_frames = sample_rate * WINDOW_MS / 1_000;
     let hop_frames = sample_rate * HOP_MS / 1_000;

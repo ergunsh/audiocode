@@ -9,6 +9,38 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A verified cache hit usually already has both public artifacts. Check
+/// their actual bytes, never trusting the name or following a symlink.
+pub(crate) fn restore(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Read;
+    fn matches(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() || metadata.len() != bytes.len() as u64 {
+            return Ok(false);
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut file = options.open(path)?;
+        let mut buffer = [0; 32768];
+        for chunk in bytes.chunks(buffer.len()) {
+            file.read_exact(&mut buffer[..chunk.len()])?;
+            if &buffer[..chunk.len()] != chunk {
+                return Ok(false);
+            }
+        }
+        Ok(file.read(&mut buffer[..1])? == 0)
+    }
+    if matches(path, bytes).unwrap_or(false) {
+        return Ok(());
+    }
+    atomic_write(path, bytes)
+}
+
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
         crate::error::EngineError::new("IO_ERROR", "output has no parent directory")

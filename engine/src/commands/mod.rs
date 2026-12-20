@@ -1,3 +1,4 @@
+pub(crate) mod audition;
 pub(crate) mod build;
 pub(crate) mod companion_notes;
 pub(crate) mod contributors;

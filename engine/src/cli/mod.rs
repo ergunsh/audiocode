@@ -28,6 +28,10 @@ pub fn run() -> Result<Value> {
     })?;
     let options = self::args::parse_args(args.collect())?;
     let output = match command.as_str() {
+        "audition" => crate::commands::audition::run(
+            self::args::required(&options, "--options")?,
+            &self::args::required_path(&options, "--output")?,
+        )?,
         "cache" => crate::artifact::cache::storage::command(
             &self::args::required_path(&options, "--artifact-root")?,
             self::args::required(&options, "--action")?,

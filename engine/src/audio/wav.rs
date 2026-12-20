@@ -48,6 +48,15 @@ pub(crate) fn encode_wav(audio: &DecodedAudio, encoding: &str) -> Result<Vec<u8>
 }
 
 pub(crate) fn decode_wav(bytes: &[u8]) -> Result<DecodedAudio> {
+    decode_wav_frames(bytes, |_, frames| 0..frames)
+}
+
+/// Parse the full RIFF layout but allocate and convert only the selected
+/// source frames. Even an excerpt must reject non-finite float assets.
+pub(crate) fn decode_wav_frames(
+    bytes: &[u8],
+    select: impl FnOnce(u32, usize) -> std::ops::Range<usize>,
+) -> Result<DecodedAudio> {
     if bytes.len() < 44 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(EngineError::new(
             "UNSUPPORTED_ASSET_FORMAT",
@@ -103,7 +112,29 @@ pub(crate) fn decode_wav(bytes: &[u8]) -> Result<DecodedAudio> {
             format!("unsupported WAV encoding {encoding}/{bits}"),
         ));
     }
-    let frames = raw.len() / (bytes_per_sample * channels);
+    let stride = bytes_per_sample * channels;
+    let range = select(sample_rate, raw.len() / stride);
+    if range.start > range.end || range.end > raw.len() / stride {
+        return Err(EngineError::new(
+            "INVALID_TIME_RANGE",
+            "invalid WAV frame range",
+        ));
+    }
+    let start = range.start * stride;
+    let end = range.end * stride;
+    if encoding == 3
+        && raw[..start]
+            .chunks_exact(4)
+            .chain(raw[end..].chunks_exact(4))
+            .any(|sample| !f32::from_le_bytes(sample.try_into().unwrap()).is_finite())
+    {
+        return Err(EngineError::new(
+            "INVALID_ASSET",
+            "WAV contains non-finite samples",
+        ));
+    }
+    let raw = &raw[start..end];
+    let frames = range.len();
     // Imported objects are float WAVs. Decode directly into the two planar
     // channels without repeating format dispatch or clearing a scratch copy.
     if encoding == 3 && channels == 2 {
@@ -185,6 +216,8 @@ mod tests {
             invalid.data[index][3] = f32::NAN;
             let result = decode_wav(&encode_wav(&invalid, "wav-f32").unwrap());
             assert_eq!(result.err().unwrap().code, "INVALID_ASSET");
+            let excerpt = decode_wav_frames(&encode_wav(&invalid, "wav-f32").unwrap(), |_, _| 0..2);
+            assert_eq!(excerpt.err().unwrap().code, "INVALID_ASSET");
         }
     }
 }

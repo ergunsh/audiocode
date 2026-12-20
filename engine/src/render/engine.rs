@@ -9512,9 +9512,9 @@ pub(crate) fn render(
         if !missing_internal {
             object_cache.report.hit(cache_key);
             let publication_started = std::time::Instant::now();
-            atomic_write(&output_path, &restored.wav)?;
+            crate::artifact::atomic::restore(&output_path, &restored.wav)?;
             cache_guard.touch();
-            atomic_write(&manifest_path, &object.manifest)?;
+            crate::artifact::atomic::restore(&manifest_path, &object.manifest)?;
             let publication_ms = publication_started.elapsed().as_secs_f64() * 1000.0;
             let mut diagnostics = restored.diagnostics;
             diagnostics.extend(object_cache.report.diagnostics());

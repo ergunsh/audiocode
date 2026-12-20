@@ -36,15 +36,20 @@ fn phase_weights(phase: usize) -> &'static [f64] {
     &weights[phase][..TRUE_PEAK_HALF_TAPS * 2 - usize::from(phase == 0)]
 }
 
-fn complete_phase_weight_sums() -> &'static [f64; 4] {
-    static SUMS: OnceLock<[f64; 4]> = OnceLock::new();
-    SUMS.get_or_init(|| {
-        std::array::from_fn(|phase| {
-            // Identical ordered additions to a complete detector window.
-            phase_weights(phase)
-                .iter()
-                .fold(0.0, |sum, weight| sum + weight)
-        })
+// Store the four phases for a tap together. An interior frame now reads
+// each source sample once, preserving the ordered f64 sum in every phase.
+struct Interior {
+    taps: [[f64; 4]; TRUE_PEAK_HALF_TAPS * 2],
+    sums: [f64; 4],
+}
+
+fn interior() -> &'static Interior {
+    static TABLE: OnceLock<Interior> = OnceLock::new();
+    TABLE.get_or_init(|| Interior {
+        taps: std::array::from_fn(|tap| {
+            std::array::from_fn(|phase| phase_weights(phase).get(tap).copied().unwrap_or(0.0))
+        }),
+        sums: std::array::from_fn(|phase| phase_weights(phase).iter().sum()),
     })
 }
 
@@ -103,16 +108,16 @@ pub(crate) fn frame_peak_4x_by(length: usize, frame: usize, sample: impl Fn(usiz
             .checked_add(TRUE_PEAK_HALF_TAPS)
             .is_some_and(|last| last < length)
     {
-        // Interior windows share fixed normalization. Establish the window
-        // bounds once, preserving every sample multiply and ordered addition.
-        for (phase, &weight_sum) in complete_phase_weight_sums().iter().enumerate() {
-            let mut value = 0.0;
-            for (tap, &weight) in phase_weights(phase).iter().enumerate() {
-                value += f64::from(sample(first as usize + tap)) * weight;
+        let table = interior();
+        let mut values = [0.0; 4];
+        for (tap, weights) in table.taps.iter().enumerate() {
+            let input = f64::from(sample(first as usize + tap));
+            for phase in 0..4 {
+                values[phase] += input * weights[phase];
             }
-            if weight_sum.abs() > f64::EPSILON {
-                peak = peak.max((value / weight_sum).abs());
-            }
+        }
+        for (value, sum) in values.into_iter().zip(table.sums) {
+            peak = peak.max((value / sum).abs());
         }
         return peak;
     }

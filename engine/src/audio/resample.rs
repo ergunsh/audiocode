@@ -349,6 +349,16 @@ impl PhaseKernel {
 }
 
 pub(crate) fn resample(audio: &DecodedAudio, sample_rate: u32) -> Result<DecodedAudio> {
+    resample_range(audio, sample_rate, None)
+}
+
+/// Keep absolute rational phase and the complete source on either side of
+/// the excerpt. Cutting the input before filtering would change its edges.
+pub(crate) fn resample_range(
+    audio: &DecodedAudio,
+    sample_rate: u32,
+    range: Option<std::ops::Range<usize>>,
+) -> Result<DecodedAudio> {
     if sample_rate == 0
         || audio.sample_rate == 0
         || !(1..=2).contains(&audio.channels)
@@ -363,23 +373,43 @@ pub(crate) fn resample(audio: &DecodedAudio, sample_rate: u32) -> Result<Decoded
             "resampling requires aligned mono/stereo PCM and nonzero rates",
         ));
     }
-    if sample_rate == audio.sample_rate {
-        return Ok(audio.clone());
+    // Positive half-up, using integer arithmetic rather than drifting phase or
+    // floating-point extent calculations. Empty transformed audio stays empty.
+    let numerator = audio.frames() as u128 * u128::from(sample_rate);
+    let denominator = u128::from(audio.sample_rate);
+    let rounded = (numerator + denominator / 2) / denominator;
+    let total = usize::try_from(if audio.frames() == 0 {
+        0
+    } else {
+        rounded.max(1)
+    })
+    .map_err(|_| resource("converted asset extent is too large"))?;
+    let range = range.unwrap_or(0..total);
+    if range.start > range.end || range.end > total {
+        return Err(EngineError::new(
+            "INVALID_TIME_RANGE",
+            "excerpt outside converted audio",
+        ));
     }
-    if audio.frames() == 0 {
+    if range.is_empty() {
         return Ok(DecodedAudio {
             channels: audio.channels,
             sample_rate,
             data: vec![vec![]; audio.channels],
         });
     }
-    // Positive half-up, using integer arithmetic rather than drifting phase or
-    // floating-point extent calculations. Empty transformed audio stays empty.
-    let numerator = audio.frames() as u128 * u128::from(sample_rate);
-    let denominator = u128::from(audio.sample_rate);
-    let rounded = (numerator + denominator / 2) / denominator;
-    let frames = usize::try_from(rounded.max(1))
-        .map_err(|_| resource("converted asset extent is too large"))?;
+    if sample_rate == audio.sample_rate {
+        return Ok(DecodedAudio {
+            channels: audio.channels,
+            sample_rate,
+            data: audio
+                .data
+                .iter()
+                .map(|channel| channel[range.clone()].to_vec())
+                .collect(),
+        });
+    }
+    let frames = range.len();
     let bytes = frames
         .checked_mul(audio.channels)
         .and_then(|n| n.checked_mul(4));
@@ -392,8 +422,8 @@ pub(crate) fn resample(audio: &DecodedAudio, sample_rate: u32) -> Result<Decoded
         sample_rate,
         data: vec![vec![0.0; frames]; audio.channels],
     };
-    for frame in 0..frames {
-        let position = frame as u128 * u128::from(audio.sample_rate);
+    for (frame, absolute) in range.enumerate() {
+        let position = absolute as u128 * u128::from(audio.sample_rate);
         let base = (position / u128::from(sample_rate)) as usize;
         let remainder = (position % u128::from(sample_rate)) as u32;
         for channel in 0..audio.channels {
@@ -407,6 +437,23 @@ pub(crate) fn resample(audio: &DecodedAudio, sample_rate: u32) -> Result<Decoded
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excerpt_matches_the_full_conversion_at_nonintegral_offsets() {
+        let audio = DecodedAudio {
+            channels: 1,
+            sample_rate: 44100,
+            data: vec![(0..512).map(|i| (i as f32 * 0.13).sin()).collect()],
+        };
+        for rate in [32000, 44100, 48000] {
+            let full = resample(&audio, rate).unwrap();
+            for range in [0..31, 123..176, full.frames() - 50..full.frames()] {
+                let part = resample_range(&audio, rate, Some(range.clone())).unwrap();
+                assert_eq!(part.data[0], full.data[0][range]);
+            }
+            assert!(resample_range(&audio, rate, Some(0..full.frames() + 1)).is_err());
+        }
+    }
 
     #[test]
     fn contiguous_phase_walk_matches_mapped_taps_including_edges() {
