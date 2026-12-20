@@ -7,6 +7,7 @@ Keep internal development documents here. Put proposals, audits and acceptance c
 - [Simplify playback and rendering to two paths](backlog/playback-and-rendering.md)
 - [Keep more songs playable interactively](backlog/adaptive-interactive-playback.md)
 - [Canvas live playback handoff](backlog/canvas-live-playback-handoff.md) · Release blocker
+- [Incremental live editing](backlog/incremental-live-editing.md) · Open
 - [Skip silent one-shot voices during offline rendering](backlog/offline-render-silent-voices.md) · To evaluate
 - [Make verification reliable and fast for coding agents](backlog/developer-verification.md)
 - [AudioCode product debt audit](backlog/product-debt-audit.md)
