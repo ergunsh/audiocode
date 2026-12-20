@@ -1,10 +1,25 @@
-import {useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type PointerEvent, type MouseEvent} from 'react';
+import {createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type PointerEvent, type MouseEvent} from 'react';
 import {pointerFrame, type FrameRange} from '@/music/timeline';
 import type {LoopRange, Transport, TransportSnapshot} from '@/transport/scheduler.js';
 import './loop-selection.css';
 
 export function interval(a:number,b:number) {
   return a===b ? null : {start:Math.min(a,b),end:Math.max(a,b)};
+}
+
+// A second press on a looping timeline exits the loop without first seeking.
+export function usePendingTap(revision:string|null,from:number,to:number,enabled:boolean){
+  const timer=useRef<ReturnType<typeof setTimeout>|null>(null);
+  function cancel(){
+    if(timer.current!==null)clearTimeout(timer.current);
+    timer.current=null;
+  }
+  useEffect(()=>cancel,[revision,from,to,enabled]);
+  function defer(action:()=>void){
+    cancel();
+    timer.current=setTimeout(()=>{timer.current=null;action();},250);
+  }
+  return {defer,cancel};
 }
 
 // All geometry stays in the displayed frame window, including zoomed plots.
@@ -61,7 +76,7 @@ export function useLoopDrag({from,to,gutter=0,enabled=true,revision,snap,onStart
     onPointerCancel:interrupted,
     onLostPointerCapture:interrupted,
     onClickCapture(event:MouseEvent<HTMLDivElement>){
-      if(suppressClick.current&&event.detail>0){
+      if((suppressClick.current&&event.detail>0)||(enabled&&event.detail===2)){
         event.preventDefault();
         event.stopPropagation();
       }
@@ -87,6 +102,20 @@ export function visibleLoop(loop:LoopRange|null|undefined,from:number,to:number,
   }
   const left=Math.max(from,start),right=Math.min(to,end);
   return right>left ? {start:left,end:right} : null;
+}
+
+// Arrangement plots include release tails beyond the last authored section.
+// A passage can cover the entire zoomed window and still be a partial loop.
+export const ArrangementEndFrame=createContext<number|undefined>(undefined);
+
+export function useLoopOverlay(loop:LoopRange|null|undefined,from:number,to:number,rate:number){
+  const songEnd=useContext(ArrangementEndFrame);
+  if(songEnd===undefined)return visibleLoop(loop,from,to,rate);
+  if(!loop)return null;
+  const start=Math.round(loop.start*rate),end=Math.round(loop.end*rate);
+  if(start===0&&end>=songEnd)return null;
+  const left=Math.max(from,start),right=Math.min(to,end);
+  return right>left?{start:left,end:right}:null;
 }
 
 export function RangeTint({range,from,to,gutter=0}:{range:FrameRange;from:number;to:number;gutter?:number}) {
@@ -119,9 +148,13 @@ export function LoopSurface({transport,revision,from,to,rate,gutter=0,disabled=f
   const enabled=ready&&!disabled;
   const {preview,handlers}=useLoopDrag({from,to,gutter,enabled,revision,
     onSelect:range=>playSelection(transport,revision,range,rate)});
-  const range=preview??visibleLoop(loop,from,to,rate);
+  const overlay=useLoopOverlay(loop,from,to,rate);
+  const range=preview??overlay;
   return <div {...props} className={className+' loop-surface'} {...handlers} data-loopable={enabled}
-    title={enabled?'Drag to loop this part of the song':undefined}>
+    onDoubleClick={()=>{
+      if(enabled&&transport.getSnapshot().loop)transport.setLoop(null);
+    }}
+    title={enabled?'Drag to loop this part of the song. Double-click to exit the loop.':undefined}>
     {children}
     {enabled&&range&&<RangeTint range={range} from={from} to={to} gutter={gutter}/>}
   </div>;
@@ -137,21 +170,31 @@ export function PositionSlider({transport,state,end,label,loopLabel,children,cla
   const enabled=ready&&to>0;
   const [keyboard,setKeyboard]=useState<{anchor:number;cursor:number}|null>(null);
   const select=(range:FrameRange)=>playSelection(transport,revision,range,rate);
-  const drag=useLoopDrag({from:0,to,enabled,revision,onStart:()=>setKeyboard(null),onSelect:select,
-    onTap:frame=>void transport.seek(frame/rate)});
+  const tap=usePendingTap(revision,0,to,enabled);
+  const drag=useLoopDrag({from:0,to,enabled,revision,onStart:()=>{tap.cancel();setKeyboard(null);},onSelect:select,
+    onTap:frame=>{
+      const seek=()=>void transport.seek(frame/rate);
+      if(loop)tap.defer(seek);else seek();
+    }});
   useEffect(()=>setKeyboard(null),[revision,to,enabled]);
   const draft=drag.preview??(keyboard&&interval(keyboard.anchor,keyboard.cursor));
-  const range=draft??visibleLoop(loop,0,to,rate);
+  const overlay=useLoopOverlay(loop,0,to,rate);
+  const range=draft??overlay;
   const cursor=keyboard?.cursor??Math.min(to,Math.round(position*rate));
   function cancel(){
+    tap.cancel();
     drag.cancel();
     setKeyboard(null);
   }
   return <div ref={ref} className={className+' loop-surface'} role="slider" aria-label={label}
     aria-valuemin={0} aria-valuemax={end} aria-valuenow={cursor/rate}
     aria-valuetext={(cursor/rate).toFixed(2)+' seconds'} aria-disabled={!enabled} tabIndex={enabled?0:-1}
-    title="Click to seek. Drag to loop, or use Shift + arrows and Enter. Escape clears the loop."
+    title="Click to seek. Drag to loop, or use Shift + arrows and Enter. Escape or double-click clears the loop."
     {...drag.handlers} onBlur={cancel}
+    onDoubleClick={()=>{
+      cancel();
+      if(enabled&&loop)transport.setLoop(null);
+    }}
     onKeyDown={event=>{
       if(!enabled)return;
       if(event.key==='Escape'){

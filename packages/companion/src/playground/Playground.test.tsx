@@ -1,4 +1,4 @@
-import {act, fireEvent, render, screen, within} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {validSpec} from '../../../sdk/src/canvas';
 import {elements, elementsIn, examples, samples} from './catalog';
@@ -250,7 +250,7 @@ test('Loop indicators shares the preview clock across the rulers, plots, tracks 
   expect(request).not.toHaveBeenCalled();
 });
 
-test('bar navigation links the three inspectors and leaves playback alone until Loop is clicked',()=>{
+test('bar navigation links the three inspectors and leaves playback alone until Loop is clicked',async()=>{
   vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
   history.replaceState(null,'','#loops');
   const {container}=render(<Playground/>);
@@ -295,7 +295,7 @@ test('bar navigation links the three inspectors and leaves playback alone until 
   vi.spyOn(player,'getBoundingClientRect').mockReturnValue({left:0,width:80} as DOMRect);
   fireEvent.pointerDown(player,{pointerId:1,button:0,clientX:50});
   fireEvent.pointerUp(player,{pointerId:1,button:0,clientX:50});
-  expect(player).toHaveAttribute('aria-valuenow','5');
+  await waitFor(()=>expect(player).toHaveAttribute('aria-valuenow','5'));
   check(2,'Verse');
   fireEvent.click(button('Follow playhead in Waveform'));
   check(3,'Chorus');

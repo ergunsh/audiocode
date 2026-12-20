@@ -22,7 +22,11 @@ export function useWaveformLoop(transport:Transport,loop:LoopRange|null,songDura
     transport.setLoop(passage&&passage.end<=state.duration?passage:null);
     remember(undefined);
   }
-  return {passage,selection:selected?.range,select,restore,loop,songDuration};
+  function exit(){
+    const state=transport.getSnapshot();
+    if(state.ready&&loop&&state.loop===loop)transport.setLoop(null);
+  }
+  return {passage,selection:selected?.range,select,restore,exit,loop,songDuration};
 }
 
 export type WaveformControl=ReturnType<typeof useWaveformLoop>;
@@ -70,7 +74,7 @@ export function WaveformLoop({control,title,from,to,rate,boundaries,hold}:{
       onPointerCancelCapture={()=>setPressed(false)}
       onLostPointerCapture={event=>{setPressed(false);drag.handlers.onLostPointerCapture(event);}}
       onBlur={cancel}
-      onDoubleClick={control.restore}
+      onDoubleClick={()=>{cancel();control.exit();}}
       onKeyDown={event=>{
         if(event.key==='Escape'){
           event.preventDefault();
@@ -93,7 +97,7 @@ export function WaveformLoop({control,title,from,to,rate,boundaries,hold}:{
       <span className="wave-hint" aria-hidden="true">{draft?
         loopTime({start:draft.start/rate,end:draft.end/rate}):loopHint(selection)}</span>
     </div>
-    <span className="sr-only" id={description}>Drag to loop the mix. Move with the arrow keys, hold Shift to
+    <span className="sr-only" id={description}>Drag to loop the mix. Double-click to exit the loop. Move with the arrow keys, hold Shift to
       select and press Enter to play. Escape cancels a selection or restores the previous passage.</span>
   </>;
 }

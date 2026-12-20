@@ -347,3 +347,12 @@ test('the step ruler selects whole columns of the current bar and keeps it throu
   fireEvent.pointerUp(slider,{pointerId:1,button:0,clientX:78});
   expect(setLoop).toHaveBeenCalledExactlyOnceWith({start:8.5,end:9.5},{playFromStart:true});
 });
+
+test('double-clicking a waveform exits the loop even when a previous passage is available',()=>{
+  const {slider,setLoop}=interactive();
+  fireEvent.pointerDown(slider,{pointerId:1,button:0,clientX:150});
+  fireEvent.pointerUp(slider,{pointerId:1,button:0,clientX:350});
+  expect(setLoop).toHaveBeenCalledWith({start:8.5,end:9.5},{playFromStart:true});
+  fireEvent.doubleClick(slider);
+  expect(setLoop).toHaveBeenLastCalledWith(null);
+});

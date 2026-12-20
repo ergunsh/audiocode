@@ -4,6 +4,7 @@ import {followLoop,type SongClock} from './loop';
 import {VisualProvider,visualLanes} from './Visuals';
 import {useWaveformLoop} from './WaveformLoop';
 import { ArrangementView } from '@/features/arrangement/ArrangementView';
+import { ArrangementEndFrame } from '@/features/transport/LoopSelection';
 import { LiveLimitNotice, PlaybackOptions } from '@/features/transport/TransportControls';
 import { songName } from '@/data/song';
 import { Check, ChevronDown, History as HistoryIcon, Grid2X2, Repeat2, RotateCcw, ArrowRight, ChartNoAxesGantt, Pause, Play, SkipBack, CornerDownRight } from 'lucide-react';
@@ -347,7 +348,9 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
           {clock?.tempo&&<span>{Number(clock.tempo.toFixed(1))} BPM</span>}
           {!!clock?.bars&&<span>{Number(clock.bars.toFixed(2))} {clock.bars===1?'bar':'bars'}</span>}
         </div>
-        <PlaybackOptions transport={transport}/>
+        <ArrangementEndFrame value={Math.round(end*source.sampleRate)}>
+          <PlaybackOptions transport={transport}/>
+        </ArrangementEndFrame>
       </div>
     </footer>
   </main>;

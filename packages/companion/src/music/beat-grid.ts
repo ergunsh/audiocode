@@ -16,12 +16,43 @@ export function beatLines(grid:MusicalGrid,start:number,end:number,width:number,
  }
  return result;
 }
+// Subdivide each native beat independently. A zoomed window may start
+// inside a beat whose onset is outside the viewport.
+export function subdivisionLines(grid:MusicalGrid,start:number,end:number,width:number){
+ const lines:number[]=[];
+ if(end<=start||width<=0)return lines;
+ const scale=width/(end-start);
+ for(const bar of grid.bars){
+   if(bar.endFrame<=start||bar.startFrame>=end)continue;
+   for(const [index,beat] of bar.beats.entries()){
+     const next=bar.beats[index+1]?.frame??bar.endFrame;
+     if(next<=start||beat.frame>=end)continue;
+     const pixels=(next-beat.frame)*scale;
+     const divisions=pixels>=64?4:pixels>=32?2:1;
+     for(let step=1;step<divisions;step++){
+       const x=(beat.frame-start)*scale+step*pixels/divisions;
+       if(x>=0&&x<width)lines.push(x);
+     }
+   }
+ }
+ return lines;
+}
+
 export function paintBeatGrid(ctx:CanvasRenderingContext2D,grid:MusicalGrid,start:number,end:number,width:number,height:number,left=0){
  const opacity=ctx.globalAlpha;
  ctx.save();
+ ctx.globalAlpha=opacity*.28;
+ ctx.lineWidth=1;
+ ctx.beginPath();
+ for(const x of subdivisionLines(grid,start,end,width)){
+   const column=Math.floor(left+x)+.5;
+   ctx.moveTo(column,0);ctx.lineTo(column,height);
+ }
+ ctx.stroke();
  for(const line of beatLines(grid,start,end,width)){
-  ctx.globalAlpha=opacity*(line.strong?1:.55);ctx.lineWidth=line.strong?1.5:1;
-  ctx.beginPath();ctx.moveTo(left+line.x,0);ctx.lineTo(left+line.x,height);ctx.stroke();
+  ctx.globalAlpha=opacity*(line.strong?1:.55);
+  const column=Math.floor(left+line.x)+.5;
+  ctx.beginPath();ctx.moveTo(column,0);ctx.lineTo(column,height);ctx.stroke();
  }
  ctx.restore();
 }

@@ -2,17 +2,16 @@ import {useEffect,useId,useMemo,useRef,useState} from 'react';
 import type {MusicalGrid} from '@/data/grid';
 import type {Transport} from '@/transport/scheduler.js';
 import {adjacentBoundary,snappedLoop,timelineBoundaries,type FrameRange} from '@/music/timeline';
-import {RangeTint,useLoopDrag,useLoopState,playSelection,visibleLoop} from '../transport/LoopSelection';
+import {RangeTint,useLoopDrag,useLoopState,playSelection,useLoopOverlay,usePendingTap} from '../transport/LoopSelection';
 import {MusicalRuler} from './MusicalRuler';
 export function InteractiveRuler({grid,start,end,duration,rate,width,revision,transport}:{grid:MusicalGrid;start:number;end:number;duration:number;rate:number;width:number;revision:string;transport:Transport}){
  const boundaries=useMemo(()=>timelineBoundaries(grid,duration),[grid,duration]);
  const {ready:enabled,loop}=useLoopState(transport,revision);
  const [cursor,setCursor]=useState(start);
  const keyboardAnchor=useRef<number|null>(null);
- const pending=useRef<ReturnType<typeof setTimeout>|null>(null),description=useId();
- const cancelClick=()=>{if(pending.current!==null)clearTimeout(pending.current);pending.current=null;};
- useEffect(()=>()=>{if(pending.current!==null)clearTimeout(pending.current);},[]);
- useEffect(()=>{cancelClick();keyboardAnchor.current=null;},[start,end,enabled,revision]);
+ const description=useId();
+ const {cancel:cancelClick,defer}=usePendingTap(revision,start,end,enabled);
+ useEffect(()=>{keyboardAnchor.current=null;},[start,end,enabled,revision]);
  const seek=(frame:number)=>{setCursor(frame);keyboardAnchor.current=null;void transport.seek(frame/rate);};
  const commit=(range:FrameRange)=>{transport.setLoop({start:range.start/rate,end:range.end/rate});};
  const drag=useLoopDrag({
@@ -21,7 +20,7 @@ export function InteractiveRuler({grid,start,end,duration,rate,width,revision,tr
    onStart:()=>{cancelClick();keyboardAnchor.current=null;},
    onTap:frame=>{
      setCursor(frame);
-     pending.current=setTimeout(()=>{pending.current=null;seek(frame);},250);
+     defer(()=>seek(frame));
    },
    onSelect:range=>playSelection(transport,revision,range,rate),
  });
@@ -31,7 +30,8 @@ export function InteractiveRuler({grid,start,end,duration,rate,width,revision,tr
    drag.cancel();
    transport.setLoop(null);
  }
- const visible=drag.preview??visibleLoop(loop,start,end,rate);
+ const overlay=useLoopOverlay(loop,start,end,rate);
+ const visible=drag.preview??overlay;
  return <div className="interactive-ruler" style={{width,flex:'0 0 auto'}} role="slider" tabIndex={enabled?0:-1} aria-disabled={!enabled} aria-label="Timeline position" aria-describedby={description} aria-valuemin={0} aria-valuemax={duration/rate} aria-valuenow={cursor/rate} aria-valuetext={`${(cursor/rate).toFixed(3)} seconds${loop?`; loop ${loop.start.toFixed(3)}–${loop.end.toFixed(3)} seconds`:''}`}
  onFocus={()=>setCursor(Math.max(0,Math.min(duration,Math.round(transport.currentTime()*rate))))}
  {...drag.handlers}

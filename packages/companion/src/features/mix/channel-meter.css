@@ -13,7 +13,7 @@
   content:"";
   position:absolute;
   right:var(--bar-right);
-  top:50%;
+  top:var(--lane-center,50%);
   transform:translateY(-50%);
   width:var(--bar-width);
   height:min(var(--bar-height),100% - 12px);

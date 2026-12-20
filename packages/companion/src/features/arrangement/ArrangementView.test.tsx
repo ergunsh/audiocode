@@ -4,7 +4,7 @@ import { beforeAll, expect, test, vi } from 'vitest';
 import { noteGeometry } from '../../music/notes';
 import { ArrangementView } from './ArrangementView';
 import { createDomains } from '../../state/domains';
-import { arrangementGeometry, hitRow, visibleRows, laneNoteGeometry, lanePitchGuides, laneActivityGeometry, rowLayout, rowBounds } from '../../music/arrangement';
+import { arrangementGeometry, hitRow, visibleRows, laneNoteGeometry, sharedPitchRange, laneActivityGeometry, rowLayout, rowBounds } from '../../music/arrangement';
 import type { Arrangement } from '../../data/arrangement';
 import type { Transport } from '../../transport/scheduler.js';
 
@@ -132,7 +132,7 @@ test('selected lane restoration uses the measured short viewport after a metadat
 test('lane preview clips the same native onset and section cut as detail without drawing offscreen notes',()=>{
  const base={sourceId:'p',occurrenceId:'p@0',instrumentId:'voice',midi:60,frequencyHz:261,velocity:1,onsetFrame:0,gateEndFrame:96000,sectionCutFrame:48000,onsetBeats:{numerator:'0',denominator:'1'},gateEndBeats:{numerator:'4',denominator:'1'},onsetBars:{numerator:'0',denominator:'1'}};
  const view={projectPath:'p',revision:'r',generation:1,lane:'p',start:24000,end:72000,sampleRate:48000,unavailableSources:[],notes:[base,{...base,occurrenceId:'p@1',onsetFrame:96000,gateEndFrame:120000,sectionCutFrame:null}]};
- expect(laneNoteGeometry(view,200)).toEqual([{start:24000,end:48000,x:0,y:23,width:100}]);
+ expect(laneNoteGeometry(view,200)).toMatchObject([{start:24000,end:48000,x:0,width:100}]);
  expect(noteGeometry(view,200,100,[60])).toMatchObject([{index:0,x:0,width:100}]);
  const row={...arrangementGeometry(fixture())[0]!,id:'Drums'};
  const drums={...view,lane:row.lane.key,notes:[base,{...base,occurrenceId:'p@2',midi:72}]};
@@ -217,12 +217,25 @@ test('detail panel toggles by button or Escape and restores focus without losing
  expect(body).not.toBeVisible();expect(transport.seek).not.toHaveBeenCalled();
 });
 
-test('expanded MIDI pitch guides align with note rows and stay bounded at compact heights',()=>{
- const view={projectPath:'/song.ts',revision:'r',generation:1,lane:'p',start:0,end:48000,sampleRate:48000,unavailableSources:[],notes:[{midi:60,onsetFrame:0,gateEndFrame:48000,sectionCutFrame:null}]} as unknown as import('../../data/notes').NoteView;
- const guide=lanePitchGuides(view,132).find(line=>line.midi===60)!;
- expect(guide.y).toBe(laneNoteGeometry(view,600,132)[0]!.y);
- expect(lanePitchGuides(view,132)).toHaveLength(13);
- expect(lanePitchGuides(view,44).length).toBeLessThan(13);
+test('all track previews and playback use the same pitch scale, even for single-key drums',()=>{
+ const rows=arrangementGeometry(fixture()).slice(0,3).map((row,i)=>i===0?{...row,id:'Hats'}:row);
+ const previews=rows.map(({lane},i)=>({
+   projectPath:'/song.ts',revision:'r',generation:1,lane:lane.key,start:0,end:48000,sampleRate:48000,unavailableSources:[],
+   notes:[[60],[60,36],[60,79]][i]!.map(midi=>({midi,onsetFrame:0,gateEndFrame:48000,sectionCutFrame:null})),
+ })) as unknown as import('../../data/notes').NoteView[];
+ const pitches=sharedPitchRange(previews);
+ expect(pitches.low).toBeLessThanOrEqual(36);
+ expect(pitches.high).toBeGreaterThanOrEqual(79);
+ for(const height of [44,132]){
+   const boxes=laneActivityGeometry(rows,previews,600,0,height);
+   const middle=laneNoteGeometry(previews[0]!,600,height,pitches)[0]!;
+   for(const [index,lane] of [0,1,3].entries()){
+     expect(boxes[lane]!.y-index*height).toBeCloseTo(middle.y);
+     expect(boxes[lane]!.height).toBe(middle.height);
+   }
+   expect(boxes[2]!.y).toBeGreaterThan(boxes[1]!.y);
+   expect(boxes[4]!.y).toBeLessThan(boxes[3]!.y);
+ }
 });
 
 test('tall timeline activity includes rows below the former fixed viewport',()=>{
@@ -259,4 +272,75 @@ test('pinching and panning inside an empty roll move the shared time window exac
  fireEvent.wheel(roll,{deltaX:150});
  await vi.waitFor(()=>expect(range()).toEqual({selection:lane,start:120000,end:360000}));
  expect(transport.seek).not.toHaveBeenCalled();
+});
+
+test('whole-song looping ignores release tails but section loops shade every Arrangement surface',()=>{
+ const domains=createDomains(),model=fixture(),lane=key('p0');
+ const section={...model.spans[0]!,kind:'section' as const,startFrame:0,endFrame:456000};
+ domains.arrangement.set({status:'ready',value:{...model,spans:[section,...model.spans]}});
+ domains.notes.set({status:'ready',value:{projectPath:'/song.ts',revision:'r',generation:1,lane,start:0,end:480000,sampleRate:48000,unavailableSources:[],notes:[]}});
+ let loop={start:0,end:9.5};
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:false,ready:true,duration:10,loop}),currentTime:()=>0} as unknown as Transport;
+ const page=()=> <ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>;
+ const {container,rerender}=render(page());
+ const tints=()=>container.querySelectorAll('.loop-tint');
+ expect(tints()).toHaveLength(0);
+ loop={start:2,end:6};
+ rerender(page());
+ expect(tints()).toHaveLength(6);
+ for(const tint of tints())expect(tint).toHaveStyle({left:'20%',width:'40%'});
+});
+
+test('the lane background and name select, only the chevron expands, and mixer controls do neither',()=>{
+ const domains=createDomains();
+ domains.arrangement.set({status:'ready',value:fixture()});
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r'}),currentTime:()=>0} as unknown as Transport;
+ render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+ const title=screen.getByRole('button',{name:'Select p1'}),header=title.parentElement!;
+ fireEvent.click(header);
+ expect(title).toHaveAttribute('aria-pressed','true');
+ expect(header.style.height).toBe('44px');
+ fireEvent.click(screen.getByRole('button',{name:'Select p0'}));
+ fireEvent.click(screen.getByRole('button',{name:'Expand lane p1'}));
+ expect(header.style.height).toBe('132px');
+ expect(title).toHaveAttribute('aria-pressed','false');
+ fireEvent.click(header.querySelector('.lane-trim')!);
+ fireEvent.click(screen.getByRole('button',{name:'Mute p1'}));
+ expect(title).toHaveAttribute('aria-pressed','false');
+ fireEvent.click(title);
+ expect(title).toHaveAttribute('aria-pressed','true');
+ expect(header.style.height).toBe('132px');
+ fireEvent.click(screen.getByRole('button',{name:'Collapse lane p1'}));
+ expect(header.style.height).toBe('44px');
+ expect(title).toHaveAttribute('aria-pressed','true');
+});
+
+test('double-click exits the loop on the track, section strip, and piano roll',()=>{
+ const domains=createDomains(),lane=key('p0'),loop={start:0,end:10};
+ domains.arrangement.set({status:'ready',value:fixture()});
+ domains.notes.set({status:'ready',value:{projectPath:'/song.ts',revision:'r',generation:1,lane,start:0,end:480000,sampleRate:48000,unavailableSources:[],notes:[]}});
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',ready:true,playing:false,loop}),currentTime:()=>0,setLoop:vi.fn()} as unknown as Transport;
+ const {container}=render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+ for(const selector of ['.arrangement-graphics canvas','.section-strip','.score-ruler','.score-grid canvas','.native-velocity canvas']){
+   vi.mocked(transport.setLoop).mockClear();
+   fireEvent.doubleClick(container.querySelector(selector)!);
+   expect(transport.setLoop).toHaveBeenCalledExactlyOnceWith(null);
+ }
+});
+
+test('roll controls live in the part header only when Notes is open',async()=>{
+ const domains=createDomains(),lane=key('p0');
+ domains.arrangement.set({status:'ready',value:fixture()});
+ domains.notes.set({status:'ready',value:{projectPath:'/song.ts',revision:'r',generation:1,lane,start:0,end:480000,sampleRate:48000,unavailableSources:[],notes:[]}});
+ const transport={subscribe:()=>()=>{},getSnapshot:()=>({revision:'r',playing:false}),currentTime:()=>0} as unknown as Transport;
+ const {container}=render(<ArrangementView domains={domains} transport={transport} retry={vi.fn()}/>);
+ const user=userEvent.setup(),header=container.querySelector('.inspector-head')!;
+ for(const name of ['Fold','Show all notes','Expand piano roll']){
+   expect(header).toContainElement(screen.getByRole('button',{name}));
+ }
+ await user.click(screen.getByRole('tab',{name:'Routing'}));
+ expect(screen.queryByRole('button',{name:'Fold'})).toBeNull();
+ await user.click(screen.getByRole('tab',{name:'Notes'}));
+ await user.click(screen.getByRole('button',{name:'Collapse detail panel'}));
+ expect(screen.queryByRole('button',{name:'Fold'})).toBeNull();
 });

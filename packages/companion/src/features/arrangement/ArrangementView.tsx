@@ -1,4 +1,4 @@
-import {LoopSurface} from '../transport/LoopSelection';
+import {ArrangementEndFrame,LoopSurface} from '../transport/LoopSelection';
 import {projectNotes} from '@/data/notes';
 import {useTimelinePan} from './useTimelinePan';
 import {Tabs,TabsList,TabsTrigger,TabsContent} from '@/components/ui/tabs';
@@ -9,7 +9,7 @@ import {InteractiveRuler} from './InteractiveRuler';
 import {NoteDetail} from '../detail/NoteDetail';
 import {PartMix} from '@/features/mix/MixControls';
 import {useChannelMeters} from '@/features/mix/ChannelMeter';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import {ChevronDown, ChevronRight, Piano, Waves, CornerDownRight, Drum} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { Domains } from '@/state/domains';
@@ -58,6 +58,7 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
   },[domains,model,selected,range.start,range.end]);
   const [sourcePage,setSourcePage]=useState(0);
   const [detailTab,setDetailTab]=useState('content');
+  const [rollTools,setRollTools]=useState<HTMLDivElement|null>(null);
   const [detailOpen,setDetailOpen]=useState(!song),detailId=useId();
   const detailToggle=useRef<HTMLButtonElement>(null),detailBody=useRef<HTMLDivElement>(null);
   useEffect(()=>{
@@ -88,9 +89,22 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
   const select=(index:number,focus=false)=>{
     const row=rows[index];if(!row)return;song?.select(row.lane.key);setSourcePage(0);setRemovedSelection(null);
     domains.setPreferences({projects:{...preferences.projects,[model.projectPath]:{selection:row.lane.key,start:preferences.projects[model.projectPath]?.start??0,end:preferences.projects[model.projectPath]?.end??model.durationFrames}}});
-    const parent=viewport.current;if(parent){const {top,height}=rowBounds(index,rowHeight,layout);if(top<parent.scrollTop)parent.scrollTop=top;else if(top+height>parent.scrollTop+viewHeight)parent.scrollTop=top+height-viewHeight;setScroll(parent.scrollTop);}
+    const parent=viewport.current;
+    if(parent&&focus){
+      const {top}=rowBounds(index,rowHeight,layout);
+      if(top<parent.scrollTop)parent.scrollTop=top;
+      else if(top+rowHeight>parent.scrollTop+viewHeight)parent.scrollTop=top+rowHeight-viewHeight;
+      setScroll(parent.scrollTop);
+    }
     if(focus)requestAnimationFrame(()=>viewport.current?.querySelector<HTMLButtonElement>(`button[data-lane-index="${index}"]`)?.focus());
   };
+  function toggleLane(key:string){
+    setExpanded(current=>{
+      const next=new Set(current);
+      if(next.has(key))next.delete(key);else next.add(key);
+      return next;
+    });
+  }
   useLayoutEffect(()=>{if(viewport.current)viewport.current.scrollTop=scroll;},[rowHeight,viewHeight]);
   useEffect(()=>{
     const parent=viewport.current;
@@ -114,7 +128,7 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
         const ratio=height/rowHeightRef.current;
         if(focused){
           const top=focused.offsetTop*ratio;
-          const bottom=top+Math.min(available,focused.offsetHeight*ratio);
+          const bottom=top+Math.min(available,height);
           setScroll(Math.max(0,Math.min(top,Math.max(parent.scrollTop*ratio,bottom-available))));
         }else if(ratio!==1)setScroll(parent.scrollTop*ratio);
       }
@@ -155,10 +169,12 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
   const tabIndex=selectedIndex>=visible.first&&selectedIndex<visible.last?selectedIndex:Math.min(rows.length-1,hitRow(0,scroll,rows.length,rowHeight,layout)??0);
   const destinations=model.parts.edges.filter(edge=>edge.from===selected&&edge.role!=='detector').map(edge=>nodeIds.get(edge.to));
   const sections=model.spans.filter(span=>span.kind==='section');
+  const songEnd=sections.reduce((end,section)=>Math.max(end,section.endFrame),0)||model.durationFrames;
   const returns=rows.filter(row=>row.lane.role==='return').length;
   const timeline={transport,revision:model.revision,from:range.start,to:range.end,rate:model.sampleRate};
   const visibleSections=sections.filter(section=>section.endFrame>range.start&&section.startFrame<range.end);
-  return <section ref={panel} className="arrangement-panel" aria-label="Arrangement">
+  return <ArrangementEndFrame value={Math.min(songEnd,model.durationFrames)}>
+  <section ref={panel} className="arrangement-panel" aria-label="Arrangement">
     <div className="arrangement-title">
       <h2>Arrangement</h2>
       {song?.mixNotice}
@@ -181,14 +197,33 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
           <canvas ref={canvas} data-note-preview-lanes={previews.length} data-waveform-sources={waveforms.reduce((sum,view)=>sum+view.sources.length,0)} data-note-previews={previews.reduce((count,view)=>count+view.notes.length,0)} aria-hidden="true" style={{width,height:viewHeight}} onClick={event=>{const index=hitRow(event.clientY-event.currentTarget.getBoundingClientRect().top,scroll,rows.length,rowHeight,layout);if(index!==null)select(index,true);}}/>
           <canvas ref={playhead} aria-hidden="true" className="arrangement-playhead" style={{width,height:viewHeight}}/>
         </LoopSurface>
-        {rows.slice(visible.first,visible.last).map((row,local)=>{const index=visible.first+local;return <div key={row.lane.key} data-tone={laneTone(row)} className={`lane-label ${row.lane.role} ${selected===row.lane.key?'selected':''}`} style={{top:rowBounds(index,rowHeight,layout).top,height:rowBounds(index,rowHeight,layout).height,width:labelWidth}}><Button className="lane-expand" variant="ghost" size="icon" aria-label={`${expanded.has(row.lane.key)?'Collapse':'Expand'} lane ${row.id}`} aria-expanded={expanded.has(row.lane.key)} onClick={()=>setExpanded(current=>{const next=new Set(current);if(next.has(row.lane.key))next.delete(row.lane.key);else next.add(row.lane.key);return next;})}>{expanded.has(row.lane.key)?<ChevronDown/>:<ChevronRight/>}</Button><button className="lane-select" data-lane-index={index} aria-label={`Select ${row.id}`} aria-pressed={selected===row.lane.key} tabIndex={index===tabIndex?0:-1} onClick={()=>select(index)} onKeyDown={event=>{const next=event.key==='ArrowDown'?index+1:event.key==='ArrowUp'?index-1:event.key==='Home'?0:event.key==='End'?rows.length-1:null;if(next!==null){event.preventDefault();select(Math.max(0,Math.min(rows.length-1,next)),true);}}}>{row.lane.role==='return'?<CornerDownRight/>:laneTone(row)==='percussion'?<Drum/>:row.lane.noteData==='available'?<Piano/>:<Waves/>}<span><strong title={row.id}>{row.id}</strong><small className="sr-only" title={previewState.errors[row.lane.key]??waveformState.errors[row.lane.key]}>{previewState.errors[row.lane.key]?'Preview unavailable':waveformState.errors[row.lane.key]?'Waveform unavailable':row.lane.role==='return'?'Return':row.lane.noteData==='available'?'Notes':'Audio'} · {row.lane.sources.length} {row.lane.sources.length===1?'source':'sources'}</small></span></button>{nodes.get(row.lane.key)&&<PartMix compact selected={selected===row.lane.key} node={nodes.get(row.lane.key)!} label={row.id} domains={domains} transport={transport}/>}</div>;})}
+        {rows.slice(visible.first,visible.last).map((row,local)=>{
+          const index=visible.first+local,open=expanded.has(row.lane.key);
+          const {top,height}=rowBounds(index,rowHeight,layout);
+          const selectLane=()=>select(index);
+          return <div key={row.lane.key} data-tone={laneTone(row)}
+            className={`lane-label ${row.lane.role} ${selected===row.lane.key?'selected':''}`}
+            style={{top,height,width:labelWidth,'--lane-center':rowHeight/2+'px',paddingBottom:height-rowHeight} as CSSProperties}
+            onClick={event=>{
+              if(event.target instanceof Element&&!event.target.closest('button,.lane-trim,.mix-buttons'))selectLane();
+            }}>
+            <Button className="lane-expand" variant="ghost" size="icon"
+              aria-label={`${open?'Collapse':'Expand'} lane ${row.id}`} aria-expanded={open} onClick={()=>toggleLane(row.lane.key)}>
+              {open?<ChevronDown/>:<ChevronRight/>}
+            </Button>
+            <button className="lane-select" data-lane-index={index} aria-label={`Select ${row.id}`}
+              aria-pressed={selected===row.lane.key} tabIndex={index===tabIndex?0:-1} onClick={selectLane}
+              onKeyDown={event=>{const next=event.key==='ArrowDown'?index+1:event.key==='ArrowUp'?index-1:event.key==='Home'?0:event.key==='End'?rows.length-1:null;if(next!==null){event.preventDefault();select(Math.max(0,Math.min(rows.length-1,next)),true);}}}>{row.lane.role==='return'?<CornerDownRight/>:laneTone(row)==='percussion'?<Drum/>:row.lane.noteData==='available'?<Piano/>:<Waves/>}<span><strong title={row.id}>{row.id}</strong><small className="sr-only" title={previewState.errors[row.lane.key]??waveformState.errors[row.lane.key]}>{previewState.errors[row.lane.key]?'Preview unavailable':waveformState.errors[row.lane.key]?'Waveform unavailable':row.lane.role==='return'?'Return':row.lane.noteData==='available'?'Notes':'Audio'} · {row.lane.sources.length} {row.lane.sources.length===1?'source':'sources'}</small></span></button>{nodes.get(row.lane.key)&&<PartMix compact selected={selected===row.lane.key} node={nodes.get(row.lane.key)!} label={row.id} domains={domains} transport={transport}/>}</div>;})}
       </div>
     </div>
     {selectedRow&&<Tabs value={detailTab} onValueChange={setDetailTab} className="part-detail">
-      <div className="inspector-head"><div className="selected-name" data-tone={laneTone(selectedRow)}><i/><h3 title={selectedOrigin}>{selectedRow.id}</h3><small>{selectedRow.lane.role==='return'?'RETURN':selectedRow.lane.noteData==='available'?'MIDI':'AUDIO'}</small></div><div className="inspector-actions"><TabsList hidden={!detailOpen} aria-label="Selected part view"><TabsTrigger value="content">{selectedRow.lane.noteData==='available'?'Notes':'Audio'}</TabsTrigger><TabsTrigger value="routing">Routing</TabsTrigger></TabsList><Button ref={detailToggle} variant="ghost" size="icon" aria-label={detailOpen?'Collapse detail panel':'Expand detail panel'} aria-expanded={detailOpen} aria-controls={detailId} onClick={()=>setDetailOpen(open=>!open)}>{detailOpen?<ChevronDown/>:<ChevronRight/>}</Button></div></div>
+      <div className="inspector-head"><div className="selected-name" data-tone={laneTone(selectedRow)}><i/><h3 title={selectedOrigin}>{selectedRow.id}</h3><small>{selectedRow.lane.role==='return'?'RETURN':selectedRow.lane.noteData==='available'?'MIDI':'AUDIO'}</small></div>
+        <div className="inspector-actions">
+          <div className="roll-tools" ref={setRollTools} hidden={!detailOpen||detailTab!=='content'}/>
+          <TabsList hidden={!detailOpen} aria-label="Selected part view"><TabsTrigger value="content">{selectedRow.lane.noteData==='available'?'Notes':'Audio'}</TabsTrigger><TabsTrigger value="routing">Routing</TabsTrigger></TabsList><Button ref={detailToggle} variant="ghost" size="icon" aria-label={detailOpen?'Collapse detail panel':'Expand detail panel'} aria-expanded={detailOpen} aria-controls={detailId} onClick={()=>setDetailOpen(open=>!open)}>{detailOpen?<ChevronDown/>:<ChevronRight/>}</Button></div></div>
       <div id={detailId} ref={detailBody} hidden={!detailOpen} style={{width:labelWidth+width,maxWidth:'100%'}}>
       <TabsContent value="content" forceMount hidden={detailTab!=='content'} className="inspector-content">
-        <NoteDetail model={model} lane={selected} domains={domains} transport={transport} retry={retry} navigation={false}/>
+        <NoteDetail model={model} lane={selected} domains={domains} transport={transport} retry={retry} navigation={false} toolsHost={rollTools}/>
         <WaveformDetail model={model} lane={selected} domains={domains} transport={transport} retry={retry}/>
       </TabsContent>
       <TabsContent value="routing" forceMount hidden={detailTab!=='routing'} className="routing-detail">
@@ -198,5 +233,6 @@ function ReadyArrangement({model,domains,transport,retry,song}:Props & {model:Ar
       </div>
     </Tabs>}
 
-  </section>;
+  </section>
+  </ArrangementEndFrame>;
 }

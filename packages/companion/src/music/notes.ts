@@ -77,3 +77,55 @@ export function notePainter(canvas:HTMLCanvasElement,view:RollView,width:number,
     }
   };
 }
+
+// A clipped sustain has no new attack at the left edge of the window.
+export function velocityPoints(view:RollView,boxes:readonly NoteBox[],width:number,height:number){
+  const points:{index:number;x:number;y:number}[]=[];
+  for(const {index,x} of boxes){
+    const note=view.notes[index]!;
+    if(note.onsetFrame<view.start)continue;
+    // Keep the entire dot visible and clickable at either edge.
+    points.push({index,x:Math.max(4,Math.min(width-4,x)),y:4+(1-note.velocity)*(height-8)});
+  }
+  return points;
+}
+
+export function hitVelocity(points:ReturnType<typeof velocityPoints>,x:number,y:number){
+  let nearest:number|null=null,distance=36;
+  for(const point of points){
+    const d=(x-point.x)**2+(y-point.y)**2;
+    if(d<=distance){nearest=point.index;distance=d;}
+  }
+  return nearest;
+}
+
+export function paintVelocity(canvas:HTMLCanvasElement,points:ReturnType<typeof velocityPoints>,width:number,height:number,highlight?:number){
+  const scale=Math.min(devicePixelRatio||1,2);
+  const w=Math.min(8192,Math.ceil(width*scale)),h=Math.ceil(height*scale);
+  if(canvas.width!==w)canvas.width=w;
+  if(canvas.height!==h)canvas.height=h;
+  const ctx=musicContext(canvas);
+  if(!ctx)return;
+  ctx.setTransform(w/width,0,0,h/height,0,0);
+  ctx.clearRect(0,0,width,height);
+  const fill=token(canvas,'--note'),ink=token(canvas,'--ink'),paper=token(canvas,'--paper');
+  // Draw stems first so stacked chord velocities remain distinguishable.
+  ctx.fillStyle=fill;
+  ctx.globalAlpha=.7;
+  for(const {x,y} of points)ctx.fillRect(x-.75,y,1.5,height-y);
+  ctx.globalAlpha=1;
+  ctx.strokeStyle=paper;
+  const dot=(x:number,y:number,r:number)=>{
+    ctx.beginPath();
+    ctx.arc(x,y,r,0,2*Math.PI);
+    ctx.fill();
+    ctx.stroke();
+  };
+  for(const {x,y} of points)dot(x,y,3);
+  const point=highlight===undefined?undefined:points.find(p=>p.index===highlight);
+  if(point){
+    ctx.fillStyle=ink;
+    ctx.fillRect(point.x-.75,point.y,1.5,height-point.y);
+    dot(point.x,point.y,3.5);
+  }
+}

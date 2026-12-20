@@ -139,3 +139,16 @@ test('the player keeps keyboard seek and supports Shift selection, Enter and Esc
   fireEvent.keyDown(slider,{key:'Escape'});
   expect(setLoop).toHaveBeenLastCalledWith(null);
 });
+
+test('double-clicking the meter exits the active loop without seeking on either press',()=>{
+  const {slider,playback,seek,setLoop}=scrubber();
+  act(()=>playback.set({...playback.getSnapshot(),loop:{start:0,end:20}}));
+  for(let i=0;i<2;i++){
+    fireEvent.pointerDown(slider,point(250));
+    fireEvent.pointerUp(slider,point(250));
+  }
+  fireEvent.doubleClick(slider);
+  act(()=>vi.advanceTimersByTime(300));
+  expect(setLoop).toHaveBeenCalledExactlyOnceWith(null);
+  expect(seek).not.toHaveBeenCalled();
+});
