@@ -112,6 +112,57 @@ impl State {
     }
 }
 
+fn decay_gain(age: u64, rate: u32, milliseconds: f64) -> Result<f32> {
+    let seconds = positive_seconds(milliseconds, "voice graph decay")?;
+    Ok((-(age as f32 / rate as f32) / seconds).exp())
+}
+
+// A seek starts graph history from scratch. A one-shot may still occupy a
+// slot long after all paths to its output have decayed to exact f32 zero.
+// Check once at the seek anchor, using the graph's existing node scratch.
+impl InstrumentProgram {
+    pub(crate) fn retire_silent_graph_tail(&mut self, slot: usize) -> Result<bool> {
+        let Some(plan) = &self.spec.graph else {
+            return Ok(false);
+        };
+        let voice = &mut self.voices[slot];
+        if !self.spec.one_shot || self.spec.glide_seconds > 0.0 || voice.output.is_some() {
+            return Ok(false);
+        }
+        let state = voice.graph.as_mut().expect("graph state");
+        let context = Some(VoiceControlState {
+            stochastic: voice.stochastic.as_ref(),
+            frequency: f64::from(voice.binding.frequency_hz),
+            velocity: f64::from(voice.binding.velocity),
+            start_frame: voice.start_frame,
+            release_frame: voice.release_frame,
+            parameters: &voice.binding.parameters,
+        });
+        let rate = self.sample_rate;
+        let age = self.cursor as u64 - voice.start_frame;
+        for (index, op) in plan.ops.iter().enumerate() {
+            let silent = |i: &usize| state.values[*i][0] == 0.0;
+            let zero = match op {
+                Op::Decay(input, amount) => {
+                    let ms = amount.resolve(rate, voice.start_frame, context)?;
+                    silent(input) || decay_gain(age, rate, ms)? == 0.0
+                }
+                Op::Mix(inputs) => inputs.iter().all(silent),
+                Op::Multiply(a, b) => silent(a) || silent(b),
+                Op::Scale(input, ..) | Op::Pan(input, ..) => silent(input),
+                // Never infer silence from a filter input or a sample value.
+                Op::Source(..) | Op::Filter(..) => false,
+            };
+            state.values[index][0] = if zero { 0.0 } else { 1.0 };
+        }
+        if state.values.last().expect("nonempty graph")[0] == 0.0 {
+            voice.active = false;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
 impl Voice {
     pub(super) fn render_graph(
         &mut self,
@@ -220,12 +271,8 @@ impl Voice {
                     state.values[*input].map(|sample| sample * value)
                 }
                 Op::Decay(input, amount) => {
-                    let seconds = positive_seconds(
-                        amount.resolve(rate, self.start_frame, context)?,
-                        "voice graph decay",
-                    )?;
-                    let value =
-                        (-((frame - self.start_frame) as f32 / rate as f32) / seconds).exp();
+                    let ms = amount.resolve(rate, self.start_frame, context)?;
+                    let value = decay_gain(frame - self.start_frame, rate, ms)?;
                     state.values[*input].map(|sample| sample * value)
                 }
                 Op::Pan(input, position, linear) => {
@@ -330,6 +377,38 @@ mod tests {
         }
         result
     }
+    #[test]
+    fn seek_skips_only_one_shots_with_exactly_silent_graph_outputs() {
+        for rate in [44_100, 48_000, 96_000] {
+            for (age_ms, dry, retire) in
+                [(200, false, false), (500, false, true), (500, true, false)]
+            {
+                let mut spec = (*program(rate, 1).spec).clone();
+                spec.one_shot = true;
+                let graph = spec.graph.as_mut().unwrap();
+                graph.ops.extend([
+                    Op::Decay(1, VoiceConstant::Static(1.0)),
+                    Op::Decay(2, VoiceConstant::Static(4.0)),
+                    Op::Mix(vec![6, if dry { 2 } else { 7 }]),
+                    Op::Scale(8, VoiceConstant::Static(0.5), false),
+                ]);
+                let mut p = InstrumentProgram::new(spec, 1, rate).unwrap();
+                let life = p
+                    .prepare_lifetime(&binding("hit", 440.0), 0, rate as u64)
+                    .unwrap();
+                p.initialize((rate * age_ms / 1000) as usize);
+                p.chase_prepared(0, &life).unwrap();
+                let expected = render(&mut p, 256);
+                assert_eq!(expected.iter().all(|v| *v == [0.0; 2]), retire);
+                p.initialize((rate * age_ms / 1000) as usize);
+                p.chase_prepared(0, &life).unwrap();
+                assert_eq!(p.retire_silent_graph_tail(0).unwrap(), retire);
+                assert_eq!(p.slot_is_active(0), !retire);
+                assert_eq!(render(&mut p, 256), expected);
+            }
+        }
+    }
+
     #[test]
     fn parallel_voices_preserve_slot_sum_noise_choke_cut_and_restoration() {
         for rate in [44_100, 48_000, 96_000] {

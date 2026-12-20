@@ -247,6 +247,14 @@ impl VoiceIndex {
             layer
                 .program
                 .chase_prepared(segment.slot, &segment.lifetime)?;
+            // Only spent placements can skip a silent tail. Preserve the
+            // original slot allocation for layers with future events.
+            if layer.event_index == layer.timed.len()
+                && let InstrumentProgram::Synth(program) = &mut layer.program
+                && program.retire_silent_graph_tail(segment.slot)?
+            {
+                continue;
+            }
             layer.allocator.chase_slot(
                 segment.slot,
                 VoiceStart {

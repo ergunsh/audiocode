@@ -47,10 +47,12 @@ export function ListeningNotice({state,transport}:{state:Pick<TransportSnapshot,
       </>}
       {rendered&&<span>Rendered audio · {state.revision}. Live controls and temporary mix changes are off.</span>}
       {state.liveLimit&&(!rendered||state.revision!==state.requestedRevision||state.requestedMode==='interactive')&&<>
-        <span>Live playback unavailable for {state.requestedRevision}. {state.liveLimit}</span>
+        <span>Live playback unavailable for {state.requestedRevision}. {state.liveLimit}
+          {!rendered&&state.revision!==state.requestedRevision&&` The previous take (${state.revision}) is still selected.`}
+        </span>
         {(!rendered||state.revision!==state.requestedRevision)&&<button onClick={()=>void transport.listenRendered?.()}>Listen to rendered audio</button>}
       </>}
-      {rendered&&state.buildStatus==='ready'&&<button onClick={()=>void transport.retryLive?.()}>Retry live playback</button>}
+      {(rendered||state.liveLimit)&&state.buildStatus==='ready'&&<button onClick={()=>void transport.retryLive?.()}>Retry live playback</button>}
     </>}
   </div>;
 }

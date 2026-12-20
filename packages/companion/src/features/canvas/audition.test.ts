@@ -19,11 +19,30 @@ function previewSession(){
     session:'session',sourceHash:'identity',kept:{},initial:{feel:0},values:{feel},
     controls:[{id:'mood',label:'Mood',title:'Mood',type:'Choice',key:'feel',options:['Air','Ground','Fire']}],
   }});
-  const hook=renderHook(({source,active})=>useAudition('',source,active),{initialProps:{source:state(1,0),active:true}});
+  const initialProps:{source:DevState;active:boolean;recovering?:boolean}={source:state(1,0),active:true};
+  const hook=renderHook(({source,active,recovering})=>useAudition('',source,active,recovering),{initialProps});
   const advance=()=>act(async()=>{await vi.advanceTimersByTimeAsync(200);});
   const edit=(feel:number)=>act(()=>hook.result.current.change({feel}));
   return {...hook,pending,state,advance,edit};
 }
+
+test('a refused preview allows Undo without marking the rejected sound as heard or saveable',async()=>{
+  const {result,rerender,pending,state,advance,edit}=previewSession();
+  edit(1);await advance();
+  const refused=state(2,1);
+  await act(async()=>pending[0]!.finish({ok:true,json:async()=>refused}));
+  rerender({source:refused,active:false,recovering:true});
+  expect(result.current.applied.feel).toBe(0);
+  expect(result.current.ready).toBe(false);
+  await act(async()=>result.current.save());
+  expect(pending).toHaveLength(1);
+  act(()=>result.current.undo());await advance();
+  expect(pending[1]!.body).toMatchObject({generation:2,values:{feel:0}});
+  const restored=state(3,0);
+  await act(async()=>pending[1]!.finish({ok:true,json:async()=>restored}));
+  rerender({source:restored,active:true});
+  expect(result.current.ready).toBe(true);
+});
 
 test('rapid gestures wait for both the authored event and playback, then send just the latest values',async()=>{
   const {result,rerender,pending,state,advance,edit}=previewSession();

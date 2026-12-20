@@ -51,7 +51,7 @@ async function submit(base:string, action:'keep'|'preview'|'take', body:unknown)
 
 // A gesture while an evaluation runs replaces only the local destination.
 // Wait for the server event and transport before saving exactly what is heard.
-export function useAudition(base:string, source:DevState, active:boolean) {
+export function useAudition(base:string, source:DevState, active:boolean, recovering=false) {
   const {canvas:snapshot,generation,buildStatus,comparing,incoming}=source;
   const [controls] = useState(snapshot?.controls??[]);
   const history=useVariations(snapshot?.values??{});
@@ -77,8 +77,10 @@ export function useAudition(base:string, source:DevState, active:boolean) {
   // The HTTP response and the authored event travel independently. Until
   // both arrive even Undo back to the old values is a pending edit.
   const submitting = busy || generation<acceptedGeneration;
-  const synchronized = active && !submitting && buildStatus==='ready';
-  const ready = synchronized && !dirty;
+  // Allow Undo or a lighter edit after a refusal. Only the audible snapshot
+  // can be saved or shown as applied.
+  const synchronized = (active || recovering) && !submitting && buildStatus==='ready';
+  const ready = active && synchronized && !dirty;
   const latest=snapshot?.variations?.at(-1);
   const receipt=latest?.receipt;
   const versions=useMemo(()=>snapshot?[{number:0,values:snapshot.initial},...snapshot.variations??[]]:[],[snapshot]);
@@ -135,7 +137,7 @@ export function useAudition(base:string, source:DevState, active:boolean) {
     catch(error){setActionError(error instanceof Error?error.message:String(error));return false;}
     finally{setBusy(false);}
   }
-  return {...history,controls,change,compare,versions,target,applied,ready,save,take,received:!!receipt&&received===receipt,
+  return {...history,controls,change,compare,versions,target,applied,ready,recovering,save,take,received:!!receipt&&received===receipt,
     message,failure,submitting,retry:reset,undo:()=>{reset();history.undo();},redo:()=>{reset();history.redo();}};
 }
 export type Audition=ReturnType<typeof useAudition>;

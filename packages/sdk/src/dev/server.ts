@@ -160,11 +160,20 @@ interface ActiveRender {
   readonly playbackMode: PlaybackMode;
 }
 
+// A cold handoff has a real native seek receipt, but no migrated voices.
+type RevisionReceipt = NativeRevisionApplied | {
+  classification: "initialize-group";
+  generation: number;
+  applicationFrame: number;
+  initialization: NativeRevisionApplied["initialization"];
+  session: NativeRevisionApplied["session"];
+};
+
 interface NativeSessionSlot {
   transportEpoch: number;
   revision: string;
-  candidate?: { revision: string; generation: number };
-  lastApplication?: {revision: string; value: NativeRevisionApplied};
+  candidate?: { revision: string; generation: number; reinitialize?: boolean };
+  lastApplication?: {revision: string; value: RevisionReceipt};
   readonly value: NativeDevSession;
 }
 
@@ -464,13 +473,22 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
 
   let openingNative=0;
   const restoreNotices=new WeakMap<NativeDevSession,readonly RemovedMixTarget[]>();
-  const openNative = async (revision:Revision,clientId?:string):Promise<NativeDevSession> => {
+  const openNative = async (revision:Revision,clientId?:string,previous?:NativeDevSession):Promise<NativeDevSession> => {
     if(clientId!==undefined)mixMemory(clientId).admit([]);
-    if(ownedNativeSessions.size+openingNative>=MAX_PLAYBACK_CLIENTS)throw new AudioCodeError('RESOURCE_LIMIT','native playback ownership exceeds eight clients');
-    openingNative++;
+    if(!previous && ownedNativeSessions.size+openingNative>=MAX_PLAYBACK_CLIENTS)throw new AudioCodeError('RESOURCE_LIMIT','native playback ownership exceeds eight clients');
+    // A replacement occupies the previous owner's slot until handoff.
+    if (!previous) openingNative++;
     let owner:NativeDevSession;
-    try {owner=await NativeDevSession.open(revision.prepared,revision.plan.sampleRate,undefined,undefined,options.playbackBudgetBytes);ownedNativeSessions.add(owner);}
-    finally {openingNative--;}
+    try {
+      owner=await NativeDevSession.open(revision.prepared,revision.plan.sampleRate,undefined,undefined,options.playbackBudgetBytes,previous);
+      ownedNativeSessions.add(owner);
+    } catch (error) {
+      previous?.kill();
+      throw error;
+    } finally {
+      if (previous) ownedNativeSessions.delete(previous);
+      else openingNative--;
+    }
     try {
       if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
       if(owner.opened.sourceDurationFrames!==revision.plan.sourceDurationFrames||owner.opened.sampleRate!==revision.plan.sampleRate)throw new AudioCodeError('INVALID_SESSION_FRAME','native session plan differs from the prepared revision');
@@ -496,28 +514,35 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
     transportEpoch: number,
     applyGeneration?: number,
     applicationFrame?: number,
-  ): Promise<NativeSessionAudio & {routeLatencyFrames: number; revisionApplication?: NativeRevisionApplied}> => {
+  ): Promise<NativeSessionAudio & {routeLatencyFrames: number; revisionApplication?: RevisionReceipt}> => {
     let session = nativeSessions.get(clientId);
-    let revisionApplication: NativeRevisionApplied | undefined;
+    let revisionApplication: RevisionReceipt | undefined;
+    let restart: {frame: number; generation: number; owner: NativeDevSession} | undefined;
     if (applyGeneration !== undefined) {
       if (session?.candidate?.revision !== revision.id || session.candidate.generation !== applyGeneration
         || latest.id !== revision.id || state.buildStatus !== "ready") {
         throw new AudioCodeError("STALE_REVISION", "revision candidate is unavailable or superseded");
       }
-      revisionApplication = await session.value.applyRevision(applyGeneration, applicationFrame, revision.previewNotes);
-      if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
-      rememberMix(clientId,session.value,revisionApplication.removedMixTargets);
-      session.revision = revision.id;
-      session.lastApplication = {revision:revision.id, value:revisionApplication};
-      delete session.candidate;
-      startSeconds = revisionApplication.applicationFrame / revision.plan.sampleRate;
-      endSeconds = Math.min(session.value.opened.durationFrames / revision.plan.sampleRate, startSeconds + liveExcerptSeconds(startSeconds));
+      if (session.candidate.reinitialize) {
+        // The listener has buffered a boundary and committed this generation.
+        // Reuse its lease, never the old process or a failed partial plan.
+        restart = {frame: applicationFrame ?? session.value.opened.cursorFrame, generation: applyGeneration, owner: session.value};
+        nativeSessions.delete(clientId);
+        session = undefined;
+      } else {
+        revisionApplication = await session.value.applyRevision(applyGeneration, applicationFrame, revision.previewNotes);
+        if(closed)throw new AudioCodeError('CANCELLED','project owner was released');
+        rememberMix(clientId,session.value,revisionApplication.removedMixTargets);
+        session.revision = revision.id;
+        session.lastApplication = {revision:revision.id, value:revisionApplication};
+        delete session.candidate;
+      }
     }
     if (session && session.revision !== revision.id) {
       throw new AudioCodeError("REVISION_NOT_READY", "prepare and apply the Interactive revision before requesting its audio");
     }
     if (!session) {
-      const value = await openNative(revision, clientId);
+      const value = await openNative(revision, clientId, restart?.owner);
       // Only a newer seek into this revision can reuse an opening process.
       const active = activeRenders.get(clientId);
       if (closed || (signal.aborted && (active?.revision !== revision.id || active.playbackMode !== "interactive"))) {
@@ -529,6 +554,12 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       nativeSessions.set(clientId, session);
       rememberMix(clientId, value);
     }
+    const boundary = restart?.frame ?? revisionApplication?.applicationFrame;
+    if (boundary !== undefined) {
+      const duration = session.value.opened.durationFrames;
+      startSeconds = (restart ? Math.min(boundary, duration - 1) : boundary) / revision.plan.sampleRate;
+      endSeconds = Math.min(duration / revision.plan.sampleRate, startSeconds + liveExcerptSeconds(startSeconds));
+    }
     playbackDurationFrames.set(revision.id, session.value.opened.durationFrames);
     session.transportEpoch = Math.max(session.transportEpoch, transportEpoch);
     try {
@@ -536,6 +567,13 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
       const range = await session.value.normalizeRange(startSeconds, endSeconds);
       if (signal.aborted) throw new AudioCodeError("CANCELLED", "excerpt was superseded before seek");
       const seek = await session.value.seekFrames(range.startFrame);
+      if (restart) {
+        revisionApplication = {
+          classification: "initialize-group", generation: restart.generation,
+          applicationFrame: seek.cursorFrame, initialization: seek.initialization, session: session.value.opened,
+        };
+        session.lastApplication = {revision: revision.id, value: revisionApplication};
+      }
       const audio = await session.value.advanceFrames(range.startFrame, range.endFrame, signal);
       // An Interactive seek reaches the destination in the engine. Charge
       // its bounded warmup once alongside the actual output packet.
@@ -962,15 +1000,20 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         try {
           await activeRenders.get(clientId)?.done;current();
           let slot=nativeSessions.get(clientId);
+          let previous: NativeDevSession | undefined;
           // Mix state can prepare an owner before the browser creates any audio
           // context. Explicitly replace only that zero-cursor Interactive owner;
           // restoration still checks exact target compatibility in native.
           if(body.action==='state'&&body.replaceUnplayedOwner===true&&slot
-            &&slot.revision!==revision.id&&slot.value.opened.cursorFrame===0){closeNativeSession(clientId);slot=undefined;}
+            &&slot.revision!==revision.id&&slot.value.opened.cursorFrame===0){
+            nativeSessions.delete(clientId);
+            previous = slot.value;
+            slot=undefined;
+          }
           if(slot&&slot.revision!==revision.id)throw new AudioCodeError('REVISION_NOT_READY','adopt the Interactive revision before changing its mix');
           if(!slot){
             if(nativeSessions.size>=MAX_PLAYBACK_CLIENTS)throw new AudioCodeError('RESOURCE_LIMIT','too many native playback owners');
-            const owner=await openNative(revision,clientId);
+            const owner=await openNative(revision,clientId,previous);
             try {current();}catch(error){owner.kill();ownedNativeSessions.delete(owner);throw error;}
             slot={revision:revision.id,value:owner,transportEpoch:0};
             nativeSessions.set(clientId,slot);rememberMix(clientId,owner);
@@ -1038,6 +1081,22 @@ async function startProject(options: DevServerOptions, embedded?: EmbeddedProjec
         }
         if (session.candidate?.revision !== revision.id) throw new AudioCodeError("STALE_REVISION", "candidate was superseded");
         const status = await session.value.candidateStatus(revision.generation);
+        if (session.candidate?.revision !== revision.id || nativeSessions.get(clientId) !== session) {
+          throw new AudioCodeError("STALE_REVISION", "candidate was superseded");
+        }
+        // Only a verified overlap refusal is eligible. The first failing
+        // reservation is a lower bound, so a fresh open still checks the
+        // complete plan against the same bounded listener reservation.
+        if (status.state === "failed" && status.error.code === "RESOURCE_LIMIT") {
+          const details = status.error.details;
+          if (details?.reason === "session-state-limit" && typeof details.activeBytes === "number"
+              && details.activeBytes > 0 && typeof details.preparingBytes === "number"
+              && (session.candidate.reinitialize || session.value.canReopen(details.preparingBytes))) {
+            session.candidate.reinitialize = true;
+            json(response, 200, {ok:true, revision:revision.id, generation:revision.generation, status:{state:"reinitialize"}});
+            return;
+          }
+        }
         json(response, 200, {ok:true, revision:revision.id, generation:revision.generation, status});
         return;
       }

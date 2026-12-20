@@ -10,7 +10,7 @@ import './surface.css';
 import './panel.css';
 
 const label=(n:number)=>n?'Variation '+n:'Original';
-type Editor=Pick<Audition,'target'|'failure'|'applied'|'change'|'controls'|'begin'|'end'>;
+type Editor=Pick<Audition,'target'|'failure'|'applied'|'change'|'controls'|'begin'|'end'> & {recovering?:boolean};
 
 function Module({control:c,edit,initial,step,held}:{
   control:Control;edit:Editor;initial:CanvasSnapshot['initial'];step:number;held:boolean;
@@ -24,10 +24,10 @@ function Module({control:c,edit,initial,step,held}:{
   const {target}=edit;
   const readout=c.type==='Pad'||c.type==='Decay'||c.type==='Slider'||c.type==='Steps';
   const pending=!edit.failure&&!same(partValues(c,target),edit.applied);
-  return <section className="module" data-control={c.type} data-module={c.id} aria-busy={pending}>
+  return <section className="module" data-control={c.type} data-module={c.id} aria-busy={pending&&!edit.recovering}>
     <div className="module-heading">
       <h2>{c.title}</h2>
-      {pending&&<span className="audio-pending" role="status">Updating audio…</span>}
+      {pending&&<span className="audio-pending" role="status">{edit.recovering?'Not applied':'Updating audio…'}</span>}
       {readout&&<span className="readout">{describe(c,target)}</span>}
       <Solo label={c.label} targets={c.solo??(c.kind?[{kind:c.kind,id:c.id}]:undefined)}/>
     </div>

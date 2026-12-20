@@ -145,8 +145,10 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
   const end=Math.min(clock?.end || player.duration,player.duration)||source.durationSeconds;
   const waveform=useWaveformLoop(transport,player.loop,end);
   const active=player.revision===source.revision;
-  const interactive=player.mode==='interactive'&&player.requestedMode==='interactive'&&!player.liveLimit;
-  const edit=useAudition(base,source,interactive && active && mix.status!=='pending' && mix.status!=='loading');
+  const live=player.mode==='interactive'&&player.requestedMode==='interactive';
+  const interactive=live&&!player.liveLimit;
+  const recovering=live&&!!player.liveLimit&&!source.comparing;
+  const edit=useAudition(base,source,interactive && active && mix.status!=='pending' && mix.status!=='loading',recovering);
   // The listener must be able to leave a historical take that exceeds a
   // live limit, even though its variation editor cannot accept changes.
   const canReturn=edit.ready||(!interactive&&!edit.submitting&&source.buildStatus==='ready');
@@ -309,7 +311,7 @@ function Editor({source,transport,domains,base,title,retry,prior,notice,expanded
             <VisualProvider domains={domains} waveform={waveform} model={active&&clock?.model.revision===player.revision?clock.model:undefined}
               layout={snapshot.layout} base={base} transport={transport} notes={notes} ready={edit.ready&&!problem}>
             <PlayingSurface transport={transport} grid={grid} sampleRate={source.sampleRate} end={end}
-              edit={edit} snapshot={snapshot} held={held||!interactive}
+              edit={edit} snapshot={snapshot} held={held||(!interactive&&!recovering)}
               blocked={!!problem||!interactive} passage={passage}/>
             </VisualProvider>
           </SoloContext.Provider>:

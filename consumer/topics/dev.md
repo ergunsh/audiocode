@@ -92,12 +92,15 @@ audio** to check the authored mix through the offline renderer. It renders short
 passages as you listen, with tails cut at the end of the score. It may buffer.
 Only an explicit export writes the final WAV and checks its delivery ceiling.
 
-If a valid take exceeds a live limit, **Listen to rendered audio** appears beside
-the affected revision. The previous playable take remains available until you
-switch. While listening to a render you can seek and loop, but Canvas editing and
-temporary mix changes are unavailable. Choose **Retry live playback** to return.
-Companion also tries live playback when a new revision arrives. Check that the
-intended revision actually plays after editing.
+If the current and edited takes cannot fit in memory together, Companion
+buffers a short passage, releases the old worker and starts the edit at the
+playhead. This can briefly interrupt playback or change long effect tails.
+If the edit still exceeds a live limit, Companion identifies the selected
+revision and pauses when the old worker has already closed. Use **Undo**,
+adjust the controls or choose **Retry live playback** after freeing memory.
+**Listen to rendered audio** remains optional. While listening to a render you
+can seek and loop, but Canvas editing and temporary mix changes are unavailable.
+Companion tries live playback again when a new revision arrives.
 
 Save source/literal imports to rebuild;
 invalid saves retain the last playable revision. Runtime-computed reads need

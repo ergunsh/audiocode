@@ -210,6 +210,8 @@ function validateOpened(first: NativeFrame, projectHash: string, sampleRate: num
 
 export class NativeDevSession {
   readonly #child: ChildProcessWithoutNullStreams;
+  readonly #terminated: Promise<void>;
+  #allowance: ReturnType<typeof playbackMemory.reserve> | undefined;
   #opened: NativeSessionOpened | undefined;
   #buffer = Buffer.alloc(0);
   #stderr = "";
@@ -223,6 +225,11 @@ export class NativeDevSession {
     return this.#candidate?.reservedBytes ?? this.opened.reservedResourceBytes;
   }
 
+  canReopen(privateBytes: number): boolean {
+    return Number.isSafeInteger(privateBytes) && privateBytes >= 0 && !this.#closed
+      && !!this.#allowance && this.#allowance.refresh() >= privateBytes;
+  }
+
   #serial<T>(work: () => Promise<T>): Promise<T> {
     const result = this.#commands.then(work);
     this.#commands = result.catch(() => {});
@@ -230,8 +237,14 @@ export class NativeDevSession {
   }
 
 
-  private constructor(child: ChildProcessWithoutNullStreams) {
+  private constructor(child: ChildProcessWithoutNullStreams, allowance: ReturnType<typeof playbackMemory.reserve>) {
     this.#child = child;
+    this.#allowance = allowance;
+    this.#terminated = new Promise(resolve => child.once("close", () => {
+      this.#allowance?.release();
+      this.#allowance = undefined;
+      resolve();
+    }));
   }
 
   get opened(): NativeSessionOpened {
@@ -245,6 +258,7 @@ export class NativeDevSession {
     playbackMode: "interactive" = "interactive",
     playbackProfile: typeof INTERACTIVE_PLAYBACK_PROFILE = INTERACTIVE_PLAYBACK_PROFILE,
     playbackBudgetBytes?: number,
+    previous?: NativeDevSession,
   ): Promise<NativeDevSession> {
     if (playbackMode !== "interactive") {
       throw new AudioCodeError("INVALID_PLAYBACK_MODE", "native sessions support only Interactive playback");
@@ -260,7 +274,7 @@ export class NativeDevSession {
       encoding: "wav-f32",
       tail: "auto",
     });
-    const allowance = playbackMemory.reserve(playbackBudgetBytes);
+    const allowance = previous ? await previous.#handoff(playbackBudgetBytes) : playbackMemory.reserve(playbackBudgetBytes);
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(nativeEnginePath(), [
@@ -274,12 +288,11 @@ export class NativeDevSession {
         "--playback-profile", playbackProfile,
         "--resource-budget-bytes", String(allowance.bytes),
       ], { stdio: "pipe" });
-      child.once("close", allowance.release);
     } catch (error) {
       allowance.release();
       throw error;
     }
-    const session = new NativeDevSession(child);
+    const session = new NativeDevSession(child, allowance);
     session.#attach();
     try {
       const first = await session.#next(5_000);
@@ -655,6 +668,26 @@ export class NativeDevSession {
 
   close(): Promise<number | undefined> {
     return this.#serial(() => this.#close());
+  }
+
+  // Transfer the existing listener reservation exactly once. No process
+  // can spend it again until the previous process and all pipes have closed.
+  async #handoff(limit?: number) {
+    const allowance = this.#allowance;
+    if (!allowance || this.#closed || (limit !== undefined && (!Number.isSafeInteger(limit) || limit < allowance.bytes))) {
+      throw new AudioCodeError("NATIVE_SESSION_CLOSED", "playback lease is unavailable for transfer");
+    }
+    this.#allowance = undefined;
+    try {
+      await this.close();
+    } catch (error) {
+      this.kill();
+      await this.#terminated;
+      allowance.release();
+      throw error;
+    }
+    await this.#terminated;
+    return allowance;
   }
 
   async #close(): Promise<number | undefined> {

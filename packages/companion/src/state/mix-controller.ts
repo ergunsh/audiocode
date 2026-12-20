@@ -9,7 +9,7 @@ export function startMixController(domains:Domains,transport:Transport,identity:
   let timer:ReturnType<typeof setTimeout>|undefined;
   const view=domains.mixView;
   const schedule=(delay=50)=>{clearTimeout(timer);if(!closed)timer=setTimeout(()=>void pump(),delay);};
-  const eligible=()=>{const source=domains.authored.getSnapshot(),playback=transport.getSnapshot();return source&&playback.ready&&playback.mode==='interactive'&&playback.requestedMode==='interactive'&&playback.revision===source.revision?source:null;};
+  const eligible=()=>{const source=domains.authored.getSnapshot(),playback=transport.getSnapshot();return source&&playback.ready&&!playback.liveLimit&&playback.mode==='interactive'&&playback.requestedMode==='interactive'&&playback.revision===source.revision?source:null;};
   const acknowledge=(reply:MixReply)=>{
     const source=domains.authored.getSnapshot()!;
     domains.acknowledgeListening({session:identity.session,project:source.projectPath,listener:identity.listener,generation:reply.mixState.generation,

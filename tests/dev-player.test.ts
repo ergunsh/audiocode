@@ -1697,6 +1697,180 @@ test('a long Interactive loop replays its native take within the decoded buffer 
 });
 
 const memoryFailure = {code:"RESOURCE_LIMIT", message:"Live session exceeds the available memory", details:{reason:"session-state-limit"}};
+test("a cold handoff buffers continuous loop audio and skips superseded preparations", async () => {
+  const ui = await player({duration: 4});
+  ui.transport.setLoop({start:0,end:4});
+  void ui.transport.play(); await settle();
+  ui.complete(0); await settle(); ui.complete(1); await settle();
+  const edit = (generation:number) => ui.sendState({revision:`revision-${generation}`,generation,canvas:{}});
+  const restart = (index:number, generation:number) => ui.candidates[index]!.resolve({ok:true,
+    json:async()=>({ok:true,revision:`revision-${generation}`,generation,status:{state:"reinitialize"}})});
+  edit(2); await settle();
+  edit(3); edit(4);
+  restart(0,2);
+  await new Promise(resolve=>setTimeout(resolve,10)); await settle();
+  assert.equal(ui.candidates[1]!.body.revision,"revision-4");
+  restart(1,4); await settle();
+  for (let count=0; count<8 && !ui.requests.at(-1)!.body.applyGeneration; count++) {
+    assert.equal(ui.requests.at(-1)!.body.revision,"revision-1");
+    // Even the maximum lead would run out before all reads complete.
+    ui.context.currentTime+=.055; ui.tick(); await settle();
+    ui.complete(ui.requests.length-1); await settle();
+  }
+  const commit = ui.requests.length-1;
+  const request = ui.requests[commit]!.body;
+  assert.equal(request.applyGeneration,4);
+  const lead = request.applicationFrame/48000-ui.context.currentTime;
+  assert(lead > .2 && lead <= .35);
+  for(let i=1;i<=8;i++) { ui.context.currentTime+=.025; ui.tick(); await settle(); }
+  assert.equal(ui.requests.length,commit+1);
+  ui.complete(commit,"b",request.applicationFrame); await settle();
+  while (ui.context.currentTime < request.applicationFrame/48000+.01) {
+    ui.context.currentTime+=.025; ui.tick(); await settle();
+  }
+  assert.equal(ui.transport.getSnapshot().revision,"revision-4");
+  assert.equal(ui.transport.getSnapshot().playing,true);
+  assert.equal(ui.transport.getSnapshot().liveLimit,undefined);
+  assert(ui.starts.some(s=>Math.abs(s.when-request.applicationFrame/48000)<1e-8));
+  for (const [i,start] of ui.starts.entries()) {
+    if (i) assert(Math.abs(start.when-ui.starts[i-1]!.when-ui.starts[i-1]!.duration)<1e-8);
+  }
+  // Idle time restores the discardable reserve, never the committed lead.
+  for (let i=commit+1; i<ui.requests.length && i<=commit+7; i++) {
+    ui.complete(i,"b"); await settle();
+  }
+  const tail=ui.starts.at(-1)!;
+  assert(tail.when+tail.duration-ui.context.currentTime<=.15+1e-9);
+  const spare=ui.requests.at(-1)!.body.endSeconds-tail.when-tail.duration;
+  assert(spare>.2-1e-9 && spare<=.6+1e-9);
+  assert(ui.debug().highWater.scheduledSources<=4);
+  assert(ui.debug().highWater.pendingDemands<=1);
+  await ui.transport.destroy();
+});
+
+test("a drained queue resumes from a late old packet before committing a cold open", async () => {
+  const ui=await player({duration:4});
+  ui.transport.setLoop({start:0,end:4});
+  void ui.transport.play(); await settle();
+  ui.complete(0); await settle();
+  ui.sendState({revision:"revision-2",generation:2,canvas:{}}); await settle();
+  ui.candidates[0]!.resolve({ok:true,json:async()=>({ok:true,generation:2,status:{state:"reinitialize"}})});
+  await settle();
+  ui.context.currentTime=.1; ui.tick(); await settle();
+  assert.equal(ui.transport.currentTime(),.075);
+  ui.complete(1); await settle();
+  assert.equal(ui.starts[1]!.when,.1);
+  assert.equal(ui.starts[1]!.offset,0);
+  assert.equal(ui.requests[2]!.body.revision,"revision-1");
+  assert.equal(ui.requests[2]!.body.startSeconds,.15);
+  // Rendering a 100 ms packet in 400 ms can never grow the reserve.
+  ui.context.currentTime=.5; ui.tick(); await settle();
+  ui.complete(2); await settle();
+  assert.equal(ui.requests[3]!.body.applyGeneration,2);
+  assert.equal(ui.requests[3]!.body.applicationFrame,12000);
+  await ui.transport.destroy();
+});
+
+test("a slow Canvas replacement keeps its first packet and avoids a second native seek", async () => {
+  for (const [cold,delay,loopEnd] of [[true,.605,4], [true,.7,4], [true,.46,.5], [false,.32,4]] as const) {
+    const ui = await player({duration:4});
+    ui.sendState({canvas:{}});
+    ui.transport.setLoop({start:0,end:loopEnd});
+    void ui.transport.play(); await settle();
+    ui.complete(0); await settle();
+    // The native worker delivers 100 ms of sound in 65 ms. A second seek
+    // after a 605 ms open cost another 410 ms in the Midnight Signal trace.
+    ui.context.currentTime=.065;
+    ui.complete(1); await settle();
+    ui.sendState({revision:"revision-2",generation:2,canvas:{}}); await settle();
+    if (cold) ui.candidates[0]!.resolve({ok:true,json:async()=>({ok:true,generation:2,status:{state:"reinitialize"}})});
+    else ui.candidateReady(0,2);
+    await settle();
+    for (let count=0; count<8 && !ui.requests.at(-1)!.body.applyGeneration; count++) {
+      ui.complete(ui.requests.length-1); await settle();
+    }
+    const commit = ui.requests.length-1;
+    const frame = ui.requests[commit]!.body.applicationFrame;
+    const cut = loopEnd === .5 ? loopEnd : frame/48000;
+    assert.equal(ui.requests[commit]!.body.applyGeneration,2);
+    if (loopEnd === .5) assert.equal(frame,0);
+    assert(cut>.065+Math.min(delay,.4) && cut<=.715+1e-9);
+    const advance = async (until:number) => {
+      while(ui.context.currentTime < until) {
+        ui.context.currentTime=Math.min(until,ui.context.currentTime+.01);
+        ui.tick(); await settle();
+      }
+    };
+    await advance(.065+delay);
+    assert.equal(ui.requests.length,commit+1);
+    ui.complete(commit,"b",frame); await settle();
+    const first = ui.starts.at(-1)!;
+    assert(Math.abs(first.when-Math.max(.065+delay,cut))<1e-9);
+    assert.equal(first.offset,0);
+    const refill=ui.requests[commit+1]!.body;
+    assert.equal(refill.revision,"revision-2");
+    assert(Math.abs(refill.startSeconds-(frame/48000+(frame===0?.075:.1)))<1e-9);
+    if (delay === .605) await advance(.065+delay+.114);
+    ui.complete(commit+1,"b"); await settle();
+    await advance(first.when+first.duration);
+    const next=ui.starts[ui.starts.indexOf(first)+1]!;
+    assert(Math.abs(next.when-first.when-first.duration)<1e-9);
+    assert(ui.debug().highWater.scheduledSources<=4);
+    assert(ui.debug().highWater.pendingDemands<=1);
+    await ui.transport.destroy();
+  }
+});
+
+test("a quick Canvas edit cannot replay old frames if its entire queue drained before decode", async () => {
+  const ui=await player();
+  ui.sendState({canvas:{}});
+  ui.transport.setLoop({start:0,end:10});
+  void ui.transport.play(); await settle();
+  ui.complete(0); await settle(); ui.complete(1); await settle();
+  ui.context.currentTime=.01;
+  ui.sendState({revision:"revision-2",canvas:{}}); await settle();
+  ui.candidateReady(0,2); await settle(); ui.complete(2); await settle();
+  const cut = ui.requests[3]!.body.applicationFrame;
+  assert(cut>0 && cut<.05*48000);
+  ui.context.currentTime=.2; ui.tick(); await settle();
+  assert.equal(ui.transport.currentTime(),.15);
+  ui.complete(3,"b",cut); await settle();
+  assert.equal(ui.requests[4]!.body.startSeconds,.15);
+  await ui.transport.destroy();
+});
+
+test("a retired worker that cannot reopen holds the clock and retries the new revision live", async () => {
+  const ui=await player({duration:4});
+  void ui.transport.play(); await settle();
+  ui.complete(0); await settle(); ui.complete(1); await settle();
+  ui.context.currentTime=.05;
+  ui.transport.pause();
+  ui.sendState({revision:"revision-2",generation:2}); await settle();
+  ui.candidates[0]!.resolve({ok:true,json:async()=>({ok:true,generation:2,status:{state:"reinitialize"}})});
+  await settle();
+  const commit=ui.requests.at(-1)!;
+  assert.equal(commit.body.applicationFrame,2400);
+  commit.resolve({ok:false,json:async()=>({error:memoryFailure})}); await settle();
+  ui.candidates[1]!.resolve({ok:false,json:async()=>({error:{code:"NATIVE_SESSION_NOT_READY"}})});
+  await settle();
+  const held=ui.transport.getSnapshot();
+  assert.equal(held.playing,false);
+  assert.equal(held.liveLimit,memoryFailure.message);
+  assert.equal(held.takeId,null);
+  const starts=ui.starts.length;
+  void ui.transport.retryLive(); await settle();
+  const retry=ui.requests.at(-1)!;
+  assert.equal(retry.body.revision,"revision-2");
+  assert.equal(retry.body.startSeconds,held.position);
+  assert.equal(retry.body.playbackMode,"interactive");
+  assert.equal(ui.starts.length,starts);
+  ui.complete(ui.requests.length-1,"b"); await settle();
+  assert.equal(ui.transport.getSnapshot().liveLimit,undefined);
+  assert.equal(ui.transport.getSnapshot().revision,"revision-2");
+  assert(ui.starts.length>starts);
+  await ui.transport.destroy();
+});
+
 test("an initial live mix refusal offers offline playback and a saved edit returns to live audio", async () => {
   const ui = await player({duration:2});
   const read = ui.transport.readMix();

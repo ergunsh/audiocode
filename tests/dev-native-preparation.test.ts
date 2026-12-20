@@ -6,6 +6,162 @@ import {join} from 'node:path';
 import {arrange,audioClip,beats,bpm,bus,dB,hz,master,ms,project,registry,render,sample,sec,section,sine,standalone} from '../packages/sdk/src/index.js';
 import {build,estimate,prepareProject} from '../packages/sdk/src/runtime.js';
 import {NativeDevSession} from '../packages/sdk/src/dev/native-session.js';
+import {startDevServer} from '../packages/sdk/src/dev/server.js';
+import {darwinHeadroom, PlaybackMemory, playbackMemory} from '../packages/sdk/src/dev/playback-memory.js';
+import {delayFx, kick808, norm, s} from '../packages/sdk/src/index.js';
+
+const MiB = 1024 * 1024;
+const stats = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages inactive: 250510.
+File-backed pages: 65536.`;
+
+test('Darwin playback leases respect pressure, unknown counters and explicit caps', () => {
+  const free = 120 * MiB;
+  const pool = new PlaybackMemory(16384 * MiB, 0);
+  const available = darwinHeadroom(free, '1\n', stats);
+  assert.equal(pool.reserve(undefined, available).bytes, 128 * MiB);
+  assert.equal(pool.reserve(60 * MiB, available).bytes, 60 * MiB);
+  for (const pressure of ['2', '4', 'unknown']) assert.equal(darwinHeadroom(free, pressure, stats), free);
+  assert.equal(darwinHeadroom(free, '1', ''), free);
+  assert.equal(darwinHeadroom(free, '1', stats.replace('250510', '100')), free);
+});
+
+test('a replacement rechecks headroom without borrowing other listeners’ reservations or exceeding the cap', () => {
+  const pool = new PlaybackMemory(2048 * MiB, 0);
+  const listener = pool.reserve(80 * MiB, 60 * MiB);
+  assert.equal(listener.bytes, 30 * MiB);
+  const other = pool.reserve(64 * MiB, 512 * MiB);
+  assert.equal(listener.refresh(40 * MiB), 30 * MiB);
+  assert.equal(listener.refresh(100 * MiB), 50 * MiB);
+  assert.equal(listener.refresh(512 * MiB), 64 * MiB);
+  other.release();
+  assert.equal(listener.refresh(512 * MiB), 80 * MiB);
+  assert.equal(pool.reserve(undefined, 512 * MiB).bytes, Math.floor(176 * MiB / 3));
+  listener.release();
+  assert.equal(listener.refresh(512 * MiB), 0);
+});
+
+test('live edits can prepare beside a playing revision larger than half the free-page lease', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'audiocode-live-edits-'));
+  const pool = new PlaybackMemory(16384 * MiB, 0);
+  const lease = pool.reserve(undefined, darwinHeadroom(120 * MiB, '1', stats));
+  try {
+    const prepare = async (pitch: number) => {
+      const part = s(kick808({tune: hz(pitch)})).pattern('x*16').id('kick');
+      const arrangement = arrange(section('loop', {length: beats(4), layers: [part]}));
+      const chain = [0, 1].map(i => delayFx({time: ms(45000), feedback: norm(.2), mix: norm(.1), maxTail: ms(30000)}).id(`echo-${i}`));
+      return (await prepareProject(project({tempo: bpm(120), arrangement,
+        master: master({input: bus({id: 'main', input: arrangement, chain})}),
+        executionContext: {projectRoot: root}}))).prepared;
+    };
+    const base = await prepare(45), middle = await prepare(50), latest = await prepare(55);
+    const live = await NativeDevSession.open(base, 48000, 'interactive', undefined, lease.bytes);
+    try {
+      assert.ok(live.reservedResourceBytes > 30 * MiB);
+      await live.advanceFrames(0, 3600);
+      await live.prepareRevision(middle, 1);
+      await live.prepareRevision(latest, 2);
+      await assert.rejects(live.candidateStatus(1), {code: 'STALE_REVISION'});
+      let cursor = 3600;
+      for (const [generation, target] of [[2, latest], [3, base]] as const) {
+        if (generation === 3) await live.prepareRevision(target, generation);
+        const deadline = Date.now() + 5000;
+        let status = await live.candidateStatus(generation);
+        while (status.state === 'preparing' && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          status = await live.candidateStatus(generation);
+        }
+        assert.equal(status.state, 'ready', JSON.stringify(status));
+        assert.equal((await live.applyRevision(generation)).applicationFrame, cursor);
+        assert.equal(live.opened.projectHash, target.projectHash);
+        const packet = await live.advanceFrames(cursor, cursor + 3600);
+        assert.ok(packet.bytes.subarray(44).some(byte => byte !== 0));
+        cursor += 3600;
+      }
+    } finally { await live.close(); }
+  } finally { lease.release(); await rm(root, {recursive: true, force: true}); }
+});
+
+test('one live reservation can serially replace successive revisions and preserve mix, seek and PCM', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'audiocode-serial-edits-'));
+  const projectPath = join(root, 'song.ts');
+  const sdk = new URL('../packages/sdk/src/index.js', import.meta.url).href;
+  const save = (pitch: number) => writeFile(projectPath, `
+    import {arrange,beats,bpm,bus,delayFx,hz,kick808,master,ms,norm,project,s,section} from ${JSON.stringify(sdk)};
+    const part = s(kick808({tune:hz(${pitch})})).pattern('x*16').id('part');
+    const arrangement = arrange(section('loop', {length:beats(8),layers:[part]}));
+    const chain = [delayFx({time:ms(45000),feedback:norm(.2),mix:norm(.1),maxTail:ms(30000)})];
+    export default project({tempo:bpm(120),arrangement,master:master({input:bus({id:'main',input:arrangement,chain})})});
+  `);
+  await save(45);
+  const budget = 32 * MiB;
+  const reservations = t.mock.method(playbackMemory, 'reserve');
+  const server = await startDevServer({projectPath, open:false, playbackBudgetBytes:budget});
+  t.after(async () => { await server.close(); await rm(root,{recursive:true,force:true}); });
+  const headers = {Origin:server.url, 'Content-Type':'application/json', Cookie:''};
+  const auth = await fetch(server.url + '/api/bootstrap', {method:'POST', headers,
+    body:JSON.stringify({capability:new URL(server.browserUrl).hash.slice(11)})});
+  headers.Cookie = auth.headers.get('set-cookie')!.split(';')[0]!;
+  const call = async (path:string, body?:object):Promise<any> => {
+    const response = await fetch(server.url + path, {headers,
+      ...(body && {method:'POST', body:JSON.stringify({clientId:'listener', ...body})})});
+    return response.json();
+  };
+  const until = async (read:()=>Promise<any>, ready:(value:any)=>boolean) => {
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      const value = await read();
+      if (ready(value)) return value;
+      assert(Date.now() < deadline, JSON.stringify(value));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  const state = async () => (await call('/api/state')).state;
+  const audio = (revision:string, applyGeneration?:number) => call('/api/excerpts', {
+    revision, startSeconds:.5, playbackMode:'interactive', playbackProfile:'interactive-audition-v3',
+    ...(applyGeneration && {applyGeneration, applicationFrame:24000}),
+  });
+  const initial = await state();
+  const adjustments = [{kind:'bus',id:'main',trimDb:-3,mute:false,solo:false}];
+  const mix = await call('/api/mix', {action:'apply', revision:initial.revision, projectHash:initial.projectHash,
+    expectedGeneration:0, adjustments});
+  assert.equal(mix.ok,true,JSON.stringify(mix));
+  const first = await audio(initial.revision);
+  assert.equal(reservations.mock.callCount(),1);
+  const releases = t.mock.method(reservations.mock.calls[0]!.result!, 'release');
+  let prior = first;
+  for (const pitch of [55, 60, 45]) {
+    await save(pitch);
+    const next = await until(state, s => s.buildStatus === 'ready' && s.revision !== prior.revision);
+    const candidate = (action:string) => call('/api/candidate', {revision:next.revision, action});
+    await candidate('prepare');
+    const reply = await until(() => candidate('status'), r => r.status?.state !== 'preparing');
+    assert.equal(reply.status.state,'reinitialize',JSON.stringify(reply));
+    // Permission to retire is scoped to the exact candidate. A stale
+    // request must leave the old owner usable.
+    assert.equal((await audio(next.revision,reply.generation+1)).error.code,'STALE_REVISION');
+    assert.equal((await audio(prior.revision)).excerpt.contentHash,prior.excerpt.contentHash);
+    const applied = await audio(next.revision,reply.generation);
+    assert.equal(applied.ok,true,JSON.stringify(applied));
+    const receipt = applied.revisionApplication;
+    assert.equal(receipt.session.projectHash,next.projectHash);
+    assert.equal(receipt.applicationFrame,24000);
+    assert.equal(receipt.session.takeId,applied.excerpt.takeId);
+    assert.equal(receipt.initialization.warmupFrames,12000);
+    assert.deepEqual(receipt.session.mixState.adjustments,adjustments);
+    assert(receipt.session.reservedResourceBytes > budget/2 && receipt.session.reservedResourceBytes <= budget);
+    assert.deepEqual((await candidate('status')).status.application,receipt);
+    assert.notEqual(applied.excerpt.contentHash,prior.excerpt.contentHash);
+    assert.equal(applied.excerpt.backend,'native-session');
+    prior = applied;
+  }
+  assert.equal(prior.excerpt.contentHash,first.excerpt.contentHash);
+  assert.equal(reservations.mock.callCount(),1);
+  assert.equal(releases.mock.callCount(),0);
+  assert.equal((await call('/api/release',{})).ok,true);
+  await until(async()=>releases.mock.callCount(), count=>count>0);
+  assert.equal(releases.mock.callCount(),1);
+});
 
 test('native preparation verifies independent assets with unchanged geometry, cache accounting and PCM',async()=>{
  const root=await mkdtemp(join(tmpdir(),'audiocode-native-prepare-'));
