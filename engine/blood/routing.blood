@@ -2,7 +2,7 @@ namespace audiocode
 
 // Use the same platform libm as the native Rust renderer. A one-bit
 // difference in a gain or phase changes content-addressed PCM hashes.
-pub extern service Libm {
+pub shareable extern service Libm {
     fn sinf(x: f32) -> f32 = "sinf"
     fn cosf(x: f32) -> f32 = "cosf"
     fn powf(x: f32, y: f32) -> f32 = "powf"

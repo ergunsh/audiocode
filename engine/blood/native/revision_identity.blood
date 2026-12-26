@@ -1,0 +1,126 @@
+namespace audiocode
+
+// Compatibility depends on all of the validated project except the precise
+// fields owned by a migration. Keep independent identities so that a fader
+// edit cannot accidentally authorize a change to an oscillator or sample.
+pub struct RevisionIdentity {
+    fader: str, notes: str, parameters: str = "", timeline: str = "",
+    clips: Map<str,str> = Map.new(),
+}
+priv fn dependency_map(key: str) -> bool {
+    key == "dspGraphs" || key == "assets" || key == "materializations"
+}
+priv fn collect_refs(p: J, v: J, mut seen: Set<str>, mut pending: Vec<(str,str)>) {
+    if v.string() {
+        let id = v.text()
+        let maps: [str;3] = ["dspGraphs","materializations","assets"]
+        for name in maps {
+            if !p.field(name).field(id).missing() && seen.insert("$name:$id") {
+                pending.push((name.clone(),id.clone()))
+            }
+        }
+    } else if v.array() { for entry in v.items() { collect_refs(p,entry,mut seen,mut pending) } }
+    else if v.object() { for k in v.keys() { collect_refs(p,v.field(k),mut seen,mut pending) } }
+}
+priv fn bound_references(p: J, clip: str) -> str {
+    let seen: Set<str> = Set.new()
+    let pending: Vec<(str,str)> = []
+    let values: Vec<str> = []
+    if clip != "" {
+        let data = p.field("clips").field(clip)
+        collect_refs(p,data,mut seen,mut pending)
+        values.push(digest(canonical(data)))
+    } else {
+        for k in p.keys() {
+            if k != "clips" && !dependency_map(k) { collect_refs(p,p.field(k),mut seen,mut pending) }
+        }
+    }
+    let i: u64 = 0
+    while i < pending.len() {
+        let kind = pending[i].0.clone()
+        let id = pending[i].1.clone()
+        let body = p.field(kind).field(id)
+        collect_refs(p,body,mut seen,mut pending)
+        values.push(array([quote(kind),quote(id),quote(digest(canonical(body)))]))
+        i += 1
+    }
+    values.sort()
+    digest(array(values))
+}
+
+priv fn except_fields(v: J, except: [str]) -> str {
+    let out: Vec<(str,str)> = []
+    for k in v.keys() {
+        let keep = true
+        for name in except { if k == name { keep = false } }
+        if keep { out.push((k.clone(),canonical(v.field(k)))) }
+    }
+    object(out)
+}
+priv fn masked_map(v: J, ignore: [str]) -> str {
+    let body: Vec<(str,str)> = []
+    for k in v.keys() { body.push((k.clone(),except_fields(v.field(k),ignore))) }
+    object(body)
+}
+
+priv fn revision_identity(p: J) -> RevisionIdentity {
+    let common: Vec<(str,str)> = []
+    let dependencies: Vec<(str,str)> = []
+    for key in p.keys() {
+        let item = p.field(key)
+        if key == "clips" || dependency_map(key) { dependencies.push((key.clone(),quote(digest(canonical(item))))) }
+        else if key == "buses" { common.push((key.clone(),masked_map(item,["gainDb","pan"]))) }
+        else if key == "patterns" { common.push((key.clone(),masked_map(item,["events"]))) }
+        else { common.push((key.clone(),quote(digest(canonical(item))))) }
+    }
+    let top = digest(object(common))
+    let fixed = digest(object(dependencies))
+    let notes = digest("$top:$fixed")
+    let patterns = digest(canonical(p.field("patterns")))
+    let identity = RevisionIdentity { fader:digest("$notes:$patterns"),notes }
+    if source_kind(p) == "arrangement" && p.field("clips").len() > 0 {
+        identity.timeline = digest("$top:${bound_references(p,"")}")
+        for id in p.field("clips").keys() { identity.clips.insert(id.clone(),bound_references(p,id)) }
+    }
+    identity
+}
+
+priv fn same_targets(a: Listening, b: Listening) -> bool {
+    if a.rows.len() != b.rows.len() || a.sources != b.sources { return false }
+    for i in 0..a.rows.len() {
+        if a.rows[i].key != b.rows[i].key || a.rows[i].edges.len() != b.rows[i].edges.len() { return false }
+    }
+    true
+}
+
+priv fn clip_unchanged(a: Session, b: Session, i: u64) -> bool {
+    let x = a.plan.layout.clips[i]
+    let y = b.plan.layout.clips[i]
+    if x.name != y.name || x.start != y.start || x.end != y.end || x.original != y.original { return false }
+    let old = a.identity.clips.get(x.name) ?? ""
+    let next = b.identity.clips.get(y.name) ?? ""
+    old != "" && old == next
+}
+priv fn revision_class(s: Session, next: Session, frame: u64, preview: bool) -> str {
+    if frame != s.live.cursor { return "initialize-group" }
+    if s.request.project_hash == next.request.project_hash { return "no-op" }
+    if s.request.latency != next.request.latency || !same_targets(s.live.listening,next.live.listening) { return "initialize-group" }
+    if s.identity.parameters != "" && s.identity.parameters == next.identity.parameters { return "parameters" }
+    if s.identity.fader == next.identity.fader { return "fader" }
+    if s.capability == "standalone-graph-v2" || s.plan.performance.parts.len() != next.plan.performance.parts.len() ||
+        s.plan.ghosts.parts.len() != next.plan.ghosts.parts.len() { return "initialize-group" }
+    if s.identity.notes == next.identity.notes {
+        return if preview { "initialize-group" } else { "notes" }
+    }
+    if s.identity.timeline != "" && s.identity.timeline == next.identity.timeline && s.plan.clips.len() == next.plan.clips.len() {
+        let cursor = s.live.processing
+        for i in 0..s.plan.clips.len() {
+            if clip_unchanged(s,next,i) { continue }
+            let a = s.plan.layout.clips[i]
+            let b = next.plan.layout.clips[i]
+            if (a.start < cursor && a.end > cursor) || (b.start < cursor && b.end > cursor) { return "initialize-group" }
+        }
+        return "timeline"
+    }
+    "initialize-group"
+}

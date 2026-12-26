@@ -1,0 +1,161 @@
+namespace audiocode
+
+pub const EVENT_POLICY: str = "retain-unique-bindings-retire-changed-no-retroactive-noteons-v1"
+pub struct Migration { keep: u64 = 0, retire: u64 = 0 }
+pub struct VoiceMove { index: u64, sample: Option<SampleEvent> = .None, table: u64 = 0 }
+
+priv fn same_note(p: J, part: Part, a: ScheduledNote, next: J, target: Part, b: ScheduledNote) -> bool {
+    if a.start != b.start || a.off != b.off || a.pitch != b.pitch || a.velocity != b.velocity ||
+        a.midi != b.midi || a.sample_index != b.sample_index { return false }
+    let old = p.field("patterns").field(part.id).field("events").at(a.index).field("parameters")
+    let fresh = next.field("patterns").field(target.id).field("events").at(b.index).field("parameters")
+    canonical(old) == canonical(fresh)
+}
+priv fn corresponding(p: J, part: Part, a: ScheduledNote, next: J, target: Part) -> u64 {
+    let candidate = std.u64.MAX
+    for i in 0..target.notes.len() {
+        let b = target.notes[i]
+        if b.start > a.start { break }
+        if !same_note(p,part,a,next,target,b) { continue }
+        if a.id == b.id { return i }
+        if candidate != std.u64.MAX { return std.u64.MAX }
+        candidate = i
+    }
+    if candidate != std.u64.MAX {
+        for other in part.notes {
+            if other.id != a.id && same_note(p,part,other,next,target,target.notes[candidate]) { return std.u64.MAX }
+        }
+    }
+    candidate
+}
+
+// Resolve everything that can fail against the candidate before touching the
+// active voices, including its indices into the independently prepared bank.
+priv fn voice_moves(p: J, perf: Performance, layers: [PlayingPart], next: J, target: Performance, bank: Bank,
+                    mut migration: Migration) -> Vec<Vec<VoiceMove>> fails { EngineError } {
+    let moves: Vec<Vec<VoiceMove>> = []
+    for i in 0..layers.len() {
+        let row: Vec<VoiceMove> = []
+        let part = target.parts[i]
+        if perf.parts[i].id != part.id || perf.parts[i].instrument != part.instrument {
+            fail error("INVALID_REVISION","timeline bindings differ")
+        }
+        let held: u64 = 0
+        for voice in layers[i].voices {
+            let index = corresponding(p,perf.parts[i],voice.note,next,part)
+            let slot = VoiceMove { index }
+            if index != std.u64.MAX {
+                migration.keep += 1
+                held += 1
+                if voice.program is .Sampler(_,_) {
+                    let sample = sample_for(next,part,part.notes[index],target.rate,bank)?
+                    slot.sample = .Some(sample)
+                    slot.table = bank.rates.get(table_id(sample.step,sample.sinc)) catch { _ => fail invalid("missing sample table") }
+                }
+            } else { migration.retire += 1 }
+            row.push(slot)
+        }
+        if held > part.voices { fail limit("retained voices exceed candidate pool") }
+        moves.push(row)
+    }
+    moves
+}
+priv fn retain_voices(mut old: [PlayingPart], mut layers: [PlayingPart], target: Performance,
+                      transfers: [Vec<VoiceMove>], frame: u64) {
+    for i in 0..layers.len() {
+        let _ = layers[i].position(target.parts[i],frame,false)
+        std.mem.swap(mut layers[i].voices,mut old[i].voices)
+        for j in 0..layers[i].voices.len() {
+            let action = transfers[i][j]
+            if action.index == std.u64.MAX {
+                layers[i].voices[j].note.end = 0
+            } else {
+                layers[i].voices[j].note = copy_event(target.parts[i].notes[action.index])
+                if action.sample is .Some(sample) { layers[i].voices[j].program = .Sampler(sample,action.table) }
+            }
+        }
+        layers[i].voices.retain(|voice: Sounding| -> bool { voice.note.end > frame })
+    }
+}
+priv fn adopt_timeline(mut s: Session, p: J, mut next: Session, project: J)
+    -> Migration fails { EngineError } {
+    let moves = Migration {}
+    let layers = voice_moves(p,s.plan.performance,s.live.voices.layers,project,next.plan.performance,next.bank,mut moves)?
+    let ghosts = voice_moves(p,s.plan.ghosts,s.live.voices.ghosts,project,next.plan.ghosts,next.bank,mut moves)?
+    let frame = s.live.processing.saturating_sub(s.plan.mix.source.latency)
+    retain_voices(mut s.live.voices.layers,mut next.live.voices.layers,next.plan.performance,layers,frame)
+    retain_voices(mut s.live.voices.ghosts,mut next.live.voices.ghosts,next.plan.ghosts,ghosts,frame)
+    for i in 0..s.plan.clips.len() {
+        if !clip_unchanged(s,next,i) { continue }
+        // Keep DSP history and use the new bank's player/convolution slots.
+        for j in 0..next.plan.clips[i].nodes.len() {
+            let op = next.plan.clips[i].nodes[j].op
+            if op is .Player(_) || op is .Convolve(_,_) { s.plan.clips[i].nodes[j].op = op }
+        }
+        std.mem.swap(mut next.plan.clips[i],mut s.plan.clips[i])
+    }
+    moves
+}
+
+priv fn prepare_faders(mut s: Session, mut next: Session) needs { Libm } fails { EngineError } {
+    for i in 0..s.live.mixer.buses.len() {
+        if s.live.mixer.buses[i].fader.identity == next.live.mixer.buses[i].fader.identity { continue }
+        let frame = s.live.processing.saturating_sub(s.plan.mix.steps[i].output.latency)
+        let from = s.live.mixer.buses[i].fader.at(frame,s.request.hz())?
+        next.live.mixer.buses[i].fader.start = frame
+        next.live.mixer.buses[i].fader.end = frame+(s.request.rate*3+999)/1000
+        next.live.mixer.buses[i].fader.initial = from
+    }
+}
+priv fn adopt_route(mut s: Session, mut next: Session) {
+    for i in 0..s.live.mixer.buses.len() {
+        if s.live.mixer.buses[i].fader.identity != next.live.mixer.buses[i].fader.identity {
+            std.mem.swap(mut s.live.mixer.buses[i].fader,mut next.live.mixer.buses[i].fader)
+        }
+    }
+    std.mem.swap(mut s.live.mixer,mut next.live.mixer)
+    std.mem.swap(mut s.live.listening,mut next.live.listening)
+    next.live.listening.identify(next.request.project_hash)
+    next.live.cursor = s.live.cursor
+    next.live.processing = s.live.processing
+}
+
+priv fn apply_revision(mut s: Session, p: J, mut next: Session, project: J, q: J) -> str needs { Libm } fails { EngineError } {
+    let generation = wire_index(q,"generation")?
+    let cursor = s.live.cursor
+    let at = if q.field("applicationFrame").empty() { cursor } else { wire_index(q,"applicationFrame")? }
+    if s.request.rate != next.request.rate || s.profile != next.profile { fail error("INVALID_REVISION","playback profile differs") }
+    if at >= next.request.stop() && s.request.project_hash != next.request.project_hash { fail bad_range() }
+    let preview = q.field("previewNotes").flag()
+    let kind = revision_class(s,next,at,preview)
+    let removed = "[]"
+    let moves = Migration {}
+    if kind != "no-op" {
+        if kind == "initialize-group" {
+            let old = s.live.listening
+            if old.generation > 0 {
+                let snapshot = parse_bytes(old.adjustments)?
+                removed = next.live.listening.configure(next.plan.mix,next.request.project_hash,old.generation,
+                    root(snapshot),old.graph,true,0,0)?
+            }
+            let history = if preview && q.field("responsiveCanvas").flag() { s.request.rate*32/1000 } else { s.request.rate/4 }
+            next.live.seek(project,next.request,mut next.plan,next.bank,at,history)?
+        } else {
+            prepare_faders(mut s,mut next)?
+            if kind == "notes" || kind == "timeline" {
+                moves = adopt_timeline(mut s,p,mut next,project)?
+            } else {
+                std.mem.swap(mut next.live.voices,mut s.live.voices)
+                std.mem.swap(mut next.plan.graph,mut s.plan.graph)
+                std.mem.swap(mut next.plan.clips,mut s.plan.clips)
+            }
+            adopt_route(mut s,mut next)
+        }
+        next.live.take = digest("apply-revision:${s.live.take}:${next.request.project_hash}:${next.live.listening.hash}:$generation:$cursor:$at:$kind:${next.live.initialization}")
+        std.mem.swap(mut s,mut next)
+    } else { s.live.initialization = "null" }
+    object([("classification",quote(kind)),("generation","$generation"),("applicationFrame","$at"),("session",s.opened(0)),
+        ("mixState",s.live.listening.state()),("removedMixTargets",removed),("previousCursorFrame","$cursor"),
+        ("transportRebased","${at != cursor}"),("retainedVoices","${moves.keep}"),("retiredVoices","${moves.retire}"),
+        ("eventPolicy",quote(EVENT_POLICY)),("initialization",s.live.initialization.clone())])
+}

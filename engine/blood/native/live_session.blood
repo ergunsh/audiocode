@@ -16,7 +16,8 @@ pub fn LiveReservation.check_budget(mem: LiveReservation, active: u64) fails { E
     if requested > mem.budget {
         fail EngineError { code:"RESOURCE_LIMIT",message:"Interactive session exceeds the listener memory budget",
             details:object([("reason",quote("session-state-limit")),("limitBytes","${mem.budget}"),
-                ("requestedBytes","$requested"),("activeBytes","$active"),("completeStateBytesBound","${mem.state}"),
+                ("requestedBytes","$requested"),("activeBytes","$active"),("preparingBytes","${mem.private_bytes()}"),
+                ("completeStateBytesBound","${mem.state}"),
                 ("preparationBytesBound","${mem.preparation}"),("pendingPcmBytesBound","${mem.pending}")]) }
     }
 }
@@ -50,11 +51,11 @@ priv fn reserve_performance(p: J, perf: Performance, mut mem: LiveReservation) {
 }
 
 pub struct Session {
-    ir: Vec<u8>, request: Request, plan: RenderPlan, bank: Bank, live: Playback,
+    ir: Vec<u8>, identity: RevisionIdentity, request: Request, plan: RenderPlan, bank: Bank, live: Playback,
     engine: str, profile: str, capability: str, mem: LiveReservation,
 }
 priv fn session_open(ir: str, options: str, target: str, artifact: str, profile: str, budget: u64, active: u64)
-    -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    -> Session needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let mem = LiveReservation { budget }
     let bytes = read_file(ir)?
     mem.preparation = bytes.len() * 5 + 65536
@@ -109,7 +110,7 @@ priv fn session_open(ir: str, options: str, target: str, artifact: str, profile:
         ("kind",quote("dev-playback-profile")),("playbackMode",quote("interactive")),("version",quote("1"))]))
     let take = digest("interactive-reset-v3:${r.project_hash}:$identity:${r.rate}:${o.field("seed").int()}:initialize")
     let live = Playback { voices,mixer,listening:listen,take }
-    Session { ir:bytes,request:r,plan,bank,live,engine,profile:identity,capability,mem }
+    Session { identity:revision_identity(p),ir:bytes,request:r,plan,bank,live,engine,profile:identity,capability,mem }
 }
 
 pub fn Session.max_advance(s: Session, start: u64) -> u64 {
@@ -122,7 +123,8 @@ pub fn Session.common(s: Session) -> Vec<(str,str)> {
         ("sourceDurationFrames","${r.frames}"),("durationFrames","${r.stop()}"),("cursorFrame","${s.live.cursor}"),
         ("profileHash",quote(s.profile)),("engineProfileHash",quote(s.engine))]
 }
-pub fn Session.opened(s: Session, active: u64) -> str {
+pub fn Session.opened(s: Session, active: u64) -> str { s.opened_with(active,0,0) }
+pub fn Session.opened_with(s: Session, active: u64, pcm: u64, kernels: u64) -> str {
     let fields = s.common()
     let mem = s.mem
     let r = s.request
@@ -132,8 +134,8 @@ pub fn Session.opened(s: Session, active: u64) -> str {
         ("routeLatencyFrames","${r.latency}"),("routeTailFrames","${r.tail}"),
         ("effectStateBytesBound","${s.live.mixer.state}"),("completeStateBytesBound","${mem.state}"),
         ("effectWorkspaceBytesBound","${s.live.mixer.workspace}"),("preparationBytesBound","${mem.preparation}"),
-        ("pendingPcmBytesBound","${mem.pending}"),("preparedPcmBytes","${mem.pcm}"),("preparedKernelBytes","${mem.kernels}"),
-        ("resourceBudgetBytes","${mem.budget}"),("reservedResourceBytes","${active+mem.total()}")]
+        ("pendingPcmBytesBound","${mem.pending}"),("preparedPcmBytes","${mem.pcm+pcm}"),("preparedKernelBytes","${mem.kernels+kernels}"),
+        ("resourceBudgetBytes","${mem.budget}"),("reservedResourceBytes","${active+mem.total()+pcm+kernels}")]
     for pair in extra { fields.push((pair.0.clone(),pair.1.clone())) }
     object(fields)
 }

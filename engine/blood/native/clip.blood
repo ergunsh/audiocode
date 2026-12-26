@@ -1,6 +1,6 @@
 namespace audiocode
 
-pub extern service NativeStretch {
+pub shareable extern service NativeStretch {
     fn process(left: [f32], right: [f32], mut out_left: [f32], mut out_right: [f32],
                channels: i32, rate: i32, preview: i32) -> i32 = "ac_native_stretch"
 }

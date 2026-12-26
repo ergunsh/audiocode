@@ -1,0 +1,85 @@
+namespace audiocode
+
+// One preparation owner, one waiting revision. Replacing a request drops
+// its abandoned response. The audio thread only polls completed owners.
+pub struct Prepare {
+    generation: u64, hash: str, ir: str, options: str, target: str,
+    artifact: str, profile: str, budget: u64, active: u64,
+}
+pub enum Candidate { Empty, Ready(Session), Failed(EngineError) }
+pub struct Prepared { generation: u64, value: Candidate }
+pub struct Revisions {
+    latest: u64 = 0, pending: Candidate = .Empty, artifact: str, profile: str, parallel: bool,
+}
+priv fn stale_revision() -> EngineError { error("STALE_REVISION","candidate was superseded") }
+priv fn prepare_job(job: Prepare) -> Prepared needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } {
+    let result = try { session_open(job.ir,job.options,job.target,job.artifact,job.profile,job.budget,job.active)? }
+    let value: Candidate = match move result {
+        .Ok(session) => {
+            if session.request.project_hash == job.hash { Candidate.Ready(session) }
+            else { Candidate.Failed(error("INVALID_REVISION","revision hash does not match the validated IR")) }
+        },
+        .Err(e) => .Failed(e),
+    }
+    Prepared { generation:job.generation,value }
+}
+
+priv fn prepare_worker(inbox: std.sync.Channel<Prepare>, results: std.sync.Channel<Prepared>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } {
+    loop {
+        let job = inbox.recv() catch { _ => return }
+        if inbox.is_closed() { return }
+        let item = prepare_job(job)
+        if inbox.len() > 0 { continue }
+        let _ = results.try_recv()
+        let _ = results.try_send(item)
+    }
+}
+pub fn Revisions.poll(mut state: Revisions, results: std.sync.Channel<Prepared>) {
+    let output = results.try_recv()
+    match move output {
+        .Ok(result) => { if result.generation == state.latest { state.pending = result.value } },
+        .Err(_) => {},
+    }
+}
+pub fn Revisions.queue(mut state: Revisions, session: Session, q: J, inbox: std.sync.Channel<Prepare>,
+                       results: std.sync.Channel<Prepared>) -> Packet needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    let generation = wire_index(q,"generation")?
+    if generation <= state.latest { fail stale_revision() }
+    let job = Prepare { generation,hash:q.s("projectHash"),ir:q.s("ir"),options:q.s("options"),target:q.s("target"),
+        artifact:state.artifact.clone(),profile:state.profile.clone(),budget:session.mem.budget,active:session.mem.total() }
+    state.latest = generation
+    state.pending = .Empty
+    if state.parallel {
+        let _ = results.try_recv()
+        let _ = inbox.try_recv()
+        if inbox.try_send(job) is .Err(_) { fail limit("revision preparation queue is closed") }
+    } else {
+        let item = prepare_job(job)
+        state.pending = item.value
+    }
+    reply(q.s("requestId"),"revision-queued",[("generation","$generation")])
+}
+
+pub fn Revisions.status(state: Revisions, s: Session, q: J) -> Packet fails { EngineError } {
+    if wire_index(q,"generation")? != state.latest { fail stale_revision() }
+    let status = match state.pending {
+        .Empty => object([("state",quote("preparing"))]),
+        .Ready(next) => object([("state",quote("ready")),("candidate",next.opened_with(s.mem.private_bytes(),s.mem.pcm,s.mem.kernels))]),
+        .Failed(e) => object([("state",quote("failed")),("error",wire_error(e))]),
+    }
+    reply(q.s("requestId"),"candidate-status",[("status",status)])
+}
+pub fn Revisions.apply(mut state: Revisions, mut s: Session, p: J, q: J) -> Packet needs { Libm } fails { EngineError } {
+    if wire_index(q,"generation")? != state.latest { fail stale_revision() }
+    let candidate = std.mem.replace(mut state.pending,.Empty)
+    match move candidate {
+        .Ready(next) => {
+            let doc = std.json.Doc.new()
+            doc.parse_bytes_into(next.ir) catch { _ => fail invalid("invalid project") }
+            let receipt = apply_revision(mut s,p,mut next,root(doc),q)?
+            reply(q.s("requestId"),"revision-applied",[("applied",receipt)])
+        },
+        .Failed(e) => fail e,
+        .Empty => fail error("REVISION_NOT_READY","the revision is not ready for activation"),
+    }
+}

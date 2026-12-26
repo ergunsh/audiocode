@@ -147,27 +147,71 @@ priv fn session_budget(c: Command) -> u64 fails { EngineError } {
 }
 
 priv fn session_loop(c: Command)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let profile = engine_profile(build_digest()?)
     let budget = session_budget(c) catch { e => { wire_write(session_error("",e))?; return } }
     let session = session_open(c.arg("--ir")?,c.arg("--options")?,c.arg("--target")?,c.dir("--artifact-root")?,profile,budget,0) catch { e => { wire_write(session_error("",e))?; return } }
-    let project = std.json.Doc.new()
-    project.parse_bytes_into(session.ir) catch { _ => fail invalid("invalid project") }
     wire_write(Packet { header:session.opened(0) })?
-    loop {
-        let bytes = wire_command() catch { e => { wire_write(session_error("",e))?; return } }
-        if bytes.is_empty() { break }
-        if serve_command(mut session,root(project),bytes)? { break }
+    session_tasks(mut session,profile,c.dir("--artifact-root")?)?
+}
+
+priv fn session_tasks(mut session: Session, profile: str, artifact: str)
+    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    let inbox = std.sync.Channel.new<Prepare>(1)
+    let results = std.sync.Channel.new<Prepared>(1)
+    defer std.sync.Channel.release(move inbox)
+    defer std.sync.Channel.release(move results)
+    let state = Revisions { profile:profile.clone(),artifact:artifact.clone(),parallel:std.tasks.Tasks.width() > 1 }
+    if !state.parallel {
+        commands(mut session,mut state,inbox,results)?
+        return
+    }
+    scope {
+        let task = fork { prepare_worker(inbox,results) }
+        let status = try { commands(mut session,mut state,inbox,results)? }
+        inbox.close()
+        results.close()
+        task.join_ok()
+        match move status { .Ok(_) => {}, .Err(e) => fail e }
     }
 }
 
-priv fn serve_command(mut session: Session, p: J, bytes: [u8]) -> bool
-    needs { std.sys.Stdio,std.sys.Clock,std.sys.Env,Libm } fails { EngineError } {
+priv fn commands(mut session: Session, mut state: Revisions, inbox: std.sync.Channel<Prepare>,
+                 results: std.sync.Channel<Prepared>)
+    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    let project = std.json.Doc.new()
+    project.parse_bytes_into(session.ir) catch { _ => fail invalid("invalid project") }
+    loop {
+        let bytes = wire_command() catch { e => { wire_write(session_error("",e))?; return } }
+        if bytes.is_empty() { break }
+        let result = serve_command(mut session,root(project),bytes,mut state,inbox,results)?
+        if result == 1 { break }
+        if result == 2 { project.parse_bytes_into(session.ir) catch { _ => fail invalid("invalid revision") } }
+    }
+}
+priv fn dispatch(mut session: Session, p: J, q: J, mut state: Revisions, inbox: std.sync.Channel<Prepare>,
+                 results: std.sync.Channel<Prepared>) -> Packet
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    if q.s("protocol") != LIVE_PROTOCOL { fail error("INVALID_SESSION_PROTOCOL","native session protocol mismatch") }
+    match q.s("type") {
+        "prepare-revision" => state.queue(session,q,inbox,results)?,
+        "candidate-status" => { state.poll(results); state.status(session,q)? },
+        "apply-revision" => { state.poll(results); state.apply(mut session,p,q)? },
+        _ => session.handle(p,q)?,
+    }
+}
+priv fn serve_command(mut session: Session, p: J, bytes: [u8], mut state: Revisions, inbox: std.sync.Channel<Prepare>,
+                      results: std.sync.Channel<Prepared>) -> u64
+    needs { std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let doc = std.json.Doc.new()
-    doc.parse_bytes_into(bytes) catch { _ => fail session_frame_error() }
+    doc.parse_bytes_into(bytes) catch { _ => { wire_write(session_error("",session_frame_error()))?; return 1 } }
     let q = root(doc)
-    let packet = session.handle(p,q) catch { e => session_error(q.s("requestId"),e) }
+    let packet = dispatch(mut session,p,q,mut state,inbox,results) catch { e => {
+        wire_write(session_error(q.s("requestId"),e))?
+        return 0
+    } }
     wire_write(packet)?
-    if q.s("type") == "close" { return true }
-    false
+    if q.s("type") == "close" { return 1 }
+    if q.s("type") == "apply-revision" { return 2 }
+    0
 }
