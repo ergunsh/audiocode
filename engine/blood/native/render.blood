@@ -141,7 +141,14 @@ priv fn bind_render(p: J, r: Request, mut bank: Bank, mut source: RenderPlan, mu
         fail error("INVALID_RENDER_TARGET","unknown arrangement target: ${r.target}")
     }
     prepare_clips(p,r.rate,mut bank,mut cache)?
-    source.graph.bind_players(bank)?
+    if source.graph.deferred_convolution {
+        // A convolution does not change latency. Its input length does
+        // change downstream support, so bind the whole plan before DSP.
+        let ctx = Binding { rate:r.hz(),seed:r.seed }
+        source.graph = compile_graph(p.field("dspGraphs").field(r.graph_id),r.node,ctx,bank,r.frames)?
+        let timing = Timing { latency:source.graph.latency,tail:source.graph.tail }
+        source.mix = mixer(p,r,source.clock,timing)?
+    } else { source.graph.bind_players(bank)? }
     for i in 0..source.clips.len() { source.clips[i].bind_players(bank)? }
 }
 

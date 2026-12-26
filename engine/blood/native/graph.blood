@@ -34,7 +34,7 @@ pub fn Bank.player(bank: Bank, key: str) -> Kernel fails { EngineError } {
 pub enum Kernel {
     DC(f32), Impulse, Oscillator(u32, u32), Band(u64,u64), Noise(u32), Player(SampleWindow), UnboundPlayer,
     Sum, Multiply, Scalar(f32), Decay(u64, f32), MultiplyControl, Gain, Pan(u32), Filter(u32),
-    Delay(f32, bool), Convolve(u64, f32), Shape(Drive), Align,
+    Delay(f32, bool), Convolve(u64, f32), UnboundConvolution, Shape(Drive), Align,
 }
 
 pub struct Processor {
@@ -53,7 +53,7 @@ pub struct Scratch {
 pub struct Graph {
     // During planning only the latency and support of each player are
     // needed. A miss binds its decoded sample window once before processing.
-    pending: Vec<(u64,str)> = [],
+    pending: Vec<(u64,str)> = [], deferred_convolution: bool = false,
     nodes: Vec<Processor> = [], outputs: Vec<Pcm> = [], spare: Pcm, scratch: Scratch = Scratch {},
     rate: u64, latency: u64 = 0, tail: u64 = 0, cursor: u64 = 0,
 }
@@ -163,7 +163,9 @@ priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank) -> Kernel
         },
         "sample-player" | "materialization-player" => bank.player(canonical(p))?,
         "convolve" => {
-            let slot = bank.find(canonical(p.field("impulse")))?
+            let key = canonical(p.field("impulse"))
+            if bank.planning_only && !(bank.slots.lookup(key) is .Some(_)) { return .UnboundConvolution }
+            let slot = bank.find(key)?
             let len = bank.samples[slot].frames()
             if len == 0 { fail error("INVALID_SAMPLE", "empty impulse") }
             if len > 2048 { fail limit("impulse exceeds 2048 frames") }
@@ -222,6 +224,7 @@ priv fn compile_graph(graph: J, target: str, ctx: Binding, bank: Bank, duration:
         let v = graph.field("nodes").field(slot.id)
         let op = setup_kernel(mut n, v, ctx, bank)?
         n.op = op
+        if op is .UnboundConvolution { g.deferred_convolution = true }
         if op is .UnboundPlayer { g.pending.push((g.nodes.len(),canonical(v.field("parameters")))) }
         history += n.history.frames()
         if history > 33554432 { fail limit("graph history too large") }
@@ -273,7 +276,7 @@ priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch
         .Noise(kind) => {
             let _ = noise(kind, mut n.cursor, mut n.state, mut out.left[0..frames], mut out.right[0..frames])
         },
-        .UnboundPlayer => fail invalid("estimate plan cannot render audio"),
+        .UnboundPlayer | .UnboundConvolution => fail invalid("estimate plan cannot render audio"),
         .Player(window) => {
             let num = std.num.min(frames, window.frames.saturating_sub(first))
             if num < frames { out.clear(frames) }
