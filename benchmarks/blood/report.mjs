@@ -8,6 +8,7 @@ function table(headers, rows) {
 }
 
 export function markdown({metadata: m, cases}) {
+  if (m.suite === 'live') return liveMarkdown(m, cases);
   const context = m.suite === 'routing' ?
     'The routing graph is followed by two-second chains of 24 nodes of a single type. Each chain includes the source and graph dispatch.' :
     m.suite === 'e2e' ?
@@ -44,5 +45,37 @@ Lower or higher requires the whole interval to clear ±5%. Unclear includes smal
         return x ? number(x.rust / unit) + ' / ' + number(x.blood / unit) : '—';
       })])),
     context + ' These comparisons describe this machine and these workloads. The intervals assume independent pairs and are exploratory across multiple cases.');
+  return sections.join('\n\n') + '\n';
+}
+
+function liveMarkdown(m, cases) {
+  const sections = [
+    '# AudioCode interactive playback',
+    [m.cpu, m.platform, m.arch, m.sampleRate + ' Hz stereo', m.rustc, m.bloodc,
+      'Node ' + m.node, m.revision + (m.dirty ? ' with local changes' : '')].join(' · '),
+    'Each pair launches a fresh Node SDK client per backend, loads a real score and starts an interactive master session. ' +
+    'Startup includes Node, evaluation, compilation, native preparation and the first 75 ms of verified WAV. ' +
+    'The session requests twenty subsequent 100 ms packets without pacing, saves and applies a gain change, then seeks to 550 ms. ' +
+    'Edit and seek each include the following 100 ms of audio. The tests stop at the SDK boundary, before browser and device buffering.',
+    [m.warmups + ' warm-up pairs', m.pairs + ' measured pairs', 'balanced AB/BA order'].join(' · ') + '. ' +
+    'Every run matched all 23 WAV hashes, packet boundaries, project hashes and edit classifications. ' +
+    'Each row compares session medians in milliseconds. Changes are medians of paired Blood / Rust ratios minus one. ' +
+    'Brackets give pointwise intervals of at least 95% for the median. Lower or higher requires the whole interval to clear ±5%.',
+  ];
+  for (const [title, key] of [['Startup to first audio', 'firstAudioMs'], ['Session open', 'openMs'],
+    ['Steady packet median', 'packetMedianMs'], ['Steady packet p95', 'packetP95Ms'],
+    ['Save to revised audio', 'editToAudioMs'], ['Seek to audio', 'seekToAudioMs'],
+    ['Full client lifetime', 'elapsedMs']]) {
+    sections.push('## ' + title, table(['Workload', 'Rust ms', 'Blood ms', 'Paired change [interval]'],
+      cases.map(c => {
+        const x = c.summary[key];
+        return [c.name, number(x.rust), number(x.blood), delta(x)];
+      })));
+  }
+  const overruns = (row, side) => row.samples.flatMap(pair => pair[side].packetTimesMs).filter(v => v > 100).length;
+  sections.push('## Steady packets exceeding 100 ms',
+    table(['Workload', 'Edit class', 'Packets per engine', 'Rust', 'Blood'],
+      cases.map(c => [c.name, c.signature.revision.classification, 20 * m.pairs, overruns(c, 'rust'), overruns(c, 'blood')])),
+    'Packet p95 uses nearest rank within each session. These are service times on this machine. A slow call need not cause an audible dropout if the client queued enough audio. The intervals assume independent pairs and are exploratory across multiple workloads.');
   return sections.join('\n\n') + '\n';
 }

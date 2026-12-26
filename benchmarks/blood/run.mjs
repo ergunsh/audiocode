@@ -7,7 +7,7 @@ import {parseArgs} from 'node:util';
 import {hash} from '../../scripts/production-capture.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
 import {enginePair, verifyArtifacts} from '../../scripts/engine-pair.mjs';
-import {projectFiles, copyProject, projects, cliRequest} from './projects.mjs';
+import {projectFiles, copyProject, projects, liveProjects, cliRequest} from './projects.mjs';
 import {cases, routingCases} from './cases.mjs';
 import {checkRender, compare} from './stats.mjs';
 import {markdown} from './report.mjs';
@@ -18,7 +18,7 @@ const {values} = parseArgs({options: {
   pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
 }});
 const {suite} = values;
-assert(['pipeline', 'routing', 'e2e'].includes(suite), 'Use --suite e2e, pipeline or routing');
+assert(['pipeline', 'routing', 'e2e', 'live'].includes(suite), 'Use --suite e2e, live, pipeline or routing');
 const pairs = Number(values.pairs);
 const sampleRate = Number(values.rate);
 assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0,
@@ -36,7 +36,7 @@ await using scratch = await scratchDirectory(join(base, 'build-'));
 const engines = enginePair(scratch.path);
 const {rust, blood} = engines;
 const metadata = {
-  comparison: 'standalone', entry: suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
+  comparison: 'standalone', entry: suite === 'live' ? 'Node NativeDevSession' : suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
   date: new Date().toISOString(), revision: command('git', 'rev-parse', 'HEAD'),
   dirty: Boolean(command('git', 'status', '--porcelain')),
   rust: rust.sha256, blood: blood.sha256, rustc: command('rustc', '--version'),
@@ -48,7 +48,7 @@ const metadata = {
 const importImpulse = (bin, file, root) => JSON.parse(command(bin, 'import', '--source', file,
   '--as', 'bench/ir', '--project-root', root, '--artifact-root', root));
 
-const all = suite === 'e2e' ? projects() : suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
+const all = suite === 'live' ? liveProjects() : suite === 'e2e' ? projects() : suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
 const scenarios = all.filter(item => !values.case || item.name === values.case);
 assert(scenarios.length, 'Unknown benchmark case for this suite');
 const rows = new Map();
@@ -65,8 +65,23 @@ for (const item of scenarios) {
   for (const hit of item.hit ? [false, true] : [false]) {
     const name = item.name + (hit ? '-hit' : '');
     rows.set(name, {name, hit, settings: item.settings, input: item.source ?
-      {source: item.source, files: item.files} : {irHash: hash(item.ir)}, work: {}, samples: []});
+      {source: item.source, files: item.files, edit: item.edit} : {irHash: hash(item.ir)}, work: {}, samples: []});
   }
+}
+
+function live(item, side, {path, env}) {
+  const args = ['benchmarks/blood/live.mjs', path, String(sampleRate), ...item.edit];
+  const start = process.hrtime.bigint();
+  const stdout = execFileSync(process.execPath, [...args, String(start)], {...renderOptions, env});
+  const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
+  const {signature, metrics, packetTimesMs} = JSON.parse(stdout);
+  assert.equal(signature.packets.length, 23);
+  assert.equal(packetTimesMs.length, 20);
+  assert(packetTimesMs.every(ms => Number.isFinite(ms) && ms > 0));
+  const row = rows.get(item.name);
+  row.signature ??= signature;
+  assert.deepEqual(signature, row.signature, 'Playback changed for ' + row.name + ' (' + side + ')');
+  return {...metrics, elapsedMs, packetTimesMs};
 }
 
 function render(item, side, job, hit) {
@@ -118,14 +133,15 @@ for (let round = -warmups; round < pairs; round++) {
     }
     for (const hit of item.hit ? [false, true] : [false]) {
       const pair = {first: order[0]};
-      for (const side of order) pair[side] = render(item, side, jobs[side], hit);
+      for (const side of order) pair[side] = suite === 'live' ? live(item, side, jobs[side]) : render(item, side, jobs[side], hit);
       if (round >= 0) rows.get(item.name + (hit ? '-hit' : '')).samples.push(pair);
     }
   }
   console.log(round < 0 ? 'Warm-up complete' : `Pair ${round + 1}/${pairs} complete`);
 }
 for (const row of rows.values()) {
-  row.summary = Object.fromEntries(Object.keys(row.samples[0].rust).map(key => [key, compare(row.samples, key)]));
+  row.summary = Object.fromEntries(Object.keys(row.samples[0].rust)
+    .filter(key => key !== 'packetTimesMs').map(key => [key, compare(row.samples, key)]));
 }
 const report = {metadata, cases: [...rows.values()]};
 const output = mkdtempSync(join(base, 'run-'));

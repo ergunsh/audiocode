@@ -36,7 +36,7 @@ td:last-child{font-size:13px}
 #scale div{display:flex;justify-content:space-between}footer{font-size:12px;overflow-wrap:anywhere}
 @media(max-width:600px){body{padding:24px 12px}select{font-size:12px;padding-right:4px}td,th{padding:9px 7px}}
 </style>
-<header>AUDIOCODE / NATIVE RENDER BENCHMARK</header>
+<header>AUDIOCODE / RENDER BENCHMARKS</header>
 <h1>Rust vs Blood</h1>
 <p>Negative changes favor Blood. Each dot shows the median paired change. Lines show confidence intervals of at least 95%.</p>
 <nav><label>Run<select id="runs"></select></label><label>Metric<select id="metrics"></select></label></nav>
@@ -55,12 +55,23 @@ function mount(data) {
   const metrics = find('#metrics');
   data.forEach((item, index) => runs.add(new Option(item.label, index)));
   const names = {
+    firstAudioMs: 'Startup to first audio', packetMedianMs: 'Median packet', packetP95Ms: '95th percentile packet',
+    editToAudioMs: 'Save to first revised packet', seekToAudioMs: 'Seek to first packet', openMs: 'Session open',
     elapsedMs: 'Elapsed time', dspMs: 'DSP elapsed time', dspCpuMs: 'DSP CPU time',
     processCpuMs: 'Process CPU time', commandSetupMs: 'Command setup',
     planningAndCacheMs: 'Planning and cache', measurementAndEncodingMs: 'Measurement and encoding',
     publicationMs: 'Publication', peakRssBytes: 'Peak resident memory',
   };
-  for (const [key, name] of Object.entries(names)) metrics.add(new Option(name, key));
+  function selectRun() {
+    const current = metrics.value;
+    metrics.replaceChildren();
+    for (const [key, name] of Object.entries(names)) {
+      if (data[runs.selectedIndex].rows.some(row => row.summary[key]?.interval)) {
+        metrics.add(new Option(name, key, false, current === key));
+      }
+    }
+    draw();
+  }
   const pct = n => (n > 0 ? '+' : '') + n.toFixed(1) + '%';
   function draw() {
     const run = data[runs.selectedIndex];
@@ -106,6 +117,7 @@ function mount(data) {
       tr.insertCell().textContent = `${pct(x.interval.low)} to ${pct(x.interval.high)}`;
     }
   }
-  runs.onchange = metrics.onchange = draw;
-  draw();
+  runs.onchange = selectRun;
+  metrics.onchange = draw;
+  selectRun();
 }

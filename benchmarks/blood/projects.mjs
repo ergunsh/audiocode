@@ -55,3 +55,14 @@ export function cliRequest(item, score) {
   return [cli, 'render', 'master', score, '--range', range, '--quality', quality, '--intent', intent,
     '--seed', String(seed), '--sample-rate', String(sampleRate), '--encoding', encoding, '--tail', tail, '--json'];
 }
+
+export function liveProjects() {
+  const edits = [
+    ['live-tune', 'v0.2-tune.ts', 'dB(-8)', 'dB(-12)'],
+    ['live-routing', 'v0.3-routing.ts', 'gain: dB(-2)', 'gain: dB(-5)'],
+    ['live-glasshouse', 'glasshouse/song.ts', 'dB(-11)', 'dB(-14)'],
+    ['live-double-take', 'double-take/song.ts', 'gain:dB(-6)', 'gain:dB(-9)'],
+  ];
+  return edits.map(([name, source, before, after]) => ({name, source, edit: [before, after],
+    options: {tail: 'auto', playbackMode: 'interactive'}}));
+}
