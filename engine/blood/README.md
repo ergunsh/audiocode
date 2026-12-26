@@ -124,12 +124,15 @@ AUDIOCODE_BACKEND=blood npm run test:web
 `npm run test:engine:blood` runs the Blood unit tests. `npm run test:parity`
 compares valid and invalid builds, estimates, uncached native samples, WAV
 files, measurements, cache repair and live packets. The `--full` gate adds
-44.1 kHz rendering, a 96 kHz range, final export and analysis with independently
-hashed tap payloads. It checks all six [analysis queries](../../scripts/verify-analysis-queries.mjs),
-including the inputs and the stored report for each query. It also tests buses, aliases and individual source
-nodes, including invalid arrangement outputs. Editor pages, continuous
-playback and seeks are checked separately, with playback at all three
-sample rates. The [wire tests](../../scripts/verify-blood-errors.mjs)
+44.1 kHz rendering, a 96 kHz range, final export and analyses with both
+truncated and automatic tails. The gate hashes each analysis tap independently
+and checks the inputs and stored report for all six
+[analysis queries](../../scripts/verify-analysis-queries.mjs). It also
+tests buses, aliases and individual source nodes, including invalid
+arrangement outputs. Separate checks cover editor pages, seeks and full
+playback through the last effect tail. Live tests verify every packet at
+all three sample rates and vary packet sizes across DSP block boundaries.
+The [wire tests](../../scripts/verify-blood-errors.mjs)
 vary required and optional fields, types, nulls and unknown keys in actual
 project records. They check the result or error code, including legal
 omissions. Some IR fixtures intentionally omit sample assets. The gate

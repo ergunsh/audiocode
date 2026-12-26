@@ -34,6 +34,9 @@ if (full) profiles.push(
     range: { kind: 'time-range', start: seconds(0.00213), end: seconds(0.069241) } },
   { ...instructions, quality: 'final', intent: 'export', encoding: 'wav-pcm24', seed: 722, tail: 'auto' },
   { ...instructions, quality: 'final', intent: 'analysis', seed: 20 },
+  // Exercise decay after an upstream effect ends. Analysis intentionally
+  // uses whole buffers instead of the native preview's checkpoint racks.
+  { ...instructions, quality: 'final', intent: 'analysis', seed: 20, tail: 'auto' },
 );
 function invoke(side, args, input) {
   const r = spawnSync(engines[side].bin, args, { input, encoding: 'utf8', maxBuffer: 16 << 20, timeout: 90000,

@@ -132,19 +132,15 @@ priv fn process_chain(p: J, chain: J, ctx: Binding, clock: MusicalClock, frames:
     -> Timing needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let t = input
     let process = audio.frames() > 0
-    let finite_stages = source_kind(p) == "arrangement" && chain.len() > 1
-    for id in chain.items() {
-        let kind = p.field("effects").field(id.text()).s("type")
-        if kind != "delay" && kind != "reverb" && kind != "eq" { finite_stages = false }
-    }
     for id in chain.items() {
         let effect = p.field("effects").field(id.text())
         let kind = effect.s("type")
         match kind {
             "eq" => {
+                // A whole-buffer EQ continues to respond to zero input
+                // during the downstream tail. Only a checkpoint rack has
+                // independent, finite boundaries for all of its stages.
                 equalize(mut audio, effect, ctx, t.latency)?
-                // Finite stages in a checkpointable chain end independently.
-                if finite_stages && process { truncate_pcm(mut audio,frames + t.latency + t.tail) }
             },
             "compressor" | "limiter" => {
                 let ms = effect.f("lookahead")
