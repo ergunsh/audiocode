@@ -2,12 +2,17 @@ name: Verify AudioCode
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      blood:
+        description: 'Also run the full Blood suite and compare both renderers'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -16,11 +21,21 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - run: rustup toolchain install 1.91.1 --profile minimal
-      - run: rustup default 1.91.1
+      - id: engines
+        run: node scripts/engine-ci.mjs ${{ inputs.blood && '--blood' || '' }} >> "$GITHUB_OUTPUT"
+      - if: steps.engines.outputs.rust == 'true'
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          rustup default 1.91.1
+          cargo fetch --locked --manifest-path engine/Cargo.toml
+      - if: steps.engines.outputs.blood == 'true'
+        run: bash scripts/install-blood-ci.sh
       - run: npm ci
-      - run: cargo fetch --locked --manifest-path engine/Cargo.toml
       - if: github.event_name == 'pull_request'
         run: npm run check && npm test
       - if: github.event_name == 'workflow_dispatch'
         run: npm run test:full
+      - if: github.event_name == 'workflow_dispatch' && steps.engines.outputs.paired == 'true'
+        env:
+          AUDIOCODE_BACKEND: ${{ steps.engines.outputs.alternate }}
+        run: npm run test:full && npm run test:parity -- --full

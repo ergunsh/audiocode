@@ -15,73 +15,72 @@ permissions:
   contents: read
   actions: read
 jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    outputs:
+      hosts: ${{ steps.engines.outputs.hosts }}
+      rust: ${{ steps.engines.outputs.rust }}
+      blood: ${{ steps.engines.outputs.blood }}
+      paired: ${{ steps.engines.outputs.paired }}
+      alternate: ${{ steps.engines.outputs.alternate }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - id: engines
+        run: node scripts/engine-ci.mjs ${{ inputs.blood && '--blood' || '' }} >> "$GITHUB_OUTPUT"
   build:
+    needs: plan
+    # Stage Rust independently even after switching the SDK default.
+    env:
+      AUDIOCODE_BACKEND: ${{ needs.plan.outputs.rust == 'true' && 'rust' || 'blood' }}
     if: ${{ inputs.archive_run == '' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            target: darwin-arm64
-          - runner: macos-15-intel
-            target: darwin-x64
-          - runner: ubuntu-22.04
-            target: linux-x64
-          - runner: ubuntu-22.04-arm
-            target: linux-arm64
+        include: ${{ fromJSON(needs.plan.outputs.hosts) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ inputs.blood && 60 || 25 }}
+    timeout-minutes: ${{ needs.plan.outputs.blood == 'true' && 60 || 25 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
           cache: npm
-      - run: rustup toolchain install 1.91.1 --profile minimal
-      - run: rustup default 1.91.1
+      - if: needs.plan.outputs.rust == 'true'
+        run: rustup toolchain install 1.91.1 --profile minimal && rustup default 1.91.1
       - run: npm ci
-      - run: cargo fetch --locked --manifest-path engine/Cargo.toml
+      - if: needs.plan.outputs.rust == 'true'
+        run: cargo fetch --locked --manifest-path engine/Cargo.toml
       - name: Install pinned Blood for the optional comparison
-        if: inputs.blood && matrix.target != 'darwin-x64'
-        shell: bash
-        run: |
-          installer="$RUNNER_TEMP/install-blood.sh"
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/anomalyco/blood/f8aafa0a0107b6367426a711f2c04c5a873538fd/tools/install/install.sh -o "$installer"
-          echo "274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3  $installer" | shasum -a 256 -c -
-          sh "$installer" --version 0.0.23
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            if ! cc=$(command -v clang-19 || command -v clang-18 || command -v clang-17 || command -v clang-16); then
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends clang-16
-              cc=$(command -v clang-16)
-            fi
-            echo "BLOOD_CC=$cc" >> "$GITHUB_ENV"
-          fi
+        if: needs.plan.outputs.blood == 'true' && matrix.target != 'darwin-x64'
+        run: bash scripts/install-blood-ci.sh
       - run: npm run build:engine:blood
-        if: inputs.blood && matrix.target != 'darwin-x64'
+        if: needs.plan.outputs.paired == 'true' && matrix.target != 'darwin-x64'
       - run: npm run build
-      - name: Check both renderers before staging
-        if: inputs.blood && matrix.target != 'darwin-x64'
+      - name: Check Blood before staging
+        if: needs.plan.outputs.blood == 'true' && matrix.target != 'darwin-x64'
         run: |
           npm run test:engine:blood
           npm run test:smoke -- --blood
-          npm run test:parity -- --full
-      - name: Stage host binary
-        run: |
-          mkdir -p native/${{ matrix.target }}
-          cp engine/target/release/audio-engine native/${{ matrix.target }}/audio-engine
-      - name: Stage optional Blood executable
-        if: inputs.blood && matrix.target != 'darwin-x64'
+      - if: needs.plan.outputs.paired == 'true' && matrix.target != 'darwin-x64'
+        run: npm run test:parity -- --full
+      - run: mkdir -p native/${{ matrix.target }}
+      - if: needs.plan.outputs.rust == 'true'
+        run: cp engine/target/release/audio-engine native/${{ matrix.target }}/audio-engine
+      - name: Stage Blood executable
+        if: needs.plan.outputs.blood == 'true' && matrix.target != 'darwin-x64'
         run: cp engine/target/blood/release/audio-engine native/${{ matrix.target }}/audio-engine-blood
       - name: Cross-build Intel Blood with the macOS SDK
-        if: inputs.blood && matrix.target == 'darwin-arm64'
+        if: needs.plan.outputs.blood == 'true' && matrix.target == 'darwin-arm64'
         run: |
           npm run build:engine:blood -- --target=macos-x64
           mkdir -p native/darwin-x64
           cp engine/target/blood/macos-x64/release/audio-engine native/darwin-x64/audio-engine-blood
       - run: npm run check:docs && npm run test:compile
-      - run: cargo test --manifest-path engine/crates/stretch/Cargo.toml --offline
+      - if: needs.plan.outputs.rust == 'true'
+        run: cargo test --manifest-path engine/crates/stretch/Cargo.toml --offline
       - run: node --test dist-tests/tests/audio-smoke.test.js
       - run: npm run check:package
       - run: node scripts/verify-agent-capabilities.mjs
@@ -99,7 +98,7 @@ jobs:
           path: .audio/verification/agent-experience/*.json
           include-hidden-files: true
   assemble:
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
@@ -108,9 +107,10 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - run: rustup toolchain install 1.91.1 --profile minimal
-      - run: rustup default 1.91.1
-      - run: cargo fetch --locked --manifest-path engine/Cargo.toml
+      - if: needs.plan.outputs.rust == 'true'
+        run: rustup toolchain install 1.91.1 --profile minimal && rustup default 1.91.1
+      - if: needs.plan.outputs.rust == 'true'
+        run: cargo fetch --locked --manifest-path engine/Cargo.toml
       - run: npm ci
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -119,10 +119,8 @@ jobs:
           merge-multiple: true
       # Notice generation must see every staged engine.
       - run: npm run build:sdk
-      - run: chmod +x native/*/audio-engine
-      - if: inputs.blood
-        run: chmod +x native/*/audio-engine-blood && node scripts/check-package.mjs --all --with-blood
-      - run: node scripts/check-package.mjs --all
+      - run: chmod +x native/*/audio-engine*
+      - run: node scripts/check-package.mjs --all ${{ needs.plan.outputs.paired == 'true' && '--with-blood' || '' }}
       - run: mkdir -p .audio/releases && npm pack --pack-destination .audio/releases
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -131,14 +129,14 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
   installed:
-    needs: assemble
+    needs: [plan, assemble]
     if: ${{ always() && !cancelled() && (needs.assemble.result == 'success' || inputs.archive_run != '') }}
     strategy:
       fail-fast: false
       matrix:
         runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ inputs.blood && 40 || 10 }}
+    timeout-minutes: ${{ needs.plan.outputs.paired == 'true' && 40 || 10 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -151,13 +149,13 @@ jobs:
           run-id: ${{ inputs.archive_run || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: node scripts/verify-host-archive.mjs release/audiocode-$(node -p "require('./package.json').version").tgz
-      - name: Verify the installed opt-in engine
-        if: inputs.blood
+      - name: Verify the installed alternate engine
+        if: needs.plan.outputs.paired == 'true'
         env:
-          AUDIOCODE_BACKEND: blood
+          AUDIOCODE_BACKEND: ${{ needs.plan.outputs.alternate }}
         run: node scripts/verify-host-archive.mjs release/audiocode-$(node -p "require('./package.json').version").tgz --record release/render-reference.json
       - name: Save per-host render checks for testing after cutover
-        if: inputs.blood
+        if: needs.plan.outputs.paired == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: render-reference-${{ matrix.runner }}

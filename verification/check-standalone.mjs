@@ -67,9 +67,19 @@ const switched = original.replace('defaultBackend: EngineBackend = "rust"', 'def
 assert(switched.includes('defaultBackend: EngineBackend = "blood"'));
 await writeFile(config, switched);
 delete env.AUDIOCODE_BACKEND;
+const plan = run(process.execPath, ['scripts/engine-ci.mjs'], true);
+assert.match(plan, /^rust=false$/m);
+assert.match(plan, /^blood=true$/m);
+assert.match(plan, /^primary=blood$/m);
 run('npm', ['run', 'build']);
 if (web) run('npm', ['run', 'build:web']);
-if (full) run('npm', ['run', 'test:full']);
+if (full) {
+  run('npm', ['run', 'test:full']);
+  if (web) {
+    run(process.execPath, ['web/test.mjs']);
+    run(process.execPath, ['scripts/verify-project-panel.mjs']);
+  }
+}
 if (replay) run('npm', ['run', 'test:parity', '--', '--replay', resolve(replay)]);
 run('npm', ['run', 'check:package']);
 checkInstall();

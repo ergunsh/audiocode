@@ -19,10 +19,8 @@ const targets = process.argv.includes('--all')
   ? ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']
   : [`${process.platform}-${process.arch}`];
 const engines = [];
-const checks = targets.map(target => [target, engineBackend()]);
-if (process.argv.includes('--with-blood')) {
-  for (const target of targets) checks.push([target, 'blood']);
-}
+const backends = process.argv.includes('--with-blood') ? ['rust', 'blood'] : [engineBackend()];
+const checks = targets.flatMap(target => backends.map(backend => [target, backend]));
 for (const [target, backend] of checks) {
   const [platform, arch] = target.split('-');
   const engine = process.argv.includes('--all') ? `native/${target}/${hostEngineFile(backend)}` : packagedEnginePath('.', backend);
