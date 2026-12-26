@@ -8,7 +8,7 @@ pub struct Sounding {
     note: ScheduledNote, program: LiveProgram, envelope: Envelope, one_shot: bool, cursor: u64,
 }
 pub struct PlayingPart { next: u64 = 0, voices: Vec<Sounding> = [], longest: u64 = 0 }
-pub struct Voices { layers: Vec<PlayingPart> = [], ghosts: Vec<PlayingPart> = [] }
+pub struct Voices { origin: u64 = 0, layers: Vec<PlayingPart> = [], ghosts: Vec<PlayingPart> = [] }
 
 priv fn copy_event(n: ScheduledNote) -> ScheduledNote {
     ScheduledNote { id:n.id.clone(),index:n.index,start:n.start,off:n.off,end:n.end,slot:n.slot,pitch:n.pitch,
@@ -19,13 +19,17 @@ priv fn copy_event(n: ScheduledNote) -> ScheduledNote {
 priv fn sound_note(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64, bank: Bank, start: u64)
     -> Sounding needs { Libm } fails { EngineError } {
     let ir = p.field("dspGraphs").field(part.graph)
+    let active = copy_event(note)
+    // An indexed chase restores note age and release state. Phase and
+    // portamento restart at this note's target, with no preceding voice.
+    if start > note.start { active.glide_from = note.pitch }
     let program = LiveProgram.Idle
     if ir.field("nodes").field(part.root_id).s("type") == "voice-sample-player" {
         let event = sample_for(p,part,note,rate,bank)?
         let table = bank.rates.get(table_id(event.step,event.sinc)) catch { _ => fail invalid("sample rate not prepared") }
         program = .Sampler(event,table)
     } else {
-        let binding = note_binding(p,part,note,rate.to_f64(),seed)?
+        let binding = note_binding(p,part,active,rate.to_f64(),seed)?
         let synth = prepare_synth(p,part,binding)?
         if synth.parts.is_empty() {
             let g = compile_graph(ir,part.root_id,binding,bank,note.end)?
@@ -36,7 +40,7 @@ priv fn sound_note(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64, 
             program = .Synthesizer(synth,shape)
         }
     }
-    Sounding { note:copy_event(note),program,envelope:part.envelope,one_shot:part.one_shot,cursor:start }
+    Sounding { note:active,program,envelope:part.envelope,one_shot:part.one_shot,cursor:start }
 }
 
 priv fn synth_block(mut synth: Synth, mut shape: Shaper, note: ScheduledNote, rate: u64, first: u64,

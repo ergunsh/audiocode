@@ -36,9 +36,12 @@ priv fn live_tracks(p: J, r: Request, mut plan: RenderPlan, bank: Bank, mut voic
     work.source += count
     if timeline(p) && count > 0 {
         work.timeline += count
-        let a = first.saturating_sub(latency)
-        let b = (first+count).saturating_sub(latency)
-        let offset = latency.saturating_sub(first)
+        // Seeking resets the whole source group, including alignment
+        // buffers. Warm up from the chased note's age at the anchor and
+        // emit silence for the latency prefix of this new take.
+        let a = std.num.max(voices.origin,first.saturating_sub(latency))
+        let b = std.num.max(voices.origin,(first+count).saturating_sub(latency))
+        let offset = (voices.origin+latency).saturating_sub(first)
         live_parts(p,plan.performance,mut voices.layers,bank,mix,first,a,b,offset,mut tracks,mut sum,mut work.playable_peak)?
         live_parts(p,plan.ghosts,mut voices.ghosts,bank,mix,first,a,b,offset,mut tracks,mut sum,mut work.ghost_peak)?
         for i in 0..plan.layout.clips.len() {
@@ -111,14 +114,13 @@ priv fn live_reset(p: J, r: Request, mut plan: RenderPlan, bank: Bank, anchor: u
         plan.graph = compile_graph(g,r.node,ctx,bank,r.frames)?
         plan.graph.cursor = std.num.min(anchor,r.frames+plan.graph.tail+plan.graph.latency)
     }
-    let local = anchor.saturating_sub(plan.mix.source.latency)
     for i in 0..plan.layout.clips.len() {
         let clip = plan.layout.clips[i]
         let definition = p.field("clips").field(clip.name)
         let g = p.field("dspGraphs").field(definition.s("graph"))
         let graph = compile_graph(g,definition.s("root"),ctx,bank,clip.end-clip.start)?
         if !definition.field("adaptation").empty() { graph.nodes[0].op = bank.player(clip_key(clip.name,clip.original))? }
-        graph.cursor = std.num.min(local.saturating_sub(clip.start),clip.end-clip.start)
+        graph.cursor = std.num.min(anchor.saturating_sub(clip.start),clip.end-clip.start)
         plan.clips[i] = move graph
     }
 }
@@ -128,7 +130,8 @@ pub fn Playback.seek(mut live: Playback, p: J, r: Request, mut plan: RenderPlan,
     live.initialization = "null"
     if live.cursor == target { return }
     let anchor = target.saturating_sub(history)
-    let source = anchor.saturating_sub(plan.mix.source.latency)
+    let source = std.num.min(anchor,r.frames + plan.mix.source.latency + plan.mix.source.tail)
+    live.voices.origin = source
     let visited: u64 = 0
     for i in 0..live.voices.layers.len() {
         visited += live.voices.layers[i].position(plan.performance.parts[i],source,true)

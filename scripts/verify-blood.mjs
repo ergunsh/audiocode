@@ -6,6 +6,7 @@ import { globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scratchDirectory } from '../verification/support/workspace.mjs';
+import { verifyLivePackets } from './verify-live-packets.mjs';
 import { enginePair, sha256, verifyArtifacts } from './engine-pair.mjs';
 
 const { values } = parseArgs({ options: { full: { type: 'boolean' } } });
@@ -66,7 +67,7 @@ function audio(side, root, result) {
   return { manifest, taps, diagnostics: result.diagnostics };
 }
 
-const totals = { projects: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0 };
+const totals = { projects: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
 for (const path of fixturePaths) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
@@ -116,6 +117,8 @@ for (const path of fixturePaths) {
           verifyArtifacts(hit, side);
         }
         totals.verifiedHits++;
+        totals.livePackets += verifyLivePackets(engines, roots, path, ir.roots.master,
+          opts, options, reference.manifest.range.endFrame);
       }
     } catch (error) {
       console.error(path, options);
