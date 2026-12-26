@@ -3531,6 +3531,8 @@ test("short WAV convolution is causal, stereo, linearly mixed, tailed, transform
     render(authored, "master"),
   ]);
   const decodedKey = `decoded-asset:${assetObjectHash(impulseEntry)}`;
+  assert.ok(!inputResult.cache.misses.includes(decodedKey) && !inputResult.cache.hits.includes(decodedKey),
+    "the dry input must not decode downstream convolution assets");
   const dependentResults = [wetResult, outputResult, busResult, masterResult];
   assert.equal(dependentResults.filter((result) => result.cache.misses.includes(decodedKey)).length, 1,
     "concurrent convolution targets must converge on one decoded-asset publisher");

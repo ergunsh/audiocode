@@ -8,20 +8,34 @@ priv fn timing_inputs(p: J, r: Request, mut cache: Cache) -> Bank
     let bank = Bank { planning_only:true }
     if p.field("assets").len() == 0 { return bank }
     let graphs = p.field("dspGraphs")
-    for id in graphs.keys() {
-        let nodes = graphs.field(id).field("nodes")
-        for key in nodes.keys() {
-            let node = nodes.field(key)
-            let spec = node.field("parameters")
-            if node.s("type") == "sample-player" && source_kind(p) == "buffer" {
-                prepare_buffer(p,spec,r.rate,false,mut bank,mut cache)?
-            }
-            if node.s("type") == "convolve" {
-                prepare_buffer(p,spec.field("impulse"),r.rate,false,mut bank,mut cache)?
-            }
+    if !timeline(p) {
+        timing_graph(p,graphs.field(r.graph_id),r.node,r.rate,mut bank,mut cache)?
+    } else {
+        // Voice graphs bind only after a miss. Clips are compiled at
+        // planning time so that their latency can feed the route plan.
+        for id in p.field("clips").keys() {
+            let clip = p.field("clips").field(id)
+            timing_graph(p,graphs.field(clip.s("graph")),clip.s("root"),r.rate,mut bank,mut cache)?
         }
     }
     bank
+}
+
+priv fn timing_graph(p: J, graph: J, target: str, rate: u64, mut bank: Bank, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let nodes = graph.field("nodes")
+    // A render of an upstream node must never publish an asset used
+    // exclusively downstream, even when a sibling render is concurrent.
+    for item in plan(graph,target)? {
+        let node = nodes.field(item.id)
+        let spec = node.field("parameters")
+        if node.s("type") == "sample-player" && source_kind(p) == "buffer" {
+            prepare_buffer(p,spec,rate,false,mut bank,mut cache)?
+        }
+        if node.s("type") == "convolve" {
+            prepare_buffer(p,spec.field("impulse"),rate,false,mut bank,mut cache)?
+        }
+    }
 }
 
 priv fn inspect_sample(p: J, name: str, mut cache: Cache)
