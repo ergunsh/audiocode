@@ -1,0 +1,132 @@
+namespace audiocode
+
+// Validate each distinct template and event list once. Repeating a section
+// does not multiply the size of the pattern inventory or the release tail.
+@derive(Copy)
+pub struct TimeExtent { end: Fraction = Fraction { n:0,d:1 }, release: f64 = 0.0 }
+
+priv fn validate_sources(p: J, patterns: Map<str,PatternExtent>, sources: J, standalone: bool,
+                         mut extent: TimeExtent) fails { EngineError } {
+    check(sources.array(),"expected pattern sources")?
+    let previous = ""
+    for source in sources.items() {
+        let id = source.s("pattern")
+        let pattern = p.field("patterns").field(id)
+        let meta = patterns.get(id) catch { _ => fail invalid("unknown pattern: $id") }
+        check(id > previous && source.s("instrument") == pattern.s("instrument") && finite(source.field("gainDb")),
+            "unsorted sources or mismatched pattern binding")?
+        let duration = beat_coordinate(source.field("durationBeats"))?
+        check(duration.n > 0 && !duration.before(meta.end),"pattern exceeds source extent")?
+        if standalone {
+            check(source.len() == 4,"invalid playable source")?
+            if extent.end.before(duration) { extent.end = duration }
+        } else {
+            check(source.len() == 5 && beat_coordinate(source.field("cycleBeats"))?.n > 0,"invalid source cycle")?
+        }
+        extent.release = std.num.max(extent.release,meta.release)
+        previous = id
+    }
+}
+
+priv fn check_trigger(p: J, id: str) fails { EngineError } {
+    if p.field("patterns").field(id).s("kind") != "trigger-pattern" {
+        fail error("UNSUPPORTED_SOURCE","expected a trigger pattern as detector")
+    }
+}
+
+priv fn validate_detectors(p: J, patterns: Map<str,PatternExtent>, mut extent: TimeExtent) fails { EngineError } {
+    let ghosts: Map<str,str> = Map.new()
+    for id in p.field("buses").keys() {
+        let detector = p.field("buses").field(id).field("duck").field("source")
+        if detector.s("kind") == "placed-pattern" {
+            for name in detector.field("patterns").items() { check_trigger(p,name.text())? }
+        } else if detector.s("kind") == "ghost-pattern" {
+            let sources = detector.field("sources")
+            validate_sources(p,patterns,sources,false,mut extent)?
+            for source in sources.items() {
+                let name = source.s("pattern")
+                check_trigger(p,name)?
+                let signature = canonical(source)
+                if ghosts.lookup(name) is .Some(prior) {
+                    if signature != prior { fail error("INVALID_ROUTE","conflicting ghost definitions") }
+                } else { ghosts.insert(name,signature) }
+            }
+        }
+    }
+}
+
+priv fn arrangement_extent(p: J, patterns: Map<str,PatternExtent>, clock: MusicalClock) -> TimeExtent
+    needs { Libm } fails { EngineError } {
+    let song = p.field("arrangements").field(p.field("roots").s("arrangement"))
+    check(song.field("items").len() > 0,"empty arrangement")?
+    for id in p.field("sections").keys() {
+        let section = p.field("sections").field(id)
+        expect_fields(section,["id","lengthBeats","sources","clips","transitionIn","transitionOut"],"INVALID_IR")?
+        let length = beat_coordinate(section.field("lengthBeats"))?
+        check(section.s("id") == id && length.n > 0,"section ID or length mismatch")?
+        let prior = ""
+        for key in section.field("clips").items() {
+            let clip = p.field("clips").field(key.text())
+            check(key.text() > prior && clip.s("coordinateScope") == "section" &&
+                beat_coordinate(clip.field("timelineStart"))?.before(length),"invalid section clip")?
+            prior = key.text()
+        }
+    }
+    for item in song.field("items").items() {
+        if item.s("kind") == "clip" {
+            check(p.field("clips").field(item.s("clip")).s("coordinateScope") == "arrangement","expected an arrangement clip")?
+        } else {
+            expect_fields(item,["kind","instanceId","section","repeatIndex","localOverrides","transitionIn","transitionOut"],"INVALID_IR")?
+            let index = item.field("repeatIndex")
+            check(index.number() && index.node.as_u64() is .Some(_),"invalid section repeat index")?
+        }
+    }
+    let layout = arrangement_layout(p,clock,48000)?
+    validate_clips(p,clock,layout)?
+    let seen: Set<str> = Set.new()
+    let extent = TimeExtent {}
+    for entry in layout.sections {
+        if extent.end.before(entry.end) { extent.end = entry.end }
+        if !seen.insert(entry.name.clone()) { continue }
+        let section = p.field("sections").field(entry.name)
+        check(section.field("sources").len() > 0 || section.field("clips").len() > 0,"empty section")?
+        validate_sources(p,patterns,section.field("sources"),false,mut extent)?
+    }
+    for clip in layout.clips { if extent.end.before(clip.end_beat) { extent.end = clip.end_beat } }
+    validate_detectors(p,patterns,mut extent)?
+    extent
+}
+
+priv fn validate_timeline(p: J, clock: MusicalClock) needs { Libm } fails { EngineError } {
+    let kind = source_kind(p)
+    let main = p.field("standalone")
+    expect_fields(main,["sourceKind","durationSeconds","materialization","playable","arrangement"],"INVALID_IR")?
+    check(kind == "materialization" || main.field("materialization").empty(),"unexpected root materialization")?
+    check(kind == "arrangement" || (p.field("clips").len() == 0 && main.field("arrangement").empty()),"unexpected arrangement")?
+    check(kind == "playable" || main.field("playable").empty(),"unexpected playable metadata")?
+    for id in p.field("instruments").keys() { validate_instrument(p,id,p.field("instruments").field(id))? }
+    if !timeline(p) {
+        check(kind == "materialization" || kind == "buffer" || kind == "signal","unknown standalone source")?
+        return
+    }
+    check(main.field("durationSeconds").empty(),"timeline duration must be in beats")?
+    let patterns: Map<str,PatternExtent> = Map.new()
+    for id in p.field("patterns").keys() {
+        let meta = validate_pattern(p,id,p.field("patterns").field(id))?
+        patterns.insert(id.clone(),meta)
+    }
+    let description = main.field(kind)
+    let extent = TimeExtent {}
+    if kind == "arrangement" {
+        check(description.len() == 2,"invalid arrangement description")?
+        extent = arrangement_extent(p,patterns,clock)?
+    } else {
+        let sources = description.field("sources")
+        check(description.len() == 3 && sources.len() > 0 && sources.len() == patterns.len(),"invalid playable source inventory")?
+        validate_sources(p,patterns,sources,true,mut extent)?
+    }
+    let length = beat_coordinate(description.field("durationBeats"))?
+    check(length.n > 0 && length.n == extent.end.n && length.d == extent.end.d,"duration disagrees with timeline extent")?
+    check(finite(description.field("tailSeconds")) && description.f("tailSeconds") >= 0.0 &&
+        (extent.release - description.f("tailSeconds")).abs() <= 0.000001,"release tail differs from the voice templates")?
+}

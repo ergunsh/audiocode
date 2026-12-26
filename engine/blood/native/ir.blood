@@ -184,7 +184,7 @@ priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
     if p.s("schemaVersion") != "2.28" {
         fail error("UNSUPPORTED_SCHEMA_VERSION", "engine requires schema 2.28")
     }
-    let _ = musical_clock(p)?
+    let clock = musical_clock(p)?
     validate_profile(p)?
     expect_fields(p.field("roots"),["arrangement","master"],"INVALID_IR")?
     for key in ["assets","materializations","dspGraphs","instruments","patterns","sections","clips","arrangements",
@@ -203,7 +203,6 @@ priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
             fail error("INVALID_SAMPLE","invalid asset metadata for $key")
         }
     }
-    validate_clips(p)?
     validate_effects(p)?
     check(p.field("masters").len() == 1 && p.field("masters").field(master_id(p)).s("id") == master_id(p), "missing master root")?
     public_id(master_id(p))?
@@ -225,4 +224,5 @@ priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
         check(g.s("id") == id, "graph ID mismatch")?
         validate_graph(p, g)?
     }
+    validate_timeline(p,clock)?
 }

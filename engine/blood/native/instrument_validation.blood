@@ -1,0 +1,193 @@
+namespace audiocode
+
+priv fn beat_coordinate(v: J) -> Fraction fails { EngineError } {
+    let result = exact_beat(v)?
+    check(v.object() && v.len() == 2 && v.s("numerator") == "${result.n}" &&
+        v.s("denominator") == "${result.d}","expected a reduced beat coordinate")?
+    result
+}
+
+priv fn parameter_index(instrument: J, name: str) -> u64 fails { EngineError } {
+    let parameters = instrument.field("parameters")
+    for i in 0..parameters.len() { if parameters.at(i).s("name") == name { return i } }
+    fail error("UNKNOWN_PARAM","undeclared instrument parameter: $name")
+}
+
+priv fn validate_parameter_values(values: J, instrument: J) fails { EngineError } {
+    check(values.object(),"expected parameter bindings")?
+    for name in values.keys() {
+        let declaration = instrument.field("parameters").at(parameter_index(instrument,name)?)
+        let n = tagged(values.field(name),declaration.s("unit"))?
+        if (!declaration.field("min").empty() && n < declaration.f("min")) ||
+            (!declaration.field("max").empty() && n > declaration.f("max")) {
+            fail bad_value("binding outside declared bounds: $name")
+        }
+    }
+}
+
+priv fn parameter_reads(v: J, instrument: J, mut read: Set<str>) fails { EngineError } {
+    if v.object() {
+        if v.s("type") == "rel-parameter" {
+            let parameters = v.field("parameters")
+            let name = parameters.s("name")
+            let declaration = instrument.field("parameters").at(parameter_index(instrument,name)?)
+            require_unit(v.s("unit"),declaration.s("unit"))?
+            if canonical(parameters.field("default")) != canonical(declaration.field("default")) {
+                fail instrument_error("control default differs from declaration: $name")
+            }
+            let _ = read.insert(name)
+            return
+        }
+        for key in v.keys() { parameter_reads(v.field(key),instrument,mut read)? }
+    } else if v.array() { for entry in v.items() { parameter_reads(entry,instrument,mut read)? } }
+}
+
+priv fn validate_instrument(p: J, id: str, instrument: J) fails { EngineError } {
+    expect_fields(instrument,["id","graph","root","maxVoices","steal","chokeGroup","randomStreamId","articulations","parameters","variants"],"INVALID_IR")?
+    public_id(id)?
+    public_id(instrument.s("graph"))?
+    for key in ["randomStreamId","chokeGroup"] {
+        if !instrument.field(key).empty() { public_id(instrument.s(key))? }
+    }
+    let g = p.field("dspGraphs").field(instrument.s("graph"))
+    check(instrument.s("id") == id && g.object() && g.s("root") == instrument.s("root"),"instrument graph or ID mismatch")?
+    let gate = g.field("nodes").field(g.s("root"))
+    if gate.s("type") != "voice-gate" { fail voice_error("instrument graph requires a gate at its root") }
+    let voices = instrument.field("maxVoices").uint()
+    let policy = instrument.s("steal")
+    if voices == 0 || (policy != "oldest" && policy != "quietest" && policy != "none") {
+        fail instrument_error("expected a positive voice count and known voice-stealing policy")
+    }
+    let player = g.field("nodes").field(gate.field("inputs").at(0).text())
+    let settings = gate.field("parameters")
+    if player.s("type") == "voice-sample-player" && (!settings.field("glide").missing() || !settings.field("mode").missing()) {
+        fail voice_error("sample mode belongs to the player and glide is unsupported")
+    }
+    if voices > 1 && settings.f("glide") > 0.0 { fail voice_error("glide requires monophony") }
+    let previous = ""
+    for art in instrument.field("articulations").items() {
+        if !art.string() || art.text() <= previous { fail error("INVALID_ARTICULATION","expected ordered articulation names") }
+        previous = art.text()
+    }
+    let names: Set<str> = Set.new()
+    for entry in instrument.field("parameters").items() {
+        expect_fields(entry,["name","path","unit","min","max","default"],"INVALID_IR")?
+        let name = entry.s("name")
+        let unit = entry.s("unit")
+        public_id(name)?
+        if entry.s("path") != "parameters.$name" || !names.insert(name.clone()) || unit == "" || entry.field("default").empty() {
+            fail instrument_error("invalid parameter declaration: $name")
+        }
+        public_id(unit)?
+        let initial = tagged(entry.field("default"),unit)?
+        if (!entry.field("min").empty() && tagged(entry.field("min"),unit)? > initial) ||
+            (!entry.field("max").empty() && tagged(entry.field("max"),unit)? < initial) {
+            fail instrument_error("parameter default outside declared range: $name")
+        }
+    }
+    let variants: Set<str> = Set.new()
+    for variant in instrument.field("variants").items() {
+        let name = variant.s("name")
+        public_id(name)?
+        let controls = variant.field("parameters")
+        if !variants.insert(name.clone()) || controls.s("kind") != "parameter-binding-v1" ||
+            !controls.field("variant").empty() || controls.field("values").len() != names.len() {
+            fail instrument_error("invalid variant: $name")
+        }
+        validate_parameter_values(controls.field("values"),instrument)?
+    }
+    let read: Set<str> = Set.new()
+    for key in g.field("nodes").keys() {
+        parameter_reads(g.field("nodes").field(key).field("parameters"),instrument,mut read)?
+    }
+    if read.len() != names.len() { fail error("INVALID_PARAMETER","instrument declares an unused parameter") }
+}
+
+priv fn note_parameters(v: J, instrument: J) fails { EngineError } {
+    if v.empty() { return }
+    expect_fields(v,["kind","variant","values"],"INVALID_IR")?
+    check(v.s("kind") == "parameter-binding-v1" && (!v.field("variant").empty() || v.field("values").len() > 0),
+        "invalid parameter binding")?
+    if !v.field("variant").empty() {
+        let name = v.s("variant")
+        let found = false
+        for variant in instrument.field("variants").items() { if variant.s("name") == name { found = true; break } }
+        if !found { fail error("UNKNOWN_VARIANT_NAME","unknown variant: $name") }
+    }
+    validate_parameter_values(v.field("values"),instrument)?
+}
+
+@derive(Copy)
+pub struct PatternExtent { end: Fraction, release: f64 }
+
+priv fn validate_pattern(p: J, id: str, pattern: J) -> PatternExtent needs { Libm } fails { EngineError } {
+    expect_fields(pattern,["id","events","kind","instrument"],"INVALID_IR")?
+    public_id(id)?
+    let pitched = pattern.s("kind") == "note-pattern"
+    let inst = p.field("instruments").field(pattern.s("instrument"))
+    let events = pattern.field("events")
+    check(inst.object() && events.array() && pattern.s("id") == id && (pitched || pattern.s("kind") == "trigger-pattern"),
+        "invalid pattern or instrument reference")?
+    let nodes = p.field("dspGraphs").field(inst.s("graph")).field("nodes")
+    let gate = nodes.field(inst.s("root"))
+    let player = nodes.field(gate.field("inputs").at(0).text())
+    let params = player.field("parameters")
+    let sample = player.s("type") == "voice-sample-player"
+    let release = gate.field("parameters").field("ampEnvelope").field("control").field("parameters").f("release") / 1000.0
+    if sample {
+        if pitched && params.field("rootNote").empty() { fail error("INVALID_PITCH","sample requires a root note for pitched playback") }
+        if params.s("mode") != "gated" { release = 0.0 }
+    }
+    let ids: Set<str> = Set.new()
+    let occurrences: Set<u64> = Set.new()
+    let last = whole(0)
+    let previous: u64 = 0
+    let index: u64 = 0
+    let end = whole(0)
+    for event in events.items() {
+        expect_fields(event,["id","occurrenceIndex","velocity","gate","pitch","onset","duration","parameters","articulation","sampleIndex"],"INVALID_IR")?
+        let occurrence = event.field("occurrenceIndex")
+        if !occurrence.number() || !(occurrence.node.as_u64() is .Some(_)) ||
+            occurrence.uint() >= events.len() || !occurrences.insert(occurrence.uint()) {
+            fail invalid("event occurrence indices must form a permutation")
+        }
+        let name = event.s("id")
+        public_id(name)?
+        let pitch = event.field("pitch")
+        let semitone = pitch.field("midi")
+        let midi = semitone.uint()
+        let hz = pitch.f("frequencyHz").to_f32()
+        let velocity = event.f("velocity").to_f32()
+        let duration = beat_coordinate(event.field("duration"))?
+        let onset = beat_coordinate(event.field("onset"))?
+        if !ids.insert(name) || pitch.len() != 2 || !semitone.number() || !(semitone.node.as_u64() is .Some(_)) ||
+            midi > 127 || !finite(pitch.field("frequencyHz")) || !hz.is_finite() || hz <= 0.0 ||
+            !finite(event.field("velocity")) || velocity < 0.0 || velocity > 1.0 || !finite(event.field("gate")) ||
+            event.f("gate") < 0.0 || event.f("gate") > 1.0 || duration.n == 0 ||
+            (!pitched && (midi != 60 || velocity != 0.8f32 || event.f("gate") != 1.0 || !event.field("articulation").empty())) {
+            fail error("INVALID_NOTE","invalid note identity, pitch, velocity, duration or gate")
+        }
+        let expected = 440.0f32 * Libm.powf(2.0,(midi.to_f32()-69.0)/12.0)
+        if ((hz-expected)/expected).abs() > 0.00001 { fail error("INVALID_NOTE","frequency disagrees with MIDI pitch") }
+        if !event.field("articulation").empty() {
+            let found = false
+            for art in inst.field("articulations").items() {
+                if art.text() == event.s("articulation") { found = true; break }
+            }
+            if !found { fail error("UNKNOWN_ARTICULATION","undeclared articulation") }
+        }
+        note_parameters(event.field("parameters"),inst)?
+        let selection = event.field("sampleIndex")
+        if (sample && (!selection.number() || !(selection.node.as_u64() is .Some(_)) || selection.uint() >= params.field("sources").len())) ||
+            (!sample && !selection.empty()) { fail error("INVALID_VARIANT_INDEX","invalid sample selection") }
+        if onset.before(last) || (!last.before(onset) && (midi < previous || (midi == previous && occurrence.uint() < index))) {
+            fail invalid("events must be ordered by onset, pitch and occurrence")
+        }
+        last = onset
+        previous = midi
+        index = occurrence.uint()
+        let stop = onset.add_time(duration)?
+        if end.before(stop) { end = stop }
+    }
+    PatternExtent { end,release }
+}

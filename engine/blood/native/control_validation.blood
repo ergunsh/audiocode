@@ -107,6 +107,7 @@ priv fn random_control(c: J) -> bool fails { EngineError } {
 priv fn validate_lfo(c: J, variable: bool) needs { Libm } fails { EngineError } {
     let p = c.field("parameters")
     require_unit(c.s("unit"),"bipolar")?
+    require_control(p.s("shape") != "","missing oscillator shape")?
     let _ = shape_id(p.s("shape"))?
     if variable {
         control_form(c,["shape","rateUnit","algorithm","width","clock"],1)?

@@ -221,6 +221,7 @@ priv fn validate_node(project: J, node: J, voice: bool) needs { Libm } fails { E
         },
         "saturate" => {
             expect_fields(p,["kind","amount"],"UNKNOWN_PARAM")?
+            check(p.s("kind") != "fold","fold requires a distortion effect")?
             let _ = saturation_kind(p.s("kind"))?
             if p.field("amount").s("kind") == "control-v1" {
                 if !voice { fail error("UNSUPPORTED_ARCHITECTURE_OPTION","saturation control requires a voice") }

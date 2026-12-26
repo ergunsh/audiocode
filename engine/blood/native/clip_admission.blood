@@ -3,11 +3,10 @@ namespace audiocode
 // Validate the finite source and the *original* destination duration. Section
 // cuts only shorten playback. The transform and its fades still span the
 // complete clip window, even if the last frame is never audible.
-priv fn validate_clips(p: J) needs { Libm } fails { EngineError } {
+priv fn validate_clips(p: J, clock: MusicalClock, layout: Layout) needs { Libm } fails { EngineError } {
     let clips = p.field("clips")
     if clips.len() == 0 { return }
     check(source_kind(p) == "arrangement","clips require an arrangement")?
-    let clock = musical_clock(p)?
     for id in clips.keys() {
         let v = clips.field(id)
         let g = p.field("dspGraphs").field(v.s("graph"))
@@ -56,7 +55,6 @@ priv fn validate_clips(p: J) needs { Libm } fails { EngineError } {
             }
         }
     }
-    let layout = arrangement_layout(p,clock,48000)?
     for item in layout.clips {
         let v = clips.field(item.name)
         let a = v.field("adaptation")
