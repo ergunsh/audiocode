@@ -1,0 +1,212 @@
+namespace audiocode
+
+@derive(Copy)
+pub enum Transfer { Soft, Tape, Tube, Transistor, Fold, HardClip, SoftClip }
+
+@derive(Copy)
+pub struct Drive {
+    kind: Transfer = .Soft, value: f64 = 0.0, denominator: f64 = 1.0, negative: f64 = 1.0,
+}
+
+priv fn saturation_kind(name: str) -> Transfer fails { EngineError } {
+    match name {
+        "soft" => .Soft, "tape" => .Tape, "tube" => .Tube, "transistor" => .Transistor,
+        "fold" => .Fold, _ => fail invalid("unknown saturation kind"),
+    }
+}
+
+priv fn saturation_curve(kind: Transfer, amount: f64) -> Drive needs { Libm } {
+    let value = amount * 12.0
+    let denominator = if kind is .Tape { Libm.atan(value) } else { Libm.tanh(value) }
+    Drive { kind, value, denominator, negative: Libm.tanh(value * 0.6) }
+}
+
+priv fn small_ratio(v: f64, tape: bool) -> f64 {
+    let sq = v * v
+    1.0 - sq / 3.0 + (if tape { sq * sq / 5.0 } else { 2.0 * (sq * sq) / 15.0 })
+}
+
+pub fn Drive.apply(d: Drive, sample: f64) -> f64 needs { Libm } {
+    let k = d.value
+    match d.kind {
+        .HardClip => std.num.clamp(sample, -k, k),
+        .SoftClip => Libm.tanh(sample / k) * k,
+        .Transistor => sample * (1.0 + k) / (1.0 + k * sample.abs()),
+        .Fold => {
+            let p = (sample.abs() * (1.0 + k) * 0.25).fract() * 4.0
+            let polarity: f64 = if sample.to_bits() >> 63 == 0 { 1.0 } else { -1.0 }
+            polarity * (if p <= 1.0 { p } else if p <= 3.0 { 2.0 - p } else { p - 4.0 })
+        },
+        _ => {
+            let tape = d.kind is .Tape
+            let negative = d.kind is .Tube && sample < 0.0
+            let drive = if negative { k * 0.6 } else { k }
+            let z = sample * drive
+            if drive < 0.0001 && z.abs() < 0.0001 {
+                return sample * small_ratio(z, tape) / small_ratio(drive, tape)
+            }
+            let value = if tape { Libm.atan(z) } else { Libm.tanh(z) }
+            value / (if negative { d.negative } else { d.denominator })
+        },
+    }
+}
+
+// Odd phase of a symmetric Kaiser-windowed half-band interpolator. Normalize
+// across both halves, then store one coefficient per symmetric pair.
+priv fn bessel_i0(x: f64) -> f64 {
+    let z = x * x / 4.0
+    let term = 1.0
+    let sum = 1.0
+    for i in 1u64..80 {
+        term *= z / (i * i).to_f64()
+        sum += term
+        if term < sum * 1.0e-17 { break }
+    }
+    sum
+}
+
+priv fn odd_weights(radius: u64) -> Vec<f64> needs { Libm } {
+    let denom = bessel_i0(14.0)
+    let coeffs: Vec<f64> = []
+    let sum = 0.0
+    for i in 0..(2 * radius) {
+        let x = i.to_f64() + 0.5 - radius.to_f64()
+        let ratio = x / radius.to_f64()
+        let sinc = Libm.sin(std.f64.PI * x) / (std.f64.PI * x)
+        let window = bessel_i0(14.0 * Libm.sqrt(std.num.max(0.0, 1.0 - ratio * ratio))) / denom
+        let value = sinc * window
+        sum += value
+        if i < radius { coeffs.push(value) }
+    }
+    for i in 0..radius { coeffs[i] /= sum }
+    coeffs
+}
+
+@derive(Copy)
+pub struct Pair { l: f64 = 0.0, r: f64 = 0.0 }
+
+pub struct HalfBand {
+    weights: Vec<f64>, history: Vec<Pair>, started: bool = false,
+}
+pub struct Shaper {
+    up: Vec<HalfBand> = [], down: Vec<HalfBand> = [], a: Vec<Pair> = [], b: Vec<Pair> = [],
+    prefix: Vec<Pair> = [], last: Pair = Pair {}, factor: u64 = 1,
+}
+
+priv fn half_band(radius: u64, stride: u64) -> HalfBand needs { Libm } {
+    HalfBand { weights: odd_weights(radius), history: Vec.filled<Pair>(radius * stride * 2, Pair {}) }
+}
+priv fn shaper(factor: u64) -> Shaper needs { Libm } {
+    let n: u64 = if factor == 512 { 9 } else { 5 }
+    let size = factor * 32
+    let s = Shaper {
+        a: Vec.filled<Pair>(size, Pair {}), b: Vec.filled<Pair>(size, Pair {}),
+        prefix: Vec.filled<Pair>(size + 2048, Pair {}), factor,
+    }
+    for i in 0..n {
+        s.up.push(half_band(if i == 0 { 256 } else if i + 1 == n { 32 } else { 16 }, 1))
+        s.down.push(half_band(if i + 1 == n { 512 } else if i == 0 { 32 } else { 16 }, 2))
+    }
+    s
+}
+
+// Prefix each block with the last input history. The left edge extends the
+// first sample, so a held DC level does not produce a startup transient.
+priv fn prefix_history(mut bank: HalfBand, input: [Pair], mut data: [Pair]) {
+    let n = bank.history.len()
+    if bank.started {
+        for i in 0..n { data[i] = bank.history[i] }
+    } else {
+        for i in 0..n { data[i] = input[0] }
+        bank.started = true
+    }
+    for i in 0..input.len() { data[i + n] = input[i] }
+    for i in 0..n { bank.history[i] = data[i + input.len()] }
+}
+priv fn upsample(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut data: [Pair]) {
+    prefix_history(mut bank, input, mut data)
+    let radius = bank.weights.len()
+    for i in 0..input.len() {
+        let value = Pair {}
+        for k in 0..radius {
+            let w = bank.weights[k]
+            let a = data[2 * radius + i - k]
+            let b = data[i + 1 + k]
+            value.l += w * (a.l + b.l)
+            value.r += w * (a.r + b.r)
+        }
+        out[i * 2] = data[radius + i]
+        out[i * 2 + 1] = value
+    }
+}
+priv fn downsample(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut data: [Pair]) {
+    prefix_history(mut bank, input, mut data)
+    let radius = bank.weights.len()
+    for i in 0..(input.len() / 2) {
+        let value = data[2 * radius + i * 2]
+        for k in 0..radius {
+            let w = bank.weights[k]
+            let a = data[4 * radius + i * 2 - 1 - k * 2]
+            let b = data[i * 2 + 1 + k * 2]
+            value.l += w * (a.l + b.l)
+            value.r += w * (a.r + b.r)
+        }
+        out[i] = Pair { l: value.l * 0.5, r: value.r * 0.5 }
+    }
+}
+
+// The caller supplies one curve per base-rate sample or a singleton.
+pub fn Shaper.batch(mut s: Shaper, count: u64, curves: [Drive]) needs { Libm } {
+    let n = count
+    for i in 0..s.up.len() {
+        upsample(mut s.up[i], s.a[0..n], mut s.b, mut s.prefix)
+        std.mem.swap(mut s.a, mut s.b)
+        n *= 2
+    }
+    for i in 0..count {
+        let curve = curves[if curves.len() == 1 { 0 } else { i }]
+        for j in (i * s.factor)..((i + 1) * s.factor) {
+            let input = s.a[j]
+            s.a[j] = Pair { l: curve.apply(input.l), r: curve.apply(input.r) }
+        }
+    }
+    for i in 0..s.down.len() {
+        downsample(mut s.down[i], s.a[0..n], mut s.b, mut s.prefix)
+        std.mem.swap(mut s.a, mut s.b)
+        n /= 2
+    }
+}
+
+pub fn Shaper.process(mut s: Shaper, curve: Drive, first: u64, end: u64,
+                      left: [f32], right: [f32], mut out_l: [f32], mut out_r: [f32]) needs { Libm } {
+    let active = std.num.min(out_l.len(), end.saturating_add(800).saturating_sub(first))
+    let start: u64 = 0
+    while start < active {
+        let count = std.num.min(32, active - start)
+        for i in 0..count {
+            let j = i + start
+            if first + j < end { s.last = Pair { l: left[j].to_f64(), r: right[j].to_f64() } }
+            s.a[i] = s.last
+        }
+        s.batch(count, [curve])
+        for i in 0..count {
+            out_l[i + start] = s.a[i].l.to_f32()
+            out_r[i + start] = s.a[i].r.to_f32()
+        }
+        start += count
+    }
+    for i in active..out_l.len() { out_l[i] = 0.0; out_r[i] = 0.0 }
+}
+
+test "half-band cascade extends DC through a finite shaper and ends exactly" {
+    provide { Libm } {
+        let s = shaper(32)
+        let curve = Drive { kind: .HardClip, value: 0.6 }
+        let x = Vec.filled<f32>(827, 1.0)
+        let l = Vec.filled<f32>(827, 0.0)
+        let r = Vec.filled<f32>(827, 0.0)
+        s.process(curve, 0, 26, x, x, mut l, mut r)
+        for i in 0..826 { assert l[i] == 0.6 && r[i] == 0.6 }
+        assert l[826] == 0.0
+    }
+}

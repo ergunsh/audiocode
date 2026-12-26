@@ -1,0 +1,172 @@
+namespace audiocode
+
+priv fn elapsed_ms(start: u64) -> f64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() - start).to_f64() / 1000000.0
+}
+
+priv fn route_coefficients(db: f64, balance: f64) -> (f32, f32) needs { Libm } fails { EngineError } {
+    if balance < -1.0 || balance > 1.0 || !db.is_finite() { fail bad_value("invalid route gain or balance") }
+    let factor = Libm.powf(10.0, db.to_f32() / 20.0)
+    let pan = balance.to_f32()
+    let attenuated = factor * Libm.cosf(pan.abs() * std.f32.HALF_PI)
+    if pan < 0.0 { (factor, attenuated) } else { (attenuated, factor) }
+}
+
+priv fn fader(mut audio: Pcm, bus: J, seed: i64, first: u64, latency_frames: u64) needs { Libm } fails { EngineError } {
+    let ctx = Binding { rate: audio.rate.to_f64(), seed }
+    let db = param(bus.field("gainDb"), ctx)?
+    let balance = param(bus.field("pan"), ctx)?
+    if db.literal() && balance.literal() {
+        let (l, r) = route_coefficients(db.constant(), balance.constant())?
+        if l != 1.0 { for i in 0..audio.frames() { audio.left[i] *= l } }
+        if r != 1.0 { for i in 0..audio.frames() { audio.right[i] *= r } }
+        return
+    }
+    for i in 0..audio.frames() {
+        let frame = (first + i).saturating_sub(latency_frames)
+        let (l, r) = route_coefficients(db.sample(frame, ctx.rate)?, balance.sample(frame, ctx.rate)?)?
+        audio.left[i] *= l
+        audio.right[i] *= r
+    }
+}
+
+priv fn validate_ceiling(p: J, levels: Levels, intent: str) -> Vec<str> needs { Libm } fails { EngineError } {
+    let value = p.field("masters").field(master_id(p)).field("ceilingDbtp")
+    if value.empty() || levels.true_peak == 0.0 { return [] }
+    let ceiling = value.num()
+    let peak = 20.0 * Libm.log10(levels.true_peak.to_f64())
+    if peak <= ceiling { return [] }
+    let message = "true peak ${std.text.fmt_f64_fixed(peak, 2)} dBTP exceeds the declared ceiling of ${std.text.fmt_f64_fixed(ceiling, 2)} dBTP"
+    let code = "MASTER_CONSTRAINT_VIOLATION"
+    if intent == "export" { fail error(code, message) }
+    [object([("code",quote(code)), ("message",quote(message)), ("severity",quote("warning"))])]
+}
+
+priv fn finish_audio(p: J, r: Request, hash: str, audio: Pcm) -> ResultAudio needs { Libm } fails { EngineError } {
+    let levels = peak_levels(audio)?
+    let diagnostics = validate_ceiling(p, levels, r.intent)?
+    let measurements = measure(audio, levels, r.intent != "preview")
+    let planar = audio.planar()
+    let wav = audio.wav(r.encoding)?
+    let encoded_hash = digest(wav)
+    let pcm_hash = digest(planar)
+    ResultAudio { hash: hash.clone(), measurements, pcm_hash, encoded_hash, wav, planar, diagnostics }
+}
+
+// A native cache hit is usable only if the stored bytes reproduce the entire
+// manifest, including derived levels and the encoded output digest.
+priv fn verify_render(p: J, r: Request, profile: str, hash: str, path: str) -> ResultAudio
+    needs { std.sys.Fs, Libm } fails { EngineError } {
+    let expected = read_text("$path/manifest.json")?
+    let data = read_file("$path/native.pcm")?
+    let x = decode_planar(data, r.rate, r.stop() - r.start)?
+    let result = finish_audio(p, r, hash, x)?
+    let actual = manifest(p, r, profile, result)
+    if expected != "$actual\n" { fail error("CACHE_CORRUPT", "render manifest or native PCM differs") }
+    result
+}
+
+priv fn commit_render(p: J, r: Request, mut cache: Cache, mut result: ResultAudio,
+                      dir: str, hit: bool, started: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    let body = manifest(p, r, cache.profile, result)
+    let bytes = "$body\n"
+    if !hit {
+        mkdir(dir)?
+        publish("$dir/native.pcm", result.planar)?
+        publish("$dir/manifest.json", bytes)?
+    }
+    let name = hex_hash(result.hash)
+    let renders = "${cache.root}/renders"
+    let path = "$renders/$name-${filename(r.target)}.wav"
+    let manifest_path = "$renders/$name.manifest.json"
+    mkdir(renders)?
+    publish(path, result.wav)?
+    publish(manifest_path, bytes)?
+    for warning in cache.warnings { result.diagnostics.push(warning.clone()) }
+    let report = cache.report()
+    object([
+        ("analysisTaps",result.taps.clone()), ("cache",report), ("cached",std.json.encode(hit)),
+        ("diagnostics",array(result.diagnostics)), ("encodedFileHash",quote(result.encoded_hash)),
+        ("latency",latency(r)), ("manifestPath",quote(manifest_path)), ("measurements",result.measurements.clone()),
+        ("nativePcmHash",quote(result.pcm_hash)), ("path",quote(path)), ("renderHash",quote(result.hash)),
+        ("reproducibility",quote("exact")), ("target",quote(r.target)), ("temporalAccuracy",accuracy(r)),
+        ("wallClockMs",num(elapsed_ms(started))),
+    ])
+}
+
+pub struct RenderPlan {
+    graph: Graph, performance: Performance,
+}
+
+priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { Libm } fails { EngineError } {
+    let source = RenderPlan { graph: Graph { rate: r.rate, spare: Pcm {} },
+                              performance: Performance { rate: r.rate, frames: r.frames, seed: r.seed } }
+    if source_kind(p) == "playable" {
+        source.performance = playable(p, r.rate, r.frames, r.seed)?
+        r.latency = source.performance.latency
+    } else {
+        let ir = p.field("dspGraphs").field(r.graph_id)
+        let ctx = Binding { rate: r.hz(), seed: r.seed }
+        source.graph = compile_graph(ir, r.node, ctx, bank, r.frames)?
+        r.latency = source.graph.latency
+    }
+    source
+}
+
+priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan) -> Pcm needs { Libm } fails { EngineError } {
+    if source_kind(p) == "playable" {
+        let audio = play_parts(p, mut source.performance, bank, r.stop())?
+        if r.start == 0 { return audio }
+        return audio.excerpt(r.start, r.stop() - r.start)
+    }
+    source.graph.render(bank, r.start, r.stop())?
+}
+
+priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Bank, mut source: RenderPlan,
+                        started: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let dir = "${cache.dir}/renders/${hex_hash(hash)}"
+    let key = "render:$hash"
+    if exists(dir) {
+        let cached = try { verify_render(p, r, cache.profile, hash, dir)? }
+        match move cached {
+            .Ok(result) => {
+                cache.record(key, true)
+                if cache.readonly { return estimate(p, r, cache, true, 0)? }
+                return commit_render(p, r, mut cache, mut result, dir, true, started)?
+            },
+            .Err(e) => cache.corrupt(dir, key, e.message)?,
+        }
+    }
+    cache.record(key, false)
+    if cache.readonly { return estimate(p, r, cache, false, 0)? }
+    let bus = p.field("buses").field(main_bus_id(p))
+    let out = render_source(p, r, bank, mut source)?
+    fader(mut out, bus, r.seed, r.start, 0)?
+    let result = finish_audio(p, r, hash, out)?
+    commit_render(p, r, mut cache, mut result, dir, false, started)?
+}
+
+priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let _ = c.dir("--project-root")?
+    let artifact = c.dir("--artifact-root")?
+    let r = request(p, o, c.arg("--target")?, digest(canonical(p)))?
+    let cache = cache_at(artifact, engine_profile(build_digest()?), c.cmd == "estimate")
+    let bank = Bank {}
+    let duration = project_duration(p, r.hz(), 0)?
+    resolve_range(mut r, p, o.field("range"), duration)?
+    let source = prepare_render(p, mut r, bank)?
+    let tail = source.graph.tail
+    resolve_tail(mut r, o.field("tail"), tail)?
+    let hash = render_identity(p, r, cache.profile_hash)
+    if cache.readonly { return execute_request(p, r, mut cache, hash, bank, mut source, started)? }
+    let locks = "${cache.dir}/locks"
+    mkdir(locks)?
+    let lock = std.os.lock_file_blocking("$locks/renders-${hex_hash(hash)}.lock") catch { _ => fail error("IO_ERROR","failed to lock render cache") }
+    let output = try { execute_request(p, r, mut cache, hash, bank, mut source, started)? }
+    std.os.close_quiet(move lock)
+    match move output {
+        .Ok(text) => text,
+        .Err(e) => fail e,
+    }
+}

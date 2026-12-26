@@ -1,0 +1,103 @@
+namespace audiocode
+
+priv fn num(x: f64) -> str { std.json.encode(x) }
+priv fn unit(name: str, x: f64) -> str { object([("unit",quote(name)), ("value",num(x))]) }
+priv fn metric(value: str) -> str { object([("status",quote("ok")), ("value",value.clone())]) }
+priv fn unavailable(reason: str) -> str {
+    object([("reason",quote(reason)), ("status",quote("unavailable")), ("value","null")])
+}
+priv fn level_metric(level: f32, name: str) -> str needs { Libm } {
+    if level == 0.0 { return unavailable("silence") }
+    metric(unit(name, 20.0 * Libm.log10(level.to_f64())))
+}
+
+// Evaluate the four independent phases in vector lanes. The order of all 24
+// multiply/adds is identical to the scalar interpolation in each phase.
+pub struct PeakTable { taps: Vec<simd<f64, 4>>, sums: simd<f64, 4> }
+priv fn peak_table() -> PeakTable needs { Libm } {
+    let table = PeakTable { taps: [], sums: std.simd.f64x4.splat(0.0) }
+    for k in 0u64..24 {
+        let w: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for phase in 0u64..4 {
+            let d = phase.to_f64() / 4.0 - (k.to_f64() - 11.0)
+            let norm = d / 12.0
+            if norm.abs() >= 1.0 { continue }
+            let sinc = if d == 0.0 { 1.0 } else { Libm.sin(std.f64.PI * d) / (std.f64.PI * d) }
+            let window = 0.42 + 0.5 * Libm.cos(std.f64.PI * norm) + 0.08 * Libm.cos(std.f64.TAU * norm)
+            w[phase] = sinc * window
+        }
+        let tap = std.simd.f64x4.from_array(w)
+        table.sums = table.sums + tap
+        table.taps.push(tap)
+    }
+    table
+}
+
+priv fn frame_peak(table: PeakTable, channel: [f32], i: u64) -> f64 {
+    let v = std.simd.f64x4.splat(0.0)
+    let sums = table.sums
+    if i >= 11 && i + 12 < channel.len() {
+        for k in 0u64..24 {
+            let x = std.simd.f64x4.splat(channel[i + k - 11].to_f64())
+            v = v + x * table.taps[k]
+        }
+    } else {
+        sums = std.simd.f64x4.splat(0.0)
+        let first = 11u64.saturating_sub(i)
+        let last = std.num.min(24, channel.len() + 11 - i)
+        for k in first..last {
+            let x = std.simd.f64x4.splat(channel[i + k - 11].to_f64())
+            v = v + x * table.taps[k]
+            sums = sums + table.taps[k]
+        }
+    }
+    let a = std.simd.f64x4.to_array(v / sums)
+    std.num.max(std.num.max(a[0].abs(), a[1].abs()), std.num.max(a[2].abs(), a[3].abs()))
+}
+
+pub struct Levels {
+    peak: f32 = 0.0, true_peak: f32 = 0.0, squares: f64 = 0.0,
+    clips: u64 = 0, first_clip: u64 = std.u64.MAX,
+}
+priv fn scan_channel(mut levels: Levels, channel: [f32], table: PeakTable) fails { EngineError } {
+    let peak: f64 = 0.0
+    for i in 0..channel.len() {
+        let v = channel[i]
+        if !v.is_finite() { fail error("NON_FINITE_AUDIO", "non-finite sample at frame $i") }
+        levels.peak = std.num.max(levels.peak, v.abs())
+        levels.squares += v.to_f64() * v.to_f64()
+        if v.abs() >= 1.0 { levels.clips += 1; levels.first_clip = std.num.min(i, levels.first_clip) }
+        peak = std.num.max(peak, frame_peak(table, channel, i))
+    }
+    levels.true_peak = std.num.max(levels.true_peak, peak.to_f32())
+}
+
+priv fn peak_levels(audio: Pcm) -> Levels needs { Libm } fails { EngineError } {
+    let t = peak_table()
+    let levels = Levels {}
+    scan_channel(mut levels, audio.left, t)?
+    if audio.channels == 2 { scan_channel(mut levels, audio.right, t)? }
+    levels
+}
+
+priv fn measure(audio: Pcm, levels: Levels, full: bool) -> str needs { Libm } {
+    let count = audio.frames() * audio.channels
+    let rms = if count == 0 { 0.0 } else { Libm.sqrt(levels.squares / count.to_f64()) }
+    let crest = if rms == 0.0 { unavailable("silence") } else { metric(num(levels.peak.to_f64() / rms)) }
+    let clip = if levels.clips == 0 { "null" } else { unit("ms", levels.first_clip.to_f64() / audio.rate.to_f64() * 1000.0) }
+    let peak = object([("sample",level_metric(levels.peak, "dbfs")), ("truePeak",level_metric(levels.true_peak, "dbtp"))])
+    let clipping = object([("firstAt",clip), ("samples","${levels.clips}")])
+    let profile = r#"{"algorithmVersions":{"crest":"2","peak":"2","true_peak":"windowed-sinc-4x-24tap-v2"},"truePeakOversample":4}"#
+    let fields: Vec<(str,str)> = [
+        ("clipping",clipping), ("crestFactor",crest), ("detail",quote(if full { "full" } else { "basic" })),
+        ("peak",peak), ("profile",profile),
+    ]
+    object(fields)
+}
+
+test "true peak accounts for short edges, silent and clipped channels" {
+    provide { Libm } {
+        let levels = peak_levels(Pcm { left: [0.0], right: [1.25] })?
+        assert levels.peak == 1.25 && levels.true_peak == 1.25 && levels.clips == 1 && levels.first_clip == 0
+    }
+}

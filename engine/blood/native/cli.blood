@@ -1,0 +1,88 @@
+namespace audiocode
+
+// The engine process accepts exactly one command per invocation, except for
+// the two long-lived protocols. Never write diagnostics to protocol stdout.
+pub struct EngineError { code: str, message: str, details: str = "null" }
+
+priv fn error(code: str, message: str) -> EngineError {
+    EngineError { code: code.clone(), message: message.clone() }
+}
+priv fn invalid(message: str) -> EngineError { error("INVALID_IR", message) }
+priv fn limit(message: str) -> EngineError { error("RESOURCE_LIMIT", message) }
+priv fn bad_value(message: str) -> EngineError { error("INVALID_UNIT_VALUE", message) }
+priv fn check(ok: bool, message: str) fails { EngineError } {
+    if !ok { fail invalid(message) }
+}
+priv fn failure(e: EngineError) -> str {
+    let detail = object([("code", quote(e.code)), ("message", quote(e.message)), ("details", e.details.clone())])
+    object([("ok", "false"), ("error", detail)])
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { EngineError } {
+    std.sys.Fs.read(path) catch { _ => fail error("IO_ERROR", "cannot read $path") }
+}
+
+priv fn parse_bytes(data: [u8]) -> std.json.Doc from {} fails { EngineError } {
+    let doc = std.json.Doc.new()
+    doc.parse_bytes_into(data) catch { e => fail invalid(e.format()) }
+    doc
+}
+
+priv fn read_doc(path: str) -> std.json.Doc from {} needs { std.sys.Fs } fails { EngineError } {
+    let data = read_file(path)?
+    let doc = std.json.Doc.new()
+    doc.parse_bytes_into(data) catch { e => fail invalid(e.format()) }
+    doc
+}
+
+pub struct Command { cmd: str, args: Map<str, str> }
+
+priv fn parse_command(args: Vec<str>) -> Command fails { EngineError } {
+    if args.is_empty() { fail error("INVALID_COMMAND", "expected an engine command") }
+    let opts: Map<str, str> = Map.new()
+    let i: u64 = 1
+    while i < args.len() {
+        let key = args[i]
+        if !key.starts_with("--") || i + 1 == args.len() {
+            fail error("INVALID_COMMAND", "invalid argument: $key")
+        }
+        opts.insert(key.clone(), args[i + 1].clone())
+        i += 2
+    }
+    Command { cmd: args[0].clone(), args: opts }
+}
+
+pub fn Command.arg(c: Command, key: str) -> str fails { EngineError } {
+    c.args.get(key) catch { _ => fail error("INVALID_COMMAND", "missing $key") }
+}
+
+pub fn Command.dir(c: Command, key: str) -> str fails { EngineError } {
+    let path = c.arg(key)?
+    if !path.starts_with("/") { fail error("INVALID_COMMAND", "$key must be an absolute path") }
+    path
+}
+
+priv fn run(c: Command) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let started = std.sys.Clock.now()
+    if c.cmd == "build" || c.cmd == "render" || c.cmd == "estimate" {
+        let doc = read_doc(c.arg("--ir")?)?
+        let p = root(doc)
+        validate_project(p)?
+        if c.cmd == "build" { return summarize(p, digest(canonical(p))) }
+        let options = read_doc(c.arg("--options")?)?
+        return render_command(c, p, root(options), started)?
+    }
+    fail error("INVALID_COMMAND", "unknown command: ${c.cmd}")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Libm } {
+        let result = try { run(parse_command(std.os.args())?)? }
+        let (output, status) = match move result {
+            .Ok(text) => (text, 0u8),
+            .Err(e) => (failure(e), 1u8),
+        }
+        std.sys.Stdio.write_out("$output\n") catch { _ => return 1 }
+        status
+    }
+}

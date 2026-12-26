@@ -1,0 +1,79 @@
+namespace audiocode
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+priv fn mkdir(path: str) needs { std.sys.Fs } fails { EngineError } {
+    std.sys.Fs.make_dir_all(path) catch { _ => fail error("IO_ERROR", "cannot create directory $path") }
+}
+priv fn publish(path: str, data: [u8]) needs { std.sys.Fs } fails { EngineError } {
+    std.sys.Fs.write_atomic(path, data) catch { _ => fail error("IO_ERROR", "cannot atomically publish $path") }
+}
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { EngineError } {
+    let v = read_file(path)?
+    v.to_str() catch { _ => fail invalid("invalid UTF-8 in $path") }
+}
+
+pub struct Cache {
+    root: str, dir: str, profile: str, profile_hash: str, readonly: bool,
+    hits: Vec<str> = [], misses: Vec<str> = [], warnings: Vec<str> = [],
+}
+priv fn cache_at(artifact_root: str, profile: str, readonly: bool) -> Cache {
+    let hash = digest(profile)
+    let dir = "$artifact_root/cache/schema-2_28/profile-${hex_hash(hash)}"
+    Cache { root: artifact_root.clone(), dir, profile: profile.clone(), profile_hash: hash, readonly }
+}
+pub fn Cache.record(mut c: Cache, key: str, hit: bool) {
+    for old in c.misses { if old == key { return } }
+    let i: u64 = 0
+    while i < c.hits.len() {
+        if c.hits[i] == key {
+            if hit { return }
+            let _ = c.hits.swap_remove(i) catch { _ => return }
+            break
+        }
+        i += 1
+    }
+    if hit { c.hits.push(key.clone()) } else { c.misses.push(key.clone()) }
+}
+pub fn Cache.report(mut c: Cache) -> str {
+    c.hits.sort()
+    c.misses.sort()
+    object([("hits",std.json.encode(c.hits)), ("misses",std.json.encode(c.misses))])
+}
+pub fn Cache.corrupt(mut c: Cache, path: str, key: str, reason: str) needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    c.record(key, false)
+    if c.readonly || !exists(path) { return }
+    let quarantine = "${c.dir}/quarantine"
+    mkdir(quarantine)?
+    let name = "$quarantine/${filename(key)}-${std.sys.Clock.now()}"
+    std.sys.Fs.rename(path, name) catch { _ => fail error("IO_ERROR", "cannot quarantine corrupt cache object") }
+    let details = object([("cacheKey",quote(key)), ("quarantinePath",quote(name)), ("reason",quote(reason))])
+    c.warnings.push(object([("code",quote("CACHE_CORRUPT")), ("details",details),
+        ("message",quote("a corrupt cache object was quarantined before rebuild")), ("severity",quote("warning"))]))
+}
+
+priv fn estimate(p: J, r: Request, c: Cache, hit: bool, taps: u64) -> str fails { EngineError } {
+    let graph = p.field("dspGraphs").field(r.graph_id)
+    let work = plan(graph, r.node)?.len() + p.field("effects").len() + p.field("buses").len()
+    let checks = (c.hits.len() + c.misses.len()).to_f64()
+    let stop = r.stop()
+    let fx = p.field("effects")
+    for id in fx.keys() { if fx.field(id).s("type") == "limiter" { stop = std.num.max(stop, r.frames) } }
+    let seconds = if hit { 0.0 } else { (stop + r.latency).saturating_sub(r.processed_from).to_f64() / r.hz() }
+    let ms = if hit { 1.0 + checks * 0.25 } else {
+        let q = if r.quality == "final" { 1.35 } else { 1.0 }
+        let analysis = if r.analysis() { 1.5 } else { 1.0 }
+        5.0 + checks * 0.5 + seconds * work.to_f64() * 12.0 * q * analysis
+    }
+    let fields: Vec<(str,str)> = [
+        ("cacheHits","${c.hits.len()}"), ("cacheMisses","${c.misses.len()}"),
+        ("audioSecondsToProcess",num(seconds)), ("estimatedWallClockMs",num(ms)),
+        ("sourceDurationFrames","${r.frames}"), ("sourceDurationSeconds",num(r.duration)),
+        ("targetLatencyFrames","${r.latency}"),
+    ]
+    if r.start > 0 {
+        let preroll = if hit { 0.0 } else { r.start.saturating_sub(r.processed_from).to_f64() * 1000.0 / r.hz() }
+        fields.push(("preroll",unit("ms", preroll)))
+    }
+    if r.analysis() { fields.push(("inspectionFiles","$taps")) }
+    object(fields)
+}

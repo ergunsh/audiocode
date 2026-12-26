@@ -1,3 +1,5 @@
+namespace audiocode
+
 // Graph oscillator v2. Wave IDs are sine, saw, square and triangle.
 // Literal frequencies share the host's immutable harmonic table. For moving
 // frequencies the raised-cosine guard band is evaluated at each sample.
@@ -49,7 +51,6 @@ priv fn partials(wave: u32, phase: f64, increment: f64, width: f64, weights: [f6
     sum.to_f32()
 }
 
-@export("ac_oscillator")
 pub fn oscillator(wave: u32, antialias: u32, rate: f64, frequency: [f64], width: [f64],
     weights: [f64], mut state: [f64], mut left: [f32], mut right: [f32]) -> u32 needs { Libm } {
     if wave > 3 || rate <= 0.0 { return 0 }

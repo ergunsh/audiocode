@@ -1,0 +1,146 @@
+namespace audiocode
+
+pub struct Request {
+    target: str, rate: u64, quality: str, intent: str, encoding: str, seed: i64,
+    graph_id: str, node: str, project_hash: str, root_hash: str,
+    duration: f64 = 0.0, frames: u64 = 0, start_seconds: f64 = 0.0, end_seconds: f64 = 0.0,
+    start: u64 = 0, end: u64 = 0, tail: u64 = 0, latency: u64 = 0, processed_from: u64 = 0,
+    tail_option: str, checkpoint: str = "null", taps: str = "[]",
+}
+pub fn Request.stop(r: Request) -> u64 { r.end + r.tail }
+pub fn Request.hz(r: Request) -> f64 { r.rate.to_f64() }
+pub fn Request.detail(r: Request) -> str { if r.intent == "preview" { "basic" } else { "full" } }
+pub fn Request.analysis(r: Request) -> bool { r.intent == "analysis" || r.intent == "inspection" }
+
+priv fn bad_options(message: str) -> EngineError { error("INVALID_RENDER_OPTIONS", message) }
+priv fn bad_range() -> EngineError { error("INVALID_TIME_RANGE", "expected ordered, nonnegative bounds with matching units") }
+priv fn validate_options(o: J) fails { EngineError } {
+    expect_fields(o, ["sampleRate","quality","intent","encoding","seed","tail","range"], "INVALID_RENDER_OPTIONS")?
+    let rate = o.field("sampleRate").uint()
+    if rate != 44100 && rate != 48000 && rate != 96000 { fail bad_options("unsupported sample rate") }
+    if o.s("quality") != "preview" && o.s("quality") != "final" { fail bad_options("unknown quality") }
+    let intent = o.s("intent")
+    if intent != "preview" && intent != "analysis" && intent != "inspection" && intent != "export" { fail bad_options("unknown intent") }
+    if intent == "export" && o.s("quality") != "final" { fail bad_options("export requires final quality") }
+    if o.s("encoding") != "wav-f32" && o.s("encoding") != "wav-pcm24" { fail bad_options("unsupported encoding") }
+    let tail = o.field("tail")
+    if tail.text() != "truncate" && tail.text() != "auto" &&
+        !(tail.object() && tail.len() == 2 && tail.s("unit") == "ms" && tail.field("value").number() && tail.value() >= 0.0 && tail.value() <= 3600000.0) {
+        fail bad_options("tail must be truncate, auto or milliseconds up to one hour")
+    }
+    if !o.field("seed").number() || o.field("seed").int().to_f64() != o.f("seed") { fail bad_options("invalid seed") }
+}
+
+priv fn route_seed(v: J) -> bool {
+    if v.object() {
+        let kind = v.s("type")
+        if (kind == "random-unipolar" || kind == "random-bipolar" || kind == "random-walk" || kind == "sample-hold")
+            && v.field("parameters").field("seed").empty() { return true }
+        for k in v.keys() { if route_seed(v.field(k)) { return true } }
+    }
+    if v.array() { for elem in v.items() { if route_seed(elem) { return true } } }
+    false
+}
+
+priv fn uses_seed(p: J, g: J, root_id: str) -> bool fails { EngineError } {
+    if timeline(p) {
+        let graphs = p.field("dspGraphs")
+        for id in graphs.keys() {
+            let nodes = graphs.field(id).field("nodes")
+            for key in nodes.keys() { if nodes.field(key).s("purity") == "seeded" { return true } }
+        }
+    } else {
+        for slot in plan(g, root_id)? {
+            if g.field("nodes").field(slot.id).s("purity") == "seeded" { return true }
+        }
+    }
+    route_seed(p.field("buses")) || route_seed(p.field("effects"))
+}
+
+priv fn render_graph_id(p: J) -> str fails { EngineError } {
+    let graph = main_graph_id(p)
+    if graph != "" { return graph }
+    let ids = p.field("dspGraphs").keys()
+    check(ids.len() > 0, "missing source graph")?
+    ids[0].clone()
+}
+
+priv fn resolve_target(p: J, g: J, target: str) -> str fails { EngineError } {
+    if target == master_id(p) || p.field("buses").field(target).object() { return g.s("root") }
+    if g.field("nodes").field(target).object() { return target.clone() }
+    let alias = p.field("aliases").s(target)
+    if alias != "" { return alias }
+    let local = g.field("aliases").s(target)
+    if local != "" { return local }
+    fail error("INVALID_RENDER_TARGET", "unknown target: $target")
+}
+
+priv fn request(p: J, o: J, target: str, hash: str) -> Request fails { EngineError } {
+    validate_options(o)?
+    let graph_id = render_graph_id(p)?
+    let graph = p.field("dspGraphs").field(graph_id)
+    let id = resolve_target(p, graph, target)?
+    let seed = if uses_seed(p, graph, id)? { o.field("seed").int() } else { 0 }
+    let root_hash = graph.field("nodes").field(id).s("structuralHash")
+    Request { target: target.clone(), rate: o.field("sampleRate").uint(), quality: o.s("quality"),
+        intent: o.s("intent"), encoding: o.s("encoding"), seed, graph_id, node: id, project_hash: hash.clone(),
+        root_hash, tail_option: canonical(o.field("tail")) }
+}
+
+priv fn project_duration(p: J, rate: f64, buffer_frames: u64) -> f64 fails { EngineError } {
+    let source = p.field("standalone")
+    if timeline(p) {
+        let metadata = source.field(source_kind(p))
+        let clock = musical_clock(p)?
+        let duration = beats(metadata.field("durationBeats"))?
+        return round_even(clock.seconds(duration) * rate) / rate + metadata.f("tailSeconds")
+    }
+    if source.field("durationSeconds").number() {
+        let seconds = source.f("durationSeconds")
+        if seconds <= 0.0 { fail bad_value("standalone duration must be positive") }
+        return seconds
+    }
+    if source_kind(p) == "buffer" { return buffer_frames.to_f64() / rate }
+    fail bad_value("unbounded signal requires duration")
+}
+
+priv fn range_seconds(p: J, range: J) -> (f64, f64) fails { EngineError } {
+    if !range.object() || range.len() != 3 { fail bad_range() }
+    let unit = match range.s("kind") {
+        "time-range" => "seconds", "beat-range" => "beats", "bar-range" => "bars",
+        _ => fail bad_range(),
+    }
+    for key in ["start","end"] {
+        let v = range.field(key)
+        if !v.object() || v.len() != 2 || v.s("unit") != unit || !v.field("value").number() || v.value() < 0.0 { fail bad_range() }
+    }
+    let start = range.f("start")
+    let end = range.f("end")
+    if end <= start { fail bad_range() }
+    if unit == "seconds" { return (start, end) }
+    let clock = musical_clock(p)?
+    if unit == "bars" {
+        let a = segment(clock.meter, start, true)
+        let b = segment(clock.meter, end, true)
+        start = a.at + (start - a.value) / a.slope
+        end = b.at + (end - b.value) / b.slope
+    }
+    (clock.seconds(start), clock.seconds(end))
+}
+
+priv fn resolve_range(mut r: Request, p: J, range: J, duration: f64) fails { EngineError } {
+    r.duration = duration
+    r.frames = round_even(duration * r.hz()).to_u64()
+    let (a, b) = if range.text() == "all" { (0.0f64, duration) } else { range_seconds(p, range)? }
+    r.start_seconds = a
+    r.end_seconds = b
+    r.start = round_even(a * r.hz()).to_u64()
+    r.end = round_even(b * r.hz()).to_u64()
+    if r.start >= r.end || r.end > r.frames || (range.s("kind") == "time-range" && b > duration) { fail bad_range() }
+    if r.end > r.rate * 3600 { fail limit("render duration is limited to one hour") }
+}
+priv fn resolve_tail(mut r: Request, tail: J, automatic: u64) fails { EngineError } {
+    r.tail = if tail.text() == "auto" { automatic } else { round_even(tail.value() * 0.001 * r.hz()).to_u64() }
+    if r.latency > r.rate * 60 { fail limit("target latency exceeds one minute") }
+    if r.stop() > r.rate * 3600 { fail limit("render including tail exceeds one hour") }
+}

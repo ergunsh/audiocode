@@ -1,0 +1,68 @@
+namespace audiocode
+
+@derive(Copy)
+pub struct Bounds { lo: f64, hi: f64 }
+
+priv fn bounds(a: f64, b: f64) -> Bounds {
+    Bounds { lo: std.num.min(a, b), hi: std.num.max(a, b) }
+}
+pub fn Bounds.check(b: Bounds, lo: f64, hi: f64) fails { EngineError } {
+    if !b.lo.is_finite() || !b.hi.is_finite() || b.lo < lo || b.hi > hi {
+        fail control_error("complete control trajectory exceeds the parameter bounds")
+    }
+}
+
+pub fn Param.bounds(x: Param) -> Bounds needs { Libm } {
+    match x.op {
+        .Literal(a) => bounds(a, a),
+        .Glide(a, b, _) | .Exp(a, b, _) => bounds(a, b),
+        .Gate | .Adsr(_) => bounds(0.0, 1.0),
+        .Curve(_, _) => {
+            let b = bounds(x.points[0].1, x.points[0].1)
+            for pair in x.points { b.lo = std.num.min(b.lo, pair.1); b.hi = std.num.max(b.hi, pair.1) }
+            b
+        },
+        .Lfo(_, _, _) | .IntegratedLfo(_, _) | .Stochastic(_, _, _, _) => bounds(-1.0, 1.0),
+        .Plus => {
+            let a = x.inputs[0].bounds()
+            let b = x.inputs[1].bounds()
+            bounds(a.lo + b.lo, a.hi + b.hi)
+        },
+        .Minus => {
+            let a = x.inputs[0].bounds()
+            let b = x.inputs[1].bounds()
+            bounds(a.lo - b.hi, a.hi - b.lo)
+        },
+        .Times(k) => {
+            let a = x.inputs[0].bounds()
+            bounds(a.lo * k, a.hi * k)
+        },
+        .Clamp(lo, hi) => {
+            let a = x.inputs[0].bounds()
+            bounds(std.num.clamp(a.lo, lo, hi), std.num.clamp(a.hi, lo, hi))
+        },
+        .MapRange(a, b, lo, hi, exponential) => {
+            let source = x.inputs[0].bounds()
+            if b == a { return bounds(lo, lo) }
+            bounds(interpolate(lo, hi, (source.lo - a) / (b - a), exponential),
+                interpolate(lo, hi, (source.hi - a) / (b - a), exponential))
+        },
+        .Transpose(offset) => {
+            let freq = x.inputs[0].bounds()
+            let shifts = if x.inputs.len() == 2 { x.inputs[1].bounds() } else { bounds(offset / 12.0, offset / 12.0) }
+            bounds(freq.lo * Libm.pow(2.0, shifts.lo), freq.hi * Libm.pow(2.0, shifts.hi))
+        },
+    }
+}
+
+priv fn delay_tail(time_ms: f64, feedback: f64, tail: J, rate: f64) -> u64 needs { Libm } fails { EngineError } {
+    let seconds = 0.0
+    if !tail.empty() { seconds = tail.value() * 0.001 }
+    else {
+        if feedback == 1.0 { fail error("UNBOUNDED_EFFECT_TAIL", "feedback reaching one requires maxTail") }
+        let repeats = if feedback == 0.0 { 1.0 } else { std.num.max(1.0, (Libm.log(1.0e-6) / Libm.log(feedback)).ceil()) }
+        seconds = time_ms * 0.001 * repeats
+    }
+    if !seconds.is_finite() || seconds > 3600.0 || seconds < 0.0 { fail limit("delay tail exceeds one hour") }
+    round_even(seconds * rate).to_u64()
+}

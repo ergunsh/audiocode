@@ -1,0 +1,59 @@
+namespace audiocode
+
+// Legacy C ABI for differential kernel tests with the original Rust host.
+// The standalone renderer calls the same functions directly.
+
+@export("ac_filter")
+pub fn ffi_filter(left: [f32], right: [f32], cutoff: [f32], q: [f32], rate: f32, mode: u32,
+    mut state: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 needs { Libm } {
+    filter(left, right, cutoff, q, rate, mode, mut state, mut out_l, mut out_r)
+}
+
+@export("ac_convolve")
+pub fn ffi_convolve(left: [f32], right: [f32], ir_l: [f32], ir_r: [f32], amount: f32,
+    mut history_l: [f32], mut history_r: [f32], mut cursor: [u64], mut out_l: [f32], mut out_r: [f32]) -> u32 {
+    convolve(left, right, ir_l, ir_r, amount, mut history_l, mut history_r, mut cursor, mut out_l, mut out_r)
+}
+
+@export("ac_delay")
+pub fn ffi_delay(left: [f32], right: [f32], times: [f64], rate: f64, feedback: [f32], damping: f32,
+    mut history_l: [f32], mut history_r: [f32], mut cursor: [u64], mut damp: [f32],
+    mut out_l: [f32], mut out_r: [f32]) -> u32 {
+    delay(left, right, times, rate, feedback, damping, mut history_l, mut history_r, mut cursor, mut damp, mut out_l, mut out_r)
+}
+
+@export("ac_noise")
+pub fn ffi_noise(kind: u32, mut seed: [u64], mut color: [f32], mut left: [f32], mut right: [f32]) -> u32 {
+    noise(kind, mut seed, mut color, mut left, mut right)
+}
+
+@export("ac_oscillator")
+pub fn ffi_oscillator(wave: u32, antialias: u32, rate: f64, frequency: [f64], width: [f64],
+    weights: [f64], mut state: [f64], mut left: [f32], mut right: [f32]) -> u32 needs { Libm } {
+    oscillator(wave, antialias, rate, frequency, width, weights, mut state, mut left, mut right)
+}
+
+@export("ac_mix")
+pub fn ffi_mix(left: [f32], right: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 {
+    mix(left, right, mut out_l, mut out_r)
+}
+
+@export("ac_multiply")
+pub fn ffi_multiply(left: [f32], right: [f32], factor_l: [f32], factor_r: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 {
+    multiply(left, right, factor_l, factor_r, mut out_l, mut out_r)
+}
+
+@export("ac_scale")
+pub fn ffi_scale(left: [f32], right: [f32], factor: f32, mut out_l: [f32], mut out_r: [f32]) -> u32 {
+    scale(left, right, factor, mut out_l, mut out_r)
+}
+
+@export("ac_gain")
+pub fn ffi_gain(left: [f32], right: [f32], db: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 needs { Libm } {
+    gain(left, right, db, mut out_l, mut out_r)
+}
+
+@export("ac_pan")
+pub fn ffi_pan(left: [f32], right: [f32], positions: [f32], linear: u32, mut out_l: [f32], mut out_r: [f32]) -> u32 needs { Libm } {
+    pan(left, right, positions, linear, mut out_l, mut out_r)
+}

@@ -1,0 +1,393 @@
+namespace audiocode
+
+pub const BLOCK: u64 = 512
+
+// Owned, decoded sample buffers. Compiled graph nodes retain only indices.
+// This keeps asset lookup and parsing out of the processing loop.
+pub struct Bank { slots: Map<str, u64> = Map.new(), samples: Vec<Pcm> = [] }
+pub fn Bank.find(bank: Bank, key: str) -> u64 fails { EngineError } {
+    bank.slots.get(key) catch { _ => fail error("MISSING_SAMPLE", "missing sample or materialization") }
+}
+pub fn Bank.store(mut bank: Bank, key: str, move data: Pcm) -> u64 {
+    let index = bank.samples.len()
+    bank.slots.insert(key.clone(), index)
+    bank.samples.push(move data)
+    index
+}
+
+@derive(Copy)
+pub enum Kernel {
+    DC(f32), Impulse, Oscillator(u32, u32), Noise(u32), Player(u64),
+    Sum, Multiply, Scalar(f32), Decay(u64, f32), MultiplyControl, Gain, Pan(u32), Filter(u32),
+    Delay(f32, bool), Convolve(u64, f32), Shape(Drive), Align,
+}
+
+pub struct Processor {
+    op: Kernel = .Sum, inputs: Vec<u64> = [],
+    a: Param = Param {}, b: Param = Param {},
+    state: Vec<f32> = [], cursor: Vec<u64> = [], phase: Vec<f64> = [], weights: Vec<f64> = [],
+    history: Pcm = Pcm {}, nonlinear: Shaper = Shaper {},
+    input_latency: u64 = 0, latency: u64 = 0,
+    input_end: u64 = 0, support: u64 = 0, admitted: u64 = 0, tail: u64 = 0,
+}
+
+pub struct Scratch {
+    a: Vec<f32> = Vec.filled<f32>(BLOCK, 0.0), b: Vec<f32> = Vec.filled<f32>(BLOCK, 0.0),
+    freq: Vec<f64> = Vec.filled<f64>(BLOCK, 0.0), width: Vec<f64> = Vec.filled<f64>(BLOCK, 0.0),
+}
+pub struct Graph {
+    nodes: Vec<Processor> = [], outputs: Vec<Pcm> = [], spare: Pcm, scratch: Scratch = Scratch {},
+    rate: u64, latency: u64 = 0, tail: u64 = 0, cursor: u64 = 0,
+}
+
+priv fn harmonic_table(frequency: f64, rate: f64) -> Vec<f64> needs { Libm } {
+    let inc = std.num.clamp(frequency / rate, 0.0, 0.49)
+    let n: u64 = if inc == 0.0 { 4096 } else { std.num.clamp((0.49 / inc).ceil(), 1.0, 4096.0).to_u64() }
+    let table: Vec<f64> = []
+    for k in 1..=n { table.push(harmonic_weight(k, inc)) }
+    table
+}
+
+priv fn unit_param(v: J, unit: str, ctx: Binding) -> Param fails { EngineError } {
+    let actual = if v.s("kind") == "control-v1" { v.field("control").s("unit") } else { v.s("unit") }
+    if unit != actual { fail error("UNIT_MISMATCH", "parameter requires $unit") }
+    param(v, ctx)?
+}
+
+priv fn filter_mode(name: str) -> u32 fails { EngineError } {
+    match name {
+        "lowpass" => 0, "highpass" => 1, "bandpass" => 2, "notch" => 3,
+        _ => fail invalid("unknown SVF mode")
+    }
+}
+priv fn noise_mode(name: str) -> u32 fails { EngineError } {
+    match name {
+        "white" => 0, "pink" => 1, "brown" => 2, "blue" => 3,
+        _ => fail invalid("unknown noise kind")
+    }
+}
+priv fn wave_id(name: str) -> u32 fails { EngineError } {
+    match name {
+        "sine" => 0, "saw" => 1, "square" => 2, "triangle" => 3,
+        _ => fail invalid("unknown oscillator wave")
+    }
+}
+
+priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank) -> Kernel needs { Libm } fails { EngineError } {
+    let p = v.field("parameters")
+    let kind = v.s("type")
+    let count = n.inputs.len()
+    let expected: u64 = match kind {
+        "oscillator" | "noise" | "dc" | "impulse" | "sample-player" | "materialization-player" => 0,
+        "mix" => std.num.max(1, count), "multiply" => 2, _ => 1,
+    }
+    if count != expected { fail invalid("wrong input count for $kind") }
+    match kind {
+        "oscillator" => {
+            let wave = wave_id(p.s("wave"))?
+            let antialias: u32 = if p.field("antialias").flag() { 1 } else { 0 }
+            n.a = unit_param(p.field("frequency"), "hz", ctx)?
+            n.b = if p.field("width").empty() { fixed(0.5) } else { unit_param(p.field("width"), "norm", ctx)? }
+            n.phase = [0.0]
+            if wave != 0 && antialias != 0 && n.a.literal() { n.weights = harmonic_table(n.a.constant(), ctx.rate) }
+            .Oscillator(wave, antialias)
+        },
+        "noise" => {
+            let stream = if v.field("randomStreamId").empty() { "root" } else { v.s("randomStreamId") }
+            let seed = digest_prefix("${ctx.seed}:$stream")
+            if !ctx.note.is_empty() {
+                let key = if v.field("randomStreamId").empty() { v.s("structuralHash") } else { stream.clone() }
+                let salt = voice_seed("voice-graph-source-v1", key)
+                seed = splitmix(splitmix(ctx.note_seed ^ salt, 0), 0)
+            }
+            n.cursor = [std.num.max(1, seed)]
+            n.state = [0.0, 0.0]
+            .Noise(noise_mode(p.s("kind"))?)
+        },
+        "dc" => .DC(p.f("value").to_f32()),
+        "impulse" => .Impulse,
+        "mix" => .Sum,
+        "multiply" => .Multiply,
+        "multiply-scalar" => .Scalar(p.f("value").to_f32()),
+        "multiply-control" => { n.a = param(p.field("control"), ctx)?; .MultiplyControl },
+        "voice-envelope" => {
+            let time = param(p.field("decay"), ctx)?
+            let seconds = (time.sample(ctx.start, ctx.rate)? / 1000.0).to_f32()
+            if seconds <= 0.0 { fail bad_value("invalid voice decay") }
+            .Decay(ctx.start, seconds)
+        },
+        "gain" => { n.a = unit_param(p.field("amount"), "db-gain", ctx)?; .Gain },
+        "pan" => {
+            n.a = unit_param(p.field("position"), "bipolar", ctx)?
+            check(p.s("law") == "linear" || p.s("law") == "equal-power", "unknown pan law")?
+            .Pan(if p.s("law") == "linear" { 1 } else { 0 })
+        },
+        "svf12" => {
+            n.a = unit_param(p.field("cutoff"), "hz", ctx)?
+            n.b = unit_param(p.field("q"), "q", ctx)?
+            n.state = [0.0, 0.0, 0.0, 0.0]
+            .Filter(filter_mode(p.s("mode"))?)
+        },
+        "delay" => {
+            n.a = unit_param(p.field("time"), "ms", ctx)?
+            n.b = unit_param(p.field("feedback"), "norm", ctx)?
+            let time = n.a.bounds()
+            let feedback = n.b.bounds()
+            time.check(0.0, 60000.0)?
+            feedback.check(0.0, 1.0)?
+            let moving = !n.a.literal() || !n.b.literal()
+            if !n.a.literal() && time.lo <= 0.0 { fail control_error("moving delay time must stay positive") }
+            if moving {
+                n.tail = delay_tail(time.hi, feedback.hi, p.field("maxTail"), ctx.rate)?
+                n.input_end = n.admitted
+            }
+            let samples = time.hi / 1000.0 * ctx.rate
+            let count = if n.a.literal() { std.num.max(1, samples.round().to_u64()) } else { samples.ceil().to_u64() + 2 }
+            n.history = silence(ctx.rate.to_u64(), count)
+            n.cursor = [0]
+            n.state = [0.0, 0.0]
+            .Delay(p.f("damping").to_f32(), moving)
+        },
+        "sample-player" | "materialization-player" => .Player(bank.find(canonical(p))?),
+        "convolve" => {
+            let slot = bank.find(canonical(p.field("impulse")))?
+            let len = bank.samples[slot].frames()
+            if len == 0 { fail error("INVALID_SAMPLE", "empty impulse") }
+            if len > 2048 { fail limit("impulse exceeds 2048 frames") }
+            let amount = p.f("mix").to_f32()
+            if amount < 0.0 || amount > 1.0 { fail bad_value("invalid convolution mix") }
+            n.history = silence(ctx.rate.to_u64(), len)
+            n.cursor = [0]
+            if amount != 0.0 { n.tail = len - 1 }
+            .Convolve(slot, amount)
+        },
+        "clip" | "saturate" => {
+            let curve = if kind == "clip" {
+                let ceiling = Libm.powf(10.0, p.f("ceiling").to_f32() / 20.0)
+                if !ceiling.is_finite() || ceiling <= 0.0 { fail bad_value("invalid clipping ceiling") }
+                Drive { kind: if p.s("mode") == "soft" { .SoftClip } else { .HardClip }, value: ceiling.to_f64() }
+            } else {
+                let amount = p.f("amount").to_f32()
+                if amount < 0.0 || amount > 1.0 { fail bad_value("invalid saturation amount") }
+                if amount == 0.0 { return .Scalar(1.0) }
+                saturation_curve(saturation_kind(p.s("kind"))?, amount.to_f64())
+            }
+            n.nonlinear = shaper(32)
+            n.latency += 800
+            .Shape(curve)
+        },
+        _ => fail invalid("unsupported graph node: $kind"),
+    }
+}
+
+priv fn compile_graph(graph: J, target: str, ctx: Binding, bank: Bank, duration: u64) -> Graph needs { Libm } fails { EngineError } {
+    let order = plan(graph, target)?
+    let rate = ctx.rate.to_u64()
+    let g = Graph { rate, spare: silence(rate, BLOCK) }
+    let indices: Vec<u64> = []
+    let history: u64 = 0
+    for slot in order {
+        let n = Processor { input_end: duration, admitted: duration }
+        for index in slot.inputs {
+            let i = indices[index]
+            n.input_latency = std.num.max(n.input_latency, g.nodes[i].latency)
+            n.input_end = std.num.max(n.input_end, g.nodes[i].support)
+            n.admitted = std.num.max(n.admitted, g.nodes[i].admitted)
+        }
+        // Insert delay edges only at joins with unequal path latencies.
+        for index in slot.inputs {
+            let i = indices[index]
+            let difference = n.input_latency - g.nodes[i].latency
+            if difference == 0 { n.inputs.push(i); continue }
+            history += difference
+            if history > 33554432 { fail limit("graph alignment history too large") }
+            n.inputs.push(g.nodes.len())
+            g.nodes.push(Processor { op: .Align, inputs: [i], history: silence(rate, difference), cursor: [0] })
+            g.outputs.push(silence(rate, BLOCK))
+        }
+        n.latency = n.input_latency
+        let v = graph.field("nodes").field(slot.id)
+        let op = setup_kernel(mut n, v, ctx, bank)?
+        n.op = op
+        history += n.history.frames()
+        if history > 33554432 { fail limit("graph history too large") }
+        n.support = if op is .Filter(_) || op is .Delay(_, false) { std.u64.MAX } else { n.input_end.saturating_add(n.tail) }
+        n.admitted += n.tail
+        g.latency = n.latency
+        g.tail = n.admitted - duration
+        indices.push(g.nodes.len())
+        g.nodes.push(n)
+        g.outputs.push(silence(rate, BLOCK))
+    }
+    g
+}
+
+priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch, rate: f64,
+                     absolute: u64, count: u64, mut out: Pcm) needs { Libm } fails { EngineError } {
+    let skip = std.num.min(count, n.input_latency.saturating_sub(absolute))
+    let frames = count - skip
+    let first = absolute + skip - n.input_latency
+    if skip > 0 { out.clear(skip) }
+    if frames == 0 { return }
+    let op = n.op
+    match op {
+        .DC(value) => {
+            for i in 0..count { out.left[i] = value; out.right[i] = value }
+        },
+        .Impulse => {
+            out.clear(count)
+            if first == 0 { out.left[0] = 1.0; out.right[0] = 1.0 }
+        },
+        .Oscillator(wave, antialias) => {
+            n.a.fill64(first, rate, mut s.freq[0..frames])?
+            n.b.fill64(first, rate, mut s.width[0..frames])?
+            let _ = oscillator(wave, antialias, rate, s.freq, s.width, n.weights, mut n.phase,
+                               mut out.left[0..frames], mut out.right[0..frames])
+        },
+        .Noise(kind) => {
+            let _ = noise(kind, mut n.cursor, mut n.state, mut out.left[0..frames], mut out.right[0..frames])
+        },
+        .Player(slot) => {
+            let num = std.num.min(frames, bank.samples[slot].frames().saturating_sub(first))
+            if num < frames { out.clear(frames) }
+            out.copy_from(0, bank.samples[slot], first, num)
+        },
+        .Sum => {
+            out.clear(count)
+            for i in n.inputs {
+                let _ = mix(inputs[i].left[skip..count], inputs[i].right[skip..count],
+                            mut out.left[skip..count], mut out.right[skip..count])
+            }
+        },
+        .Multiply => {
+            let a = n.inputs[0]
+            let b = n.inputs[1]
+            let _ = multiply(inputs[a].left[skip..count], inputs[a].right[skip..count],
+                inputs[b].left[skip..count], inputs[b].right[skip..count], mut out.left[skip..count], mut out.right[skip..count])
+        },
+        .Scalar(value) => {
+            let a = n.inputs[0]
+            let _ = scale(inputs[a].left[skip..count], inputs[a].right[skip..count], value, mut out.left[skip..count], mut out.right[skip..count])
+        },
+        .MultiplyControl => {
+            let a = n.inputs[0]
+            n.a.fill(first, rate, mut s.a[0..frames])?
+            let _ = multiply(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a, s.a,
+                             mut out.left[skip..count], mut out.right[skip..count])
+        },
+        .Decay(start, seconds) => {
+            let a = n.inputs[0]
+            for i in 0..frames {
+                let level = decay_level(first + i - start, rate, seconds)
+                out.left[skip + i] = inputs[a].left[skip + i] * level
+                out.right[skip + i] = inputs[a].right[skip + i] * level
+            }
+        },
+        .Gain => {
+            let a = n.inputs[0]
+            let len = if n.a.literal() { 1 } else { frames }
+            n.a.fill(first, rate, mut s.a[0..len])?
+            let _ = gain(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a[0..len],
+                         mut out.left[skip..count], mut out.right[skip..count])
+        },
+        .Pan(law) => {
+            let a = n.inputs[0]
+            let len = if n.a.literal() { 1 } else { frames }
+            n.a.fill(first, rate, mut s.a[0..len])?
+            let _ = pan(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a[0..len], law,
+                        mut out.left[skip..count], mut out.right[skip..count])
+        },
+        .Filter(mode) => {
+            let a = n.inputs[0]
+            n.a.fill(first, rate, mut s.a[0..frames])?
+            n.b.fill(first, rate, mut s.b[0..frames])?
+            let _ = filter(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a, s.b, rate.to_f32(),
+                           mode, mut n.state, mut out.left[skip..count], mut out.right[skip..count])
+        },
+        .Delay(damping, moving) => {
+            let a = n.inputs[0]
+            if n.a.literal() && n.a.constant() == 0.0 { out.copy_from(skip, inputs[a], skip, frames); return }
+            let active = if moving { std.num.min(frames, n.support.saturating_sub(first)) } else { frames }
+            if active < frames { out.clear(count) }
+            let times = if n.a.literal() { 0 } else { active }
+            n.a.fill64(first, rate, mut s.freq[0..times])?
+            n.b.fill(first, rate, mut s.b[0..active])?
+            let _ = delay(inputs[a].left[skip..count], inputs[a].right[skip..count], s.freq[0..times], rate, s.b, damping,
+                          mut n.history.left, mut n.history.right, mut n.cursor, mut n.state,
+                          mut out.left[skip..(skip + active)], mut out.right[skip..(skip + active)])
+        },
+        .Convolve(slot, amount) => {
+            let a = n.inputs[0]
+            let status = convolve(inputs[a].left[skip..count], inputs[a].right[skip..count], bank.samples[slot].left,
+                bank.samples[slot].right, amount, mut n.history.left, mut n.history.right, mut n.cursor,
+                mut out.left[skip..count], mut out.right[skip..count])
+            if status != 1 { fail error("NON_FINITE_AUDIO", "non-finite convolution output") }
+        },
+        .Shape(curve) => {
+            let a = n.inputs[0]
+            n.nonlinear.process(curve, first, n.input_end, inputs[a].left[skip..count], inputs[a].right[skip..count],
+                                mut out.left[skip..count], mut out.right[skip..count])
+        },
+        .Align => {
+            let a = n.inputs[0]
+            let j = n.cursor[0]
+            for i in 0..count {
+                out.left[i] = n.history.left[j]
+                out.right[i] = n.history.right[j]
+                n.history.left[j] = inputs[a].left[i]
+                n.history.right[j] = inputs[a].right[i]
+                j += 1
+                if j == n.history.frames() { j = 0 }
+            }
+            n.cursor[0] = j
+        },
+    }
+}
+
+// One spare block avoids any aliasing between the current processor's output
+// and its borrowed inputs. No processor retains samples owned by another node.
+pub fn Graph.process(mut g: Graph, bank: Bank, count: u64) needs { Libm } fails { EngineError } {
+    if count > BLOCK { fail error("INVALID_BLOCK", "too many graph frames") }
+    for i in 0..g.nodes.len() {
+        process_node(mut g.nodes[i], g.outputs, bank, mut g.scratch, g.rate.to_f64(), g.cursor, count, mut g.spare)?
+        if g.nodes[i].inputs.is_empty() && g.cursor + count > g.nodes[i].input_end {
+            let inactive = g.nodes[i].input_end.saturating_sub(g.cursor)
+            for k in inactive..count { g.spare.left[k] = 0.0; g.spare.right[k] = 0.0 }
+        }
+        std.mem.swap(mut g.outputs[i], mut g.spare)
+    }
+    g.cursor += count
+}
+
+pub fn Graph.render(mut g: Graph, bank: Bank, start: u64, end: u64) -> Pcm needs { Libm } fails { EngineError } {
+    let audio = silence(g.rate, end - start)
+    let begin = start + g.latency
+    let stop = end + g.latency
+    let output = g.outputs.len() - 1
+    while g.cursor < stop {
+        let first = g.cursor
+        let count = std.num.min(BLOCK, stop - first)
+        g.process(bank, count)?
+        if g.cursor > begin {
+            let skip = begin.saturating_sub(first)
+            audio.copy_from(first + skip - begin, g.outputs[output], skip, count - skip)
+        }
+    }
+    audio
+}
+
+test "oscillator and gain reproduce the native half-second tone regardless of partition" {
+    provide { Libm } {
+        let doc = std.json.Doc.parse(r#"{"nodes":{"o":{"id":"o","inputs":[],"type":"oscillator","parameters":{"wave":"sine","antialias":true,"frequency":{"unit":"hz","value":440}}},"g":{"id":"g","inputs":["o"],"type":"gain","parameters":{"amount":{"unit":"db-gain","value":-6}}}}}"#)?
+        let bank = Bank {}
+        let ctx = Binding { rate: 48000.0 }
+        let graph = compile_graph(root(doc), "g", ctx, bank, 24000)?
+        let pcm = graph.render(bank, 0, 24000)?
+        let split = compile_graph(root(doc), "g", ctx, bank, 24000)?
+        let a = split.render(bank, 0, 193)?
+        let b = split.render(bank, 193, 24000)?
+        for i in 0..193 { assert a.left[i] == pcm.left[i] }
+        for i in 193..24000 { assert b.right[i - 193] == pcm.right[i] }
+        assert pcm.frames() == 24000 && pcm.left[0] == 0.0
+    }
+}

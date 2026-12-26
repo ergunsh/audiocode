@@ -1,3 +1,5 @@
+namespace audiocode
+
 // Use the same platform libm as the native Rust renderer. A one-bit
 // difference in a gain or phase changes content-addressed PCM hashes.
 pub extern service Libm {
@@ -6,9 +8,28 @@ pub extern service Libm {
     fn powf(x: f32, y: f32) -> f32 = "powf"
     fn sin(x: f64) -> f64 = "sin"
     fn cos(x: f64) -> f64 = "cos"
+    fn pow(x: f64, y: f64) -> f64 = "pow"
+    fn log(x: f64) -> f64 = "log"
+    fn log2(x: f64) -> f64 = "log2"
+    fn log10(x: f64) -> f64 = "log10"
+    fn exp(x: f64) -> f64 = "exp"
+    fn tan(x: f64) -> f64 = "tan"
+    fn tanh(x: f64) -> f64 = "tanh"
+    fn atan(x: f64) -> f64 = "atan"
+    fn atan2(x: f64, y: f64) -> f64 = "atan2"
+    fn sqrt(x: f64) -> f64 = "sqrt"
+    fn acos(x: f64) -> f64 = "acos"
+    fn tanf(x: f32) -> f32 = "tanf"
+    fn atanf(x: f32) -> f32 = "atanf"
+    fn tanhf(x: f32) -> f32 = "tanhf"
+    fn expf(x: f32) -> f32 = "expf"
+    fn logf(x: f32) -> f32 = "logf"
+    fn log10f(x: f32) -> f32 = "log10f"
+    fn sqrtf(x: f32) -> f32 = "sqrtf"
+    fn floor(x: f64) -> f64 = "floor"
+    fn ceil(x: f64) -> f64 = "ceil"
 }
 
-@export("ac_mix")
 pub fn mix(left: [f32], right: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 {
     for i in 0..out_l.len() {
         out_l[i] += left[i]
@@ -17,7 +38,6 @@ pub fn mix(left: [f32], right: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32
     1
 }
 
-@export("ac_multiply")
 pub fn multiply(left: [f32], right: [f32], factor_l: [f32], factor_r: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 {
     for i in 0..out_l.len() {
         out_l[i] = left[i] * factor_l[i]
@@ -26,7 +46,6 @@ pub fn multiply(left: [f32], right: [f32], factor_l: [f32], factor_r: [f32], mut
     1
 }
 
-@export("ac_scale")
 pub fn scale(left: [f32], right: [f32], factor: f32, mut out_l: [f32], mut out_r: [f32]) -> u32 {
     apply_scale(left, right, factor, mut out_l, mut out_r)
 }
@@ -39,7 +58,6 @@ priv fn apply_scale(left: [f32], right: [f32], factor: f32, mut out_l: [f32], mu
     1
 }
 
-@export("ac_gain")
 pub fn gain(left: [f32], right: [f32], db: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 needs { Libm } {
     // A singleton slice denotes a literal, or a one-frame control block.
     if db.len() == 1 {
@@ -63,7 +81,6 @@ priv fn pan_gains(value: f32, linear: u32) -> (f32, f32) needs { Libm } {
     (Libm.cosf(angle), Libm.sinf(angle))
 }
 
-@export("ac_pan")
 pub fn pan(left: [f32], right: [f32], positions: [f32], linear: u32, mut out_l: [f32], mut out_r: [f32]) -> u32 needs { Libm } {
     if positions.len() == 1 {
         let (l, r) = pan_gains(positions[0], linear)

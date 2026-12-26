@@ -1,0 +1,106 @@
+namespace audiocode
+
+// Read-only views over one parsed IR. Preserve the difference between
+// absent members and null. Compile frequently used parameters before DSP.
+@derive(Copy)
+pub struct J { node: std.json.DocNode, present: bool = true }
+
+priv fn root(doc: std.json.Doc) -> J from { doc } { J { node: doc.root() } }
+
+pub fn J.field(v: J, key: str) -> J from { v } {
+    if v.present && v.node.get(key) is .Some(n) { return J { node: n } }
+    J { node: v.node, present: false }
+}
+
+pub fn J.at(v: J, index: u64) -> J from { v } {
+    if v.present && v.node.at(index) is .Some(n) { return J { node: n } }
+    J { node: v.node, present: false }
+}
+
+pub fn J.missing(v: J) -> bool { !v.present }
+pub fn J.empty(v: J) -> bool { if v.present { return v.node.is_null() }; true }
+pub fn J.array(v: J) -> bool { if v.present { return v.node.is_array() }; false }
+pub fn J.object(v: J) -> bool { if v.present { return v.node.is_object() }; false }
+pub fn J.string(v: J) -> bool { if v.present { return v.node.is_str() }; false }
+pub fn J.number(v: J) -> bool { if v.present { return v.node.is_number() }; false }
+pub fn J.len(v: J) -> u64 { if v.present { return v.node.len() }; 0 }
+pub fn J.text(v: J) -> str { if v.present { return v.node.as_str() ?? "" }; "" }
+pub fn J.flag(v: J) -> bool { if v.present { return v.node.as_bool() ?? false }; false }
+pub fn J.uint(v: J) -> u64 { if v.present { return v.node.as_u64() ?? 0 }; 0 }
+pub fn J.int(v: J) -> i64 { if v.present { return v.node.as_i64() ?? 0 }; 0 }
+pub fn J.num(v: J) -> f64 { if v.present { return v.node.as_f64() ?? 0.0 }; 0.0 }
+pub fn J.s(v: J, key: str) -> str { v.field(key).text() }
+pub fn J.value(v: J) -> f64 { if v.number() { v.num() } else { v.field("value").num() } }
+pub fn J.f(v: J, key: str) -> f64 { v.field(key).value() }
+
+pub fn J.raw(v: J) -> str {
+    if v.present { return std.text.from_utf8_slice(v.node.raw_bytes()) ?? "null" }
+    "null"
+}
+
+pub fn J.keys(v: J) -> Vec<str> {
+    let names: Vec<str> = []
+    if v.present {
+        let it = v.node.fields()
+        while it.next(v.node) is .Some(pair) { names.push(pair.key_str()) }
+    }
+    names.sort()
+    names
+}
+
+pub fn J.items(v: J) -> Vec<J> from { v } {
+    let values: Vec<J> = []
+    if v.present {
+        let it = v.node.elems()
+        while it.next(v.node) is .Some(child) { values.push(J { node: child }) }
+    }
+    values
+}
+
+priv fn quote(s: str) -> str { std.json.encode(s) }
+priv fn object(pairs: [(str, str)]) -> str {
+    let out = "{"
+    for pair in pairs {
+        if out.len() > 1 { out.push(",") }
+        out.push(quote(pair.0))
+        out.push(":")
+        out.push(pair.1)
+    }
+    out.push("}")
+    out
+}
+priv fn array(values: Vec<str>) -> str {
+    let body = std.text.join(values, ",")
+    "[$body]"
+}
+
+priv fn canonical(v: J) -> str {
+    if v.object() {
+        let pairs: Vec<(str, str)> = []
+        for k in v.keys() {
+            let item = canonical(v.field(k))
+            pairs.push((k.clone(), item))
+        }
+        return object(pairs)
+    }
+    if v.array() {
+        let values: Vec<str> = []
+        for item in v.items() { values.push(canonical(item)) }
+        return array(values)
+    }
+    if v.string() { return quote(v.text()) }
+    v.raw()
+}
+
+priv fn digest(data: [u8]) -> str {
+    let hash = std.crypto.sha256(data)
+    "sha256:${std.enc.hex_32(hash)}"
+}
+
+test "read parsed IR once and order members by key" {
+    let tree = std.json.Doc.parse(r#"{"z":true, "a":[1,{"u":"f"}]}"#)?
+    let x = root(tree)
+    assert x.field("z").flag()
+    assert x.field("a").at(1).s("u") == "f"
+    assert canonical(x) == r#"{"a":[1,{"u":"f"}],"z":true}"#
+}

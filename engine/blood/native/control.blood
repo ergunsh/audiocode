@@ -1,0 +1,358 @@
+namespace audiocode
+
+// Bind authored controls once per graph/voice. No JSON, maps, allocations or
+// string dispatch in the per-sample evaluator.
+pub struct Binding {
+    rate: f64, seed: i64 = 0, note: str = "", start: u64 = 0, release: u64 = std.u64.MAX,
+    frequency: f64 = 0.0, glide_from: f64 = 0.0, glide_time: f64 = 0.0, note_seed: u64 = 0,
+    velocity: f64 = 1.0, parameters: Map<str, f64> = Map.new(),
+}
+
+@derive(Copy)
+pub struct Envelope {
+    attack: f64 = 0.0, decay: f64 = 0.0, sustain: f64 = 1.0, release: f64 = 0.0,
+    exponential: bool = false,
+}
+priv fn envelope(p: J) -> Envelope {
+    Envelope {
+        attack: p.f("attack") / 1000.0, decay: p.f("decay") / 1000.0, sustain: p.f("sustain"),
+        release: p.f("release") / 1000.0, exponential: p.s("curve") != "linear",
+    }
+}
+
+priv fn interpolate(a: f64, b: f64, t: f64, exponential: bool) -> f64 needs { Libm } {
+    if exponential && a > 0.0 && b > 0.0 { return a * Libm.pow(b / a, t) }
+    a + (b - a) * t
+}
+priv fn progress(time: f64, duration: f64) -> f64 {
+    if duration == 0.0 { return 1.0 }
+    std.num.clamp(time / duration, 0.0, 1.0)
+}
+pub fn Envelope.level(e: Envelope, time: f64) -> f64 needs { Libm } {
+    if time < e.attack {
+        let t = progress(time, e.attack)
+        return if e.exponential { t * t } else { t }
+    }
+    if time < e.attack + e.decay {
+        return interpolate(1.0, e.sustain, progress(time - e.attack, e.decay), e.exponential)
+    }
+    e.sustain
+}
+pub fn Envelope.sample(e: Envelope, frame: u64, start: u64, release: u64, rate: f64) -> f64 needs { Libm } {
+    let time = frame.saturating_sub(start).to_f64() / rate
+    if frame < release { return e.level(time) }
+    let off = release.saturating_sub(start).to_f64() / rate
+    interpolate(e.level(off), 0.0, progress(time - off, e.release), e.exponential)
+}
+
+@derive(Copy)
+pub enum Shape { Sine, Saw, Square, Triangle }
+
+priv fn shape_id(name: str) -> Shape fails { EngineError } {
+    match name {
+        "sine" | "" => .Sine, "saw" => .Saw, "square" => .Square, "triangle" => .Triangle,
+        _ => fail error("INVALID_CONTROL", "unknown waveform: $name")
+    }
+}
+priv fn wave_value(shape: Shape, phase: f64, width: f64) -> f64 needs { Libm } {
+    match shape {
+        .Sine => Libm.sin(std.f64.TAU * phase),
+        .Saw => 2.0 * phase - 1.0,
+        .Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
+        .Square => if phase < width { 1.0 } else { -1.0 },
+    }
+}
+
+priv fn digest_prefix(data: [u8]) -> u64 {
+    let hash = std.crypto.sha256(data)
+    std.bytes.load_u64_le(hash, 0)
+}
+priv fn stream_seed(seed: i64, stream: str, note: str) -> u64 {
+    let b = std.bytes.Bytes.new()
+    b.push_str("audiocode-stochastic-control-v1")
+    b.push_u64_le(seed.to_u64())
+    b.push_u64_le(stream.len())
+    b.push_str(stream)
+    if note.is_empty() { b.push_byte(0) }
+    else { b.push_byte(1); b.push_u64_le(note.len()); b.push_str(note) }
+    digest_prefix(b.view_of())
+}
+
+@overflow(wrap)
+priv fn splitmix(seed: u64, index: u64) -> u64 {
+    let n = seed + (index + 1) * 0x9e37_79b9_7f4a_7c15
+    n = (n ^ (n >> 30)) * 0xbf58_476d_1ce4_e5b9
+    n = (n ^ (n >> 27)) * 0x94d0_49bb_1331_11eb
+    n = n ^ (n >> 31)
+    n
+}
+priv fn uniform(seed: u64, index: u64) -> f64 {
+    (splitmix(seed, index) >> 11).to_f64() * (1.0 / 9007199254740992.0)
+}
+priv fn bipolar(seed: u64, index: u64) -> f64 { 2.0 * uniform(seed, index) - 1.0 }
+priv fn reflect(x: f64) -> f64 {
+    if x > 1.0 { 2.0 - x } else if x < -1.0 { -2.0 - x } else { x }
+}
+
+@derive(Copy)
+pub enum Interpolation { Step, Linear, Exponential, Smooth }
+@derive(Copy)
+pub enum Control {
+    Literal(f64), Glide(f64, f64, f64), Gate, Adsr(Envelope), Curve(f64, bool), Exp(f64, f64, f64),
+    Plus, Minus, Times(f64), Clamp(f64, f64), MapRange(f64, f64, f64, f64, bool),
+    Transpose(f64), Lfo(Shape, f64, f64), IntegratedLfo(Shape, f64),
+    Stochastic(u64, f64, f64, bool),
+}
+
+pub struct Param {
+    op: Control = .Literal(0.0), inputs: Vec<Param> = [],
+    points: Vec<(f64, f64)> = [], interpolation: Interpolation = .Linear,
+    clock: MusicalClock = MusicalClock {}, bars: bool = false,
+    origin: u64 = 0, release: u64 = std.u64.MAX,
+    cursor: u64 = 0, state: f64 = 0.0,
+}
+
+priv fn fixed(value: f64) -> Param { Param { op: .Literal(value) } }
+pub fn Param.literal(x: Param) -> bool { x.op is .Literal(_) }
+pub fn Param.constant(x: Param) -> f64 { if x.op is .Literal(a) { return a }; 0.0 }
+
+priv fn control_error(text: str) -> EngineError { error("INVALID_CONTROL", text) }
+priv fn param(v: J, ctx: Binding) -> Param fails { EngineError } {
+    if v.s("kind") == "control-v1" { return compile_control(v.field("control"), ctx, 0)? }
+    if v.field("type").string() { return compile_control(v, ctx, 0)? }
+    if !v.number() && !v.field("value").number() { fail bad_value("expected a number, unit value or control") }
+    fixed(v.value())
+}
+priv fn compile_control(v: J, ctx: Binding, depth: u64) -> Param fails { EngineError } {
+    if depth > 64 { fail limit("control nesting exceeds 64") }
+    let p = v.field("parameters")
+    let kind = v.s("type")
+    let voice = v.s("scope") == "voice"
+    if voice && ctx.note.is_empty() { fail error("UNBOUND_VOICE_CONTROL", "voice control outside an instrument") }
+    let origin = if voice { ctx.start } else { 0 }
+    let c = Param { origin, cursor: origin, release: ctx.release }
+    for item in v.field("inputs").items() {
+        let input = compile_control(item, ctx, depth + 1)?
+        c.inputs.push(input)
+    }
+    let n = c.inputs.len()
+    let expected: u64 = match kind {
+        "transpose" => if n == 2 { 2 } else { 1 },
+        "plus" | "minus" => 2,
+        "times" | "map" | "clamp" | "lfo-rate" => 1,
+        _ => 0,
+    }
+    if n != expected { fail control_error("wrong number of inputs for $kind") }
+    if !p.field("clock").empty() {
+        c.clock = musical_clock(p.field("clock"))?
+        c.bars = p.field("rate").s("unit") == "bars" || v.field("inputs").at(0).s("unit") == "bars"
+    }
+    let width = if p.field("width").empty() { 0.5 } else { p.f("width") }
+    c.interpolation = match p.s("interpolation") {
+        "step" => .Step, "exponential" => .Exponential, "smooth" => .Smooth, _ => .Linear,
+    }
+    let op: Control = match kind {
+        "constant" => .Literal(p.f("value")),
+        "rel-note" => if ctx.glide_time > 0.0 && ctx.glide_from > 0.0 && ctx.glide_from != ctx.frequency {
+            .Glide(ctx.glide_from, ctx.frequency, ctx.glide_time)
+        } else { .Literal(ctx.frequency) },
+        "rel-velocity" => .Literal(ctx.velocity),
+        "rel-parameter" => .Literal(ctx.parameters.get(p.s("name")) ?? p.f("default")),
+        "rel-gate" => .Gate,
+        "adsr" => .Adsr(envelope(p)),
+        "curve" | "pattern-curve" => {
+            let musical = !c.clock.tempo.is_empty()
+            let points = p.field("points")
+            if points.len() == 0 || points.len() > 100000 { fail control_error("invalid curve length") }
+            let last = -1.0
+            for point in points.items() {
+                let t = if musical {
+                    round_even(c.clock.seconds(beats(point.field("at"))?) * ctx.rate)
+                } else { point.f("at") }
+                if t < last { fail control_error("curve points out of order") }
+                c.points.push((t, point.f("value")))
+                last = t
+            }
+            .Curve(p.f("rateHz"), musical)
+        },
+        "exp" => .Exp(p.f("from"), p.f("to"), p.f("time")),
+        "plus" => .Plus,
+        "minus" => .Minus,
+        "times" => .Times(p.f("value")),
+        "clamp" => {
+            if p.f("lo") > p.f("hi") { fail control_error("invalid clamp limits") }
+            .Clamp(p.f("lo"), p.f("hi"))
+        },
+        "map" => {
+            let input = p.field("input")
+            let output = p.field("output")
+            if input.len() != 2 || output.len() != 2 { fail control_error("invalid map range") }
+            .MapRange(input.at(0).value(), input.at(1).value(), output.at(0).value(), output.at(1).value(), p.s("curve") == "exponential")
+        },
+        "transpose" => {
+            let offset = p.field("offset")
+            let value = offset.value()
+            .Transpose(match offset.s("unit") {
+                "octaves" => value * 12.0, "cents" => value / 100.0, _ => value,
+            })
+        },
+        "lfo" => .Lfo(shape_id(p.s("shape"))?, width, p.f("rate")),
+        "lfo-rate" => .IntegratedLfo(shape_id(p.s("shape"))?, width),
+        "random-unipolar" | "random-bipolar" | "random-walk" | "sample-hold" => {
+            let seed = if p.field("seed").empty() { ctx.seed } else { p.field("seed").int() }
+            let stream = stream_seed(seed, p.s("randomStreamId"), if voice { ctx.note.clone() } else { "" })
+            if kind == "random-unipolar" { return fixed(uniform(stream, 0)) }
+            if kind == "random-bipolar" { return fixed(bipolar(stream, 0)) }
+            if p.f("step") < 0.0 || p.f("step") > 1.0 { fail control_error("invalid random walk step") }
+            c.cursor = 0
+            .Stochastic(stream, p.f("rate"), p.f("step"), kind == "random-walk")
+        },
+        _ => fail control_error("unsupported control type: $kind"),
+    }
+    c.op = op
+    c
+}
+
+priv fn round_even(value: f64) -> f64 {
+    let lower = value.floor()
+    let fraction = value - lower
+    if fraction < 0.5 || (fraction == 0.5 && lower.abs().to_u64() % 2 == 0) { lower } else { lower + 1.0 }
+}
+
+priv fn curve_at(x: Param, time: f64, musical: bool) -> f64 needs { Libm } {
+    let step = x.interpolation is .Step
+    let lo: u64 = 1
+    let hi = x.points.len()
+    while lo < hi {
+        let mid = (hi + lo) / 2
+        let end = x.points[mid].0
+        if end < time || ((step || musical) && end == time) { lo = mid + 1 } else { hi = mid }
+    }
+    let previous = x.points[lo - 1]
+    if step || lo == x.points.len() { return previous.1 }
+    let next = x.points[lo]
+    interpolate(previous.1, next.1, progress(time - previous.0, next.0 - previous.0), x.interpolation is .Exponential)
+}
+
+priv fn position(x: Param, frame: u64, rate: f64, frequency: f64) -> f64 {
+    if x.clock.tempo.is_empty() { return frame.saturating_sub(x.origin).to_f64() / rate * frequency }
+    let now = x.clock.at(std.num.max(frame, x.origin), rate, x.bars)
+    (now - x.clock.at(x.origin, rate, x.bars)) / frequency
+}
+
+priv fn stochastic(mut x: Param, pos: f64, seed: u64, step: f64, walk: bool) -> f64 fails { EngineError } {
+    if !(pos >= 0.0 && pos < 9007199254740992.0) { fail limit("stochastic position is out of range") }
+    let index = pos.to_u64()
+    let fraction = pos.fract()
+    let weight = match x.interpolation {
+        .Step => 0.0,
+        .Smooth => fraction * fraction * (3.0 - 2.0 * fraction),
+        _ => fraction,
+    }
+    if !walk {
+        let a = bipolar(seed, index)
+        return a + (bipolar(seed, index + 1) - a) * weight
+    }
+    if index > 1000000 || (index == 1000000 && weight > 0.0) { fail limit("random walk update horizon exceeded") }
+    if index < x.cursor { x.cursor = 0; x.state = 0.0 }
+    while x.cursor < index {
+        x.cursor += 1
+        x.state = reflect(x.state + step * bipolar(seed, x.cursor))
+    }
+    let next = reflect(x.state + step * bipolar(seed, index + 1))
+    x.state + (next - x.state) * weight
+}
+
+priv fn integrated_phase(mut x: Param, frame: u64, rate: f64) -> f64 needs { Libm } fails { EngineError } {
+    if frame < x.cursor { x.cursor = x.origin; x.state = 0.0 }
+    while x.cursor < frame {
+        let value = x.inputs[0].sample(x.cursor, rate)?
+        if value <= 0.0 { fail control_error("LFO rate must be positive") }
+        let cycles = if x.clock.tempo.is_empty() { value / rate } else {
+            (x.clock.at(x.cursor + 1, rate, x.bars) - x.clock.at(x.cursor, rate, x.bars)) / value
+        }
+        x.state = (x.state + cycles.fract()).fract()
+        x.cursor += 1
+    }
+    x.state
+}
+
+pub fn Param.sample(mut x: Param, frame: u64, rate: f64) -> f64 needs { Libm } fails { EngineError } {
+    let op = x.op
+    let value = match op {
+        .Literal(a) => a,
+        .Glide(a, b, seconds) => glide_at(a, b, seconds, frame.saturating_sub(x.origin), rate),
+        .Gate => if frame < x.release { 1.0 } else { 0.0 },
+        .Adsr(e) => e.sample(frame, x.origin, x.release, rate),
+        .Curve(hz, musical) => {
+            let time = if hz > 0.0 {
+                (frame.to_f64() * hz / rate).floor() / hz * (if musical { rate } else { 1000.0 })
+            } else if musical { frame.to_f64() } else { frame.saturating_sub(x.origin).to_f64() / rate * 1000.0 }
+            curve_at(x, time, musical)
+        },
+        .Exp(a, b, ms) => interpolate(a, b, progress(frame.saturating_sub(x.origin).to_f64() / rate * 1000.0, ms), true),
+        .Plus => x.inputs[0].sample(frame, rate)? + x.inputs[1].sample(frame, rate)?,
+        .Minus => x.inputs[0].sample(frame, rate)? - x.inputs[1].sample(frame, rate)?,
+        .Times(a) => x.inputs[0].sample(frame, rate)? * a,
+        .Clamp(lo, hi) => std.num.clamp(x.inputs[0].sample(frame, rate)?, lo, hi),
+        .MapRange(a, b, lo, hi, exponential) => {
+            let t = if b == a { 0.0 } else { (x.inputs[0].sample(frame, rate)? - a) / (b - a) }
+            interpolate(lo, hi, t, exponential)
+        },
+        .Transpose(offset) => {
+            let semitones = if x.inputs.len() == 2 { x.inputs[1].sample(frame, rate)? * 12.0 } else { offset }
+            x.inputs[0].sample(frame, rate)? * Libm.pow(2.0, semitones / 12.0)
+        },
+        .Lfo(shape, width, hz) => wave_value(shape, position(x, frame, rate, hz).fract(), width),
+        .IntegratedLfo(shape, width) => wave_value(shape, integrated_phase(mut x, frame, rate)?, width),
+        .Stochastic(seed, hz, step, walk) => {
+            let pos = position(x, frame, rate, hz)
+            stochastic(mut x, pos, seed, step, walk)?
+        },
+    }
+    if !value.is_finite() { fail control_error("non-finite control value") }
+    value
+}
+
+pub fn Param.fill(mut x: Param, first: u64, rate: f64, mut out: [f32]) needs { Libm } fails { EngineError } {
+    if x.op is .Literal(v) {
+        for i in 0..out.len() { out[i] = v.to_f32() }
+        return
+    }
+    for i in 0..out.len() { out[i] = x.sample(first + i, rate)?.to_f32() }
+}
+pub fn Param.fill64(mut x: Param, first: u64, rate: f64, mut out: [f64]) needs { Libm } fails { EngineError } {
+    if x.op is .Literal(v) {
+        for i in 0..out.len() { out[i] = v }
+        return
+    }
+    for i in 0..out.len() { out[i] = x.sample(first + i, rate)? }
+}
+
+test "stateful rates and walks agree across seeks" {
+    provide { Libm } {
+        let phase = Param { op: .IntegratedLfo(.Saw, 0.5), inputs: [fixed(200.0)] }
+        assert phase.sample(0, 48000.0)? == -1.0
+        let t = phase.sample(1550, 48000.0)?
+        let _ = phase.sample(400, 48000.0)?
+        assert phase.sample(1550, 48000.0)? == t
+        let walk = Param { op: .Stochastic(13, 30.0, 0.4, true), interpolation: .Smooth }
+        let v = walk.sample(74553, 44100.0)?
+        let _ = walk.sample(30, 44100.0)?
+        assert walk.sample(74553, 44100.0)? == v && v.abs() <= 1.0
+    }
+}
+
+priv fn glide_at(a: f64, b: f64, seconds: f64, age: u64, rate: f64) -> f64 needs { Libm } {
+    let fraction = progress(age.to_f64() / rate, seconds)
+    if fraction == 1.0 || a == b { return b }
+    (a * Libm.pow(b / a, fraction)).to_f32().to_f64()
+}
+
+priv fn voice_seed(prefix: str, id: str) -> u64 {
+    let binary = std.bytes.Bytes.new()
+    binary.push_str(prefix)
+    binary.push_byte(0)
+    binary.push_str(id)
+    splitmix(digest_prefix(binary.view_of()), 0)
+}

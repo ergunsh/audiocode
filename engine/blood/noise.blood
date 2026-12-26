@@ -1,6 +1,7 @@
+namespace audiocode
+
 // The seed and coloring history are owned by the noise-v1 checkpoint.
 // Keep the xorshift recurrence and each f32 rounding point in frame order.
-@export("ac_noise")
 pub fn noise(kind: u32, mut seed: [u64], mut color: [f32], mut left: [f32], mut right: [f32]) -> u32 {
     let state = seed[0]
     let a = color[0]

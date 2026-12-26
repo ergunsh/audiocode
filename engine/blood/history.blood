@@ -1,3 +1,5 @@
+namespace audiocode
+
 // The caller owns both rings and the cursor across processing, seeking and
 // checkpoint restores. A mono impulse can be borrowed by both channels.
 priv fn wet_sample(history: [f32], impulse: [f32], cursor: u64) -> f32 {
@@ -10,7 +12,6 @@ priv fn wet_sample(history: [f32], impulse: [f32], cursor: u64) -> f32 {
     sum.to_f32()
 }
 
-@export("ac_convolve")
 pub fn convolve(left: [f32], right: [f32], ir_l: [f32], ir_r: [f32], amount: f32,
     mut history_l: [f32], mut history_r: [f32], mut cursor: [u64], mut out_l: [f32], mut out_r: [f32]) -> u32 {
     let index = cursor[0]
@@ -33,7 +34,6 @@ pub fn convolve(left: [f32], right: [f32], ir_l: [f32], ir_r: [f32], amount: f32
 
 // An empty time slice selects the fixed-length delay. For modulated time,
 // preserve the original f64 read position and interpolate in f32.
-@export("ac_delay")
 pub fn delay(left: [f32], right: [f32], times: [f64], rate: f64, feedback: [f32], damping: f32,
     mut history_l: [f32], mut history_r: [f32], mut cursor: [u64], mut damp: [f32],
     mut out_l: [f32], mut out_r: [f32]) -> u32 {

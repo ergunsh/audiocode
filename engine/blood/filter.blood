@@ -1,3 +1,5 @@
+namespace audiocode
+
 // Chamberlin SVF. State pairs are [low, band] for left then right.
 priv fn svf_sample(input: f32, f: f32, damping: f32, mode: u32, mut state: [f32]) -> f32 {
     let high = input - state[0] - damping * state[1]
@@ -11,7 +13,6 @@ priv fn svf_sample(input: f32, f: f32, damping: f32, mode: u32, mut state: [f32]
     }
 }
 
-@export("ac_filter")
 pub fn filter(left: [f32], right: [f32], cutoff: [f32], q: [f32], rate: f32, mode: u32,
     mut state: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 needs { Libm } {
     if mode > 3 { return 0 }

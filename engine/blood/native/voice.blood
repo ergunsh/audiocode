@@ -1,0 +1,175 @@
+namespace audiocode
+
+priv fn prepare_synth(p: J, part: Part, ctx: Binding) -> Synth needs { Libm } fails { EngineError } {
+    let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
+    let synth = Synth { noise: NoiseState { seed: std.num.max(1, splitmix(ctx.note_seed, 0)) } }
+    let budget: u64 = 4096
+    if !collect_parts(mut synth, nodes, part.root_id, ctx, mut budget)? { return Synth {} }
+    synth
+}
+
+priv fn synth_note(mut synth: Synth, note: ScheduledNote, env: Envelope, rate: u64, count: u64, detector: bool)
+    -> Pcm needs { Libm } fails { EngineError } {
+    let out = silence(rate, count)
+    let hz = rate.to_f64()
+    let wet = synth.saturation > 0.0 && !detector
+    let extra: u64 = if wet { 800 } else { 0 }
+    let input = Vec.filled<f32>(count + extra, 0.0)
+    for i in 0..count {
+        let frame = note.start + i
+        let v = synth.sample(frame, i, hz)?
+        if detector && synth.saturation > 0.0 {
+            let k = synth.saturation * 12.0
+            v = Libm.tanhf(v * k) / Libm.tanhf(k)
+        }
+        input[i] = v
+    }
+    if wet {
+        let curve = saturation_curve(.Soft, synth.saturation.to_f64())
+        let kernel = shaper(32)
+        let shaped = Vec.filled<f32>(count + extra, 0.0)
+        let right = Vec.filled<f32>(count + extra, 0.0)
+        kernel.process(curve, 0, count, input, input, mut shaped, mut right)
+        std.mem.swap(mut shaped, mut input)
+    }
+    for i in 0..count {
+        let level = gate_level(note, env, note.start + i, hz).to_f32() * note.velocity
+        let sample = input[extra + i] * level
+        if !sample.is_finite() { fail error("NON_FINITE_AUDIO", "voice emitted non-finite sample") }
+        out.left[i] = sample
+        out.right[i] = sample
+    }
+    out
+}
+
+priv fn voice_audio(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64,
+                    bank: Bank, until: u64, detector: bool) -> Pcm needs { Libm } fails { EngineError } {
+    let ctx = note_binding(p, part, note, rate.to_f64(), seed)?
+    let synth = prepare_synth(p, part, ctx)?
+    let stop = std.num.min(until, note.end)
+    let frames = stop.saturating_sub(note.start)
+    if !synth.parts.is_empty() { return synth_note(mut synth, note, part.envelope, rate, frames, detector)? }
+    let ir = p.field("dspGraphs").field(part.graph)
+    let graph = compile_graph(ir, part.root_id, ctx, bank, note.end)?
+    graph.cursor = note.start
+    let out = graph.render(bank, note.start, stop)?
+    for i in 0..frames {
+        let level = gate_level(note, part.envelope, note.start + i, ctx.rate).to_f32() * note.velocity
+        out.left[i] *= level
+        out.right[i] *= level
+    }
+    out
+}
+
+priv fn choose_slot(p: J, part: Part, occupied: [u64], rate: u64, seed: i64, bank: Bank, frame: u64)
+    -> u64 needs { Libm } fails { EngineError } {
+    for slot in 0..occupied.len() {
+        let prior = occupied[slot]
+        if prior == std.u64.MAX || part.notes[prior].end <= frame { return slot }
+    }
+    if part.steal == "none" { fail error("VOICE_OVERFLOW", "instrument polyphony exhausted with steal: none") }
+    let chosen: u64 = 0
+    let best = std.f32.INFINITY
+    let onset = std.u64.MAX
+    for i in 0..occupied.len() {
+        let prior = occupied[i]
+        let level: f32 = if part.steal == "quietest" { std.f32.INFINITY } else { 0.0 }
+        if part.steal == "quietest" && part.notes[prior].start < frame {
+            // The allocator observes the authored sample, before nonlinear
+            // latency. Detector replay is only needed on a quietest collision.
+            let probe = voice_audio(p, part, part.notes[prior], rate, seed, bank, frame, true)?
+            let last = probe.frames() - 1
+            level = std.num.max(probe.left[last].abs(), probe.right[last].abs())
+        }
+        if level < best || (level == best && part.notes[prior].start < onset) {
+            chosen = i
+            onset = part.notes[prior].start
+            best = level
+        }
+    }
+    chosen
+}
+
+// Limit the prepared pool to the maximum number of simultaneously
+// reachable event windows. Include one block of retirement slack. A zero
+// length pair is held because NoteOff sorts before NoteOn at a shared frame.
+priv fn voice_capacity(part: Part, rate: u64, sample: bool) -> u64 {
+    let count = std.num.min(part.voices, part.notes.len())
+    if sample || part.choke != "" || count < 2 { return count }
+    let release = (part.envelope.release * rate.to_f64()).ceil().to_u64()
+    let ends: Vec<u64> = []
+    for note in part.notes {
+        if note.off > note.start { ends.push(note.off.saturating_add(release).saturating_add(BLOCK)) }
+    }
+    ends.sort()
+    let peak: u64 = 0
+    let j: u64 = 0
+    for i in 0..part.notes.len() {
+        while j < ends.len() && ends[j] <= part.notes[i].start { j += 1 }
+        peak = std.num.max(peak, i + 1 - j)
+    }
+    std.num.min(count, peak)
+}
+
+// Allocate in event order, then sum by physical slot. That order is observable
+// in the least significant bits of chords, even for mathematically equal sums.
+priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) needs { Libm } fails { EngineError } {
+    let sample = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player"
+    let used = Vec.filled<u64>(voice_capacity(part, rate, sample), std.u64.MAX)
+    for i in 0..part.notes.len() {
+        let frame = part.notes[i].start
+        let slot = choose_slot(p, part, used, rate, seed, bank, frame)?
+        let prior = used[slot]
+        if prior != std.u64.MAX {
+            if part.glide > 0.0 && !part.notes[prior].choked
+                && (part.notes[prior].end > frame || part.notes[prior].release == frame) {
+                let from_hz = glide_at(part.notes[prior].glide_from, part.notes[prior].pitch, part.glide,
+                                       frame - part.notes[prior].start, rate.to_f64())
+                part.notes[i].glide_from = from_hz
+            }
+            if part.notes[prior].end > frame { part.notes[prior].end = frame }
+        }
+        used[slot] = i
+        part.notes[i].slot = slot
+        if part.one_shot {
+            let ctx = note_binding(p, part, part.notes[i], rate.to_f64(), seed)?
+            let synth = prepare_synth(p, part, ctx)?
+            if !synth.parts.is_empty() {
+                let end = synth.end(frame, part.notes[i].end, ctx.rate)
+                part.notes[i].end = end
+            }
+        }
+    }
+}
+
+priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64) -> Pcm
+    needs { Libm } fails { EngineError } {
+    let result = silence(rate, frames)
+    let order: Vec<(u64,u64)> = []
+    for i in 0..part.notes.len() { order.push((part.notes[i].slot, i)) }
+    order.sort_by(|x: (u64, u64), y: (u64, u64)| -> std.Ordering { x.0.cmp(y.0).then(x.1.cmp(y.1)) })
+    for index in order {
+        let start = part.notes[index.1].start
+        if start >= frames || part.notes[index.1].end <= start { continue }
+        // Render enough real samples to prime the last interpolated sample,
+        // even at a range boundary that cuts through a sustaining note.
+        let audio = voice_audio(p, part, part.notes[index.1], rate, seed, bank, frames + part.latency, false)?
+        result.add(start, audio, 0, std.num.min(audio.frames(), frames - start))
+    }
+    for i in 0..result.frames() {
+        let gain = part.window.gain(i)
+        result.left[i] = result.left[i] * part.gain * gain
+        result.right[i] = result.right[i] * part.gain * gain
+    }
+    result
+}
+
+priv fn play_parts(p: J, mut perf: Performance, bank: Bank, frames: u64) -> Pcm needs { Libm } fails { EngineError } {
+    let output = silence(perf.rate, frames)
+    for i in 0..perf.parts.len() {
+        allocate_part(p, mut perf.parts[i], perf.rate, perf.seed, bank)?
+        let layer = part_audio(p, perf.parts[i], perf.rate, perf.seed, bank, frames)?
+        if !perf.parts[i].ghost { output.add(0, layer, 0, frames) }
+    }
+    output
+}

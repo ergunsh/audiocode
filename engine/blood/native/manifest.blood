@@ -1,0 +1,99 @@
+namespace audiocode
+
+priv fn hex_hash(hash: str) -> str { std.text.strip_prefix(hash, "sha256:") ?? "" }
+
+priv fn filename(name: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let bytes: [u8] = name
+    for v in bytes {
+        if (v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z') || (v >= '0' && v <= '9') || v == '.' || v == '_' || v == '-' {
+            b.push_byte(v)
+        } else {
+            b.push_byte('%')
+            b.push_byte(std.enc.hex_digit_upper(v.to_u64() >> 4))
+            b.push_byte(std.enc.hex_digit_upper(v.to_u64() & 15))
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn build_digest() -> str needs { std.sys.Env, std.sys.Fs } fails { EngineError } {
+    let path = if std.os.linux() { "/proc/self/exe" } else {
+        if std.os.argv0_bytes() is .Some(bytes) { bytes.to_str() ?? "" } else { "" }
+    }
+    digest(read_file(path)?)
+}
+priv fn engine_profile(build_hash: str) -> str needs { std.sys.Env } {
+    // The full build identity belongs in the cache namespace. Never share
+    // renderer objects between two executables, even if their PCM is equal.
+    let arch = if std.os.host_arch() is .Some(.Aarch64) { "aarch64" } else { "x86_64" }
+    let system = if std.os.macos() { "macos" } else if std.os.windows() { "windows" } else { "linux" }
+    let analysis = r#"{"crest":"2","envelope":"stereo-rms50ms-hop10ms-crossings-v1","loudness":"itu-r-bs.1770-4-ebu-tech-3342-v2","peak":"2","spectrum":"radix2-periodic-hann4096-hop2048-power-v2","stereo":"whole-buffer-orthonormal-ms-v2","tapArtifact":"routed-boundary-report-v4","transients":"energy-flux10ms-baseline100ms-refractory50ms-v1","truePeak":"windowed-sinc-4x-24tap-v2"}"#
+    let versions = r#"{"clip":"3","clipAdaptation":"1","compressor":"3","convolve":"1","delay":"1","delayEffect":"3","distortion":"3","eq":"2","gain":"1","impulse":"1","limiter":"1","materializationPlayer":"4","mix":"1","noise":"1","oscillator":"2","pan":"1","reverb":"2","samplePlayer":"3","saturate":"4","sectionTransition":"2","svf12":"1","voiceEnvelope":"2","voiceGate":"5"}"#
+    object([
+        ("analysisVersions",analysis), ("bloodToolchain",quote("blood-0.0.23")),
+        ("canonicalizerVersion",quote("1")), ("compilerVersion",quote("0.1.6")),
+        ("defaultBlockSize","512"), ("defaultRegistryVersion",quote("3")), ("dspPrimitiveVersions",versions),
+        ("engineBuildHash",quote(build_hash)), ("engineVersion",quote("0.1.0")),
+        ("floatingPointMode",quote("blood-ieee754-strict")), ("nativeChannelLayout",quote("stereo")),
+        ("resamplerVersion",quote("kaiser-sinc-radius64-beta12-v1")), ("sampleFormat",quote("f32")),
+        ("targetFeatures","[]"), ("targetTriple",quote("$arch-$system")),
+    ])
+}
+
+priv fn latency(r: Request) -> str {
+    object([("frames","${r.latency}"), ("seconds",unit("seconds", r.latency.to_f64() / r.hz()))])
+}
+priv fn accuracy(r: Request) -> str {
+    let origin = r.processed_from.to_f64() / r.hz()
+    object([("effectivePreroll",unit("ms", (r.start_seconds - origin) * 1000.0)), ("kind",quote("exact")),
+            ("processedFrom",unit("ms", origin * 1000.0)), ("requestedPreroll",unit("ms", r.start_seconds * 1000.0))])
+}
+priv fn render_identity(p: J, r: Request, profile_hash: str) -> str {
+    let range = object([("endSeconds",num(r.end_seconds)), ("startSeconds",num(r.start_seconds))])
+    let fields: Vec<(str,str)> = []
+    if r.taps != "[]" { fields.push(("analysisTaps",r.taps.clone())) }
+    let base: Vec<(str,str)> = [
+        ("checkpoint",r.checkpoint.clone()), ("emittedEndSeconds",num(r.stop().to_f64() / r.hz())),
+        ("encoding",quote(r.encoding)), ("engineProfileHash",quote(profile_hash)),
+        ("intent",quote(r.intent)), ("projectHash",quote(r.project_hash)), ("quality",quote(r.quality)),
+        ("range",range), ("renderIdentityVersion",quote("3")), ("resolvedTailFrames","${r.tail}"),
+        ("sampleRate","${r.rate}"), ("seed","${r.seed}"), ("tail",r.tail_option.clone()),
+        ("targetLatencyFrames","${r.latency}"), ("targetStructuralHash",quote(r.root_hash)),
+    ]
+    for pair in base { fields.push((pair.0.clone(), pair.1.clone())) }
+    if source_kind(p) == "arrangement" && r.target != master_id(p) { fields.push(("timelineTarget",quote(r.target))) }
+    digest(object(fields))
+}
+
+priv fn manifest_nodes(p: J, r: Request) -> str {
+    let nodes = p.field("dspGraphs").field(r.graph_id).field("nodes")
+    let pairs: Vec<(str,str)> = []
+    for key in nodes.keys() {
+        let v = nodes.field(key)
+        let summary = object([("explicitId",v.field("explicitId").raw()), ("purity",quote(v.s("purity"))),
+            ("randomStreamId",v.field("randomStreamId").raw()), ("structuralHash",quote(v.s("structuralHash")))])
+        pairs.push((key.clone(),summary))
+    }
+    object(pairs)
+}
+
+pub struct ResultAudio {
+    hash: str, measurements: str, pcm_hash: str, encoded_hash: str,
+    wav: Vec<u8>, planar: Vec<u8>, tap_refs: str = "[]", taps: str = "[]", diagnostics: Vec<str> = [],
+}
+priv fn manifest(p: J, r: Request, profile: str, result: ResultAudio) -> str {
+    let range = object([("endFrame","${r.stop()}"), ("endSeconds",unit("seconds", r.stop().to_f64() / r.hz())),
+                        ("startFrame","${r.start}"), ("startSeconds",unit("seconds", r.start_seconds))])
+    let output = object([("channels","2"), ("encodedFileHash",quote(result.encoded_hash)), ("encoding",quote(r.encoding)),
+        ("nativePcmHash",quote(result.pcm_hash)), ("stems","{}")])
+    object([
+        ("analysisTaps",result.tap_refs.clone()), ("assets",canonical(p.field("assets"))), ("checkpoint",r.checkpoint.clone()),
+        ("engineProfile",profile.clone()), ("intent",quote(r.intent)), ("latency",latency(r)), ("measurementDetail",quote(r.detail())),
+        ("measurements",result.measurements.clone()), ("nodes",manifest_nodes(p, r)), ("output",output), ("preroll",quote("auto")),
+        ("projectHash",quote(r.project_hash)), ("quality",quote(r.quality)), ("range",range),
+        ("renderHash",quote(result.hash)), ("renderIdentityVersion",quote("3")), ("sampleRate","${r.rate}"),
+        ("schemaVersion",quote("1.9")), ("seed","${r.seed}"), ("stateAccuracy",quote("exact")), ("stems","[]"),
+        ("tail",r.tail_option.clone()), ("target",quote(r.target)), ("temporalAccuracy",accuracy(r)),
+    ])
+}

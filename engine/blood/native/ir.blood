@@ -1,0 +1,192 @@
+namespace audiocode
+
+priv fn source_kind(p: J) -> str { p.field("standalone").s("sourceKind") }
+priv fn timeline(p: J) -> bool { source_kind(p) == "arrangement" || source_kind(p) == "playable" }
+priv fn master_id(p: J) -> str { p.field("roots").s("master") }
+priv fn main_bus_id(p: J) -> str { p.field("masters").field(master_id(p)).s("input") }
+priv fn main_graph_id(p: J) -> str { p.field("buses").field(main_bus_id(p)).field("inputs").at(0).s("graph") }
+priv fn summarize(p: J, hash: str) -> str {
+    let graphs = p.field("dspGraphs")
+    let nodes: u64 = 0
+    if timeline(p) {
+        for name in graphs.keys() { nodes += graphs.field(name).field("nodes").len() }
+    } else { nodes = p.field("dspGraphs").field(main_graph_id(p)).field("nodes").len() }
+    let summary = object([
+        ("nodes", "$nodes"),
+        ("instruments", std.json.encode(p.field("instruments").len())),
+        ("patterns", std.json.encode(p.field("patterns").len())),
+        ("sections", std.json.encode(p.field("sections").len())),
+        ("buses", std.json.encode(p.field("buses").len())),
+    ])
+    object([("ok","true"), ("projectHash",quote(hash)), ("graphSummary",summary), ("diagnostics","[]")])
+}
+
+priv fn expect_fields(v: J, names: [str], code: str) fails { EngineError } {
+    check(v.object(), "expected an object")?
+    for k in v.keys() {
+        let known = false
+        for key in names { if k == key { known = true; break } }
+        if !known { fail error(code, "unknown field $k") }
+    }
+}
+
+priv fn public_id(name: str) fails { EngineError } {
+    let bytes: [u8] = name
+    if bytes.len() == 0 || bytes.len() > 128 { fail error("INVALID_ID", "invalid public ID") }
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { continue }
+        if i > 0 && ((c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_') { continue }
+        fail error("INVALID_ID", "invalid public ID: $name")
+    }
+}
+
+priv fn validate_profile(p: J) fails { EngineError } {
+    let v = p.field("engineProfile")
+    let controls = v.field("controlVersions")
+    if v.s("engineVersion") != "0.1.0" || v.s("compilerVersion") != "0.1.6"
+        || v.s("resamplerVersion") != "kaiser-sinc-radius64-beta12-v1"
+        || v.s("canonicalizerVersion") != "1" || v.s("defaultRegistryVersion") != "3"
+        || v.s("sampleFormat") != "f32" || v.s("nativeChannelLayout") != "stereo"
+        || v.field("defaultBlockSize").uint() != 512
+        || controls.s("tree") != "5" || controls.s("evaluator") != "5" {
+        fail error("ENGINE_PROFILE_MISMATCH", "engine profile does not match the renderer")
+    }
+    let versions = v.field("dspPrimitiveVersions")
+    let required: Vec<(str,str)> = [
+        ("oscillator","2"), ("noise","1"), ("gain","1"), ("mix","1"), ("pan","1"),
+        ("svf12","1"), ("eq","2"), ("compressor","3"), ("limiter","1"), ("delay","1"),
+        ("delayEffect","3"), ("reverb","2"), ("distortion","3"), ("convolve","1"),
+        ("saturate","4"), ("clip","3"), ("samplePlayer","3"), ("materializationPlayer","4"),
+        ("clipAdaptation","1"), ("sectionTransition","2"),
+    ]
+    if timeline(p) || p.field("instruments").len() > 0 {
+        required.push(("impulse","1"))
+        required.push(("voiceEnvelope","2"))
+        required.push(("voiceGate","5"))
+    }
+    for req in required {
+        if versions.s(req.0) != req.1 { fail error("ENGINE_PROFILE_MISMATCH","DSP primitive profile mismatch") }
+    }
+}
+
+pub struct PlanNode { id: str, inputs: Vec<u64> }
+
+priv fn visit(nodes: J, id: str, mut order: Vec<PlanNode>, mut slots: Map<str,u64>,
+              mut active: Set<str>) -> u64 fails { EngineError } {
+    if slots.lookup(id) is .Some(i) { return i }
+    if active.len() > 512 { fail limit("graph is too deep") }
+    if !active.insert(id.clone()) { fail error("INVALID_ROUTE_CYCLE", "cycle at node $id") }
+    let n = nodes.field(id)
+    check(!n.missing() && n.s("id") == id && n.field("inputs").array(), "invalid node reference: $id")?
+    let inputs: Vec<u64> = []
+    for src in n.field("inputs").items() {
+        let index = visit(nodes, src.text(), mut order, mut slots, mut active)?
+        inputs.push(index)
+    }
+    let _ = active.remove(id)
+    let index = order.len()
+    slots.insert(id.clone(), index)
+    order.push(PlanNode { id: id.clone(), inputs })
+    index
+}
+
+priv fn plan(graph: J, target: str) -> Vec<PlanNode> fails { EngineError } {
+    let order: Vec<PlanNode> = []
+    let slots: Map<str,u64> = Map.new()
+    let active: Set<str> = Set.new()
+    let _ = visit(graph.field("nodes"), target, mut order, mut slots, mut active)?
+    order
+}
+
+priv fn geometry_hash(pcm: str, rate: u64, channels: u64, frames: u64) -> str {
+    digest(object([("channels","$channels"), ("frames","$frames"), ("kind",quote("asset-pcm-shape-v1")),
+                   ("pcmHash",quote(pcm)), ("sampleRate","$rate")]))
+}
+
+priv fn asset_hash(asset: J) -> str {
+    geometry_hash(asset.s("pcmHash"), asset.field("sampleRate").uint(), asset.field("channels").uint(), asset.field("frames").uint())
+}
+
+priv fn semantic_buffer(p: J, spec: J) -> str fails { EngineError } {
+    let name = spec.s("logicalName")
+    let asset = p.field("assets").field(name)
+    if asset.missing() { fail error("MISSING_SAMPLE", "missing asset: $name") }
+    let transforms = spec.field("transforms")
+    object([("contentHash",quote(asset_hash(asset))), ("transforms",if transforms.missing() { "[]" } else { canonical(transforms) })])
+}
+
+priv fn semantic_params(p: J, node: J) -> str fails { EngineError } {
+    let params = node.field("parameters")
+    match node.s("type") {
+        "sample-player" => semantic_buffer(p, params)?,
+        "convolve" => object([("impulse",semantic_buffer(p, params.field("impulse"))?), ("mix",canonical(params.field("mix")))]),
+        "materialization-player" => {
+            let item = p.field("materializations").field(params.s("materialization"))
+            check(!item.missing(), "missing materialization")?
+            object([("structuralHash",quote(item.s("structuralHash")))])
+        },
+        "voice-sample-player" => {
+            let sources: Vec<str> = []
+            for item in params.field("sources").items() {
+                if item.field("buffer").missing() { sources.push(canonical(item)) }
+                else { sources.push(object([("buffer",semantic_buffer(p, item.field("buffer"))?)])) }
+            }
+            let pairs: Vec<(str,str)> = []
+            for k in params.keys() {
+                pairs.push((k.clone(), if k == "sources" { array(sources) } else { canonical(params.field(k)) }))
+            }
+            object(pairs)
+        },
+        _ => canonical(params),
+    }
+}
+
+priv fn validate_graph(p: J, g: J) fails { EngineError } {
+    let order = plan(g, g.s("root"))?
+    let nodes = g.field("nodes")
+    check(order.len() == nodes.len(), "unreachable graph node")?
+    let hashes: Vec<str> = []
+    for slot in order {
+        let node = nodes.field(slot.id)
+        let inputs: Vec<str> = []
+        for i in slot.inputs { inputs.push(quote(hashes[i])) }
+        let params = semantic_params(p, node)?
+        let fields: Vec<(str,str)> = [("inputHashes",array(inputs)), ("parameters",params)]
+        if !node.field("randomStreamId").empty() {
+            fields.push(("randomStreamId",quote(node.s("randomStreamId"))))
+        }
+        fields.push(("type",quote(node.s("type"))))
+        let hash = digest(object(fields))
+        check(hash == node.s("structuralHash"), "structural hash mismatch for ${slot.id}")?
+        hashes.push(hash)
+    }
+}
+
+priv fn validate_project(p: J) fails { EngineError } {
+    expect_fields(p, ["schemaVersion","engineProfile","assets","materializations","dspGraphs",
+        "instruments","patterns","sections","clips","arrangements","effects","tempoMap",
+        "meterMap","buses","masters","roots","aliases","standalone"], "INVALID_IR")?
+    if p.s("schemaVersion") != "2.28" {
+        fail error("UNSUPPORTED_SCHEMA_VERSION", "engine requires schema 2.28")
+    }
+    validate_profile(p)?
+    check(p.field("masters").len() == 1 && p.field("masters").field(master_id(p)).s("id") == master_id(p), "missing master root")?
+    public_id(master_id(p))?
+    check(!p.field("buses").field(main_bus_id(p)).missing(), "master input bus is missing")?
+    check(source_kind(p) == "arrangement" || p.field("buses").len() == 1, "expected one standalone bus")?
+    for key in p.field("buses").keys() {
+        public_id(key)?
+        check(p.field("buses").field(key).s("id") == key, "bus record ID mismatch")?
+    }
+    let graphs = p.field("dspGraphs")
+    if !timeline(p) {
+        check(!p.field("dspGraphs").field(main_graph_id(p)).missing(), "main graph is missing")?
+        check(canonical(p.field("aliases")) == canonical(p.field("dspGraphs").field(main_graph_id(p)).field("aliases")), "graph alias maps differ")?
+    }
+    for id in graphs.keys() {
+        let g = graphs.field(id)
+        check(g.s("id") == id, "graph ID mismatch")?
+        validate_graph(p, g)?
+    }
+}

@@ -1,0 +1,166 @@
+namespace audiocode
+
+// A mono file has one channel on disk. Keep its two planes identical in
+// memory so the DSP routing code can consume either layout without branches.
+pub struct Pcm {
+    rate: u64 = 48000, channels: u64 = 2,
+    left: Vec<f32> = [], right: Vec<f32> = [],
+}
+
+priv fn silence(rate: u64, frames: u64) -> Pcm {
+    Pcm { rate, left: Vec.filled<f32>(frames, 0.0), right: Vec.filled<f32>(frames, 0.0) }
+}
+
+pub fn Pcm.frames(x: Pcm) -> u64 { x.left.len() }
+pub fn Pcm.clear(mut x: Pcm, frames: u64) {
+    for i in 0..frames { x.left[i] = 0.0; x.right[i] = 0.0 }
+}
+pub fn Pcm.add(mut x: Pcm, offset: u64, src: Pcm, start: u64, count: u64) {
+    for i in 0..count {
+        x.left[offset + i] += src.left[start + i]
+        x.right[offset + i] += src.right[start + i]
+    }
+}
+pub fn Pcm.copy_from(mut x: Pcm, offset: u64, src: Pcm, start: u64, count: u64) {
+    for i in 0..count {
+        x.left[offset + i] = src.left[start + i]
+        x.right[offset + i] = src.right[start + i]
+    }
+}
+pub fn Pcm.excerpt(x: Pcm, start: u64, count: u64) -> Pcm {
+    let dst = silence(x.rate, count)
+    dst.channels = x.channels
+    dst.copy_from(0, x, start, std.num.min(count, x.frames().saturating_sub(start)))
+    dst
+}
+pub fn Pcm.planar(x: Pcm) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(x.frames() * x.channels * 4)
+    for v in x.left { b.push_u32_le(v.to_bits()) }
+    if x.channels == 2 { for v in x.right { b.push_u32_le(v.to_bits()) } }
+    std.bytes.Bytes.into_vec(move b)
+}
+priv fn decode_planar(data: [u8], rate: u64, frames: u64) -> Pcm fails { EngineError } {
+    if data.len() % 8 != 0 || data.len() / 8 != frames { fail error("INVALID_CACHE", "invalid PCM geometry") }
+    let out = silence(rate, frames)
+    for i in 0..frames {
+        let l = std.f32.from_bits(std.bytes.load_u32_le(data, 4 * i))
+        let r = std.f32.from_bits(std.bytes.load_u32_le(data, 4 * (i + frames)))
+        if !l.is_finite() || !r.is_finite() { fail error("INVALID_CACHE", "non-finite sample") }
+        out.left[i] = l
+        out.right[i] = r
+    }
+    out
+}
+
+priv fn pcm24(x: f32) -> u32 {
+    let value = std.num.clamp(x, -1.0, 1.0 - 1.0 / 8388608.0) * 8388608.0
+    value.round().to_i32().to_u32() & 0xFFFFFF
+}
+pub fn Pcm.wav(x: Pcm, encoding: str) -> Vec<u8> fails { EngineError } {
+    let float = encoding == "wav-f32"
+    let bytes: u64 = if float { 4 } else { 3 }
+    let stride = bytes * x.channels
+    let size = x.frames() * stride
+    if size > 4294967259 { fail limit("WAV too large") }
+    let b = std.bytes.Bytes.with_capacity(44 + size)
+    b.push_str("RIFF")
+    b.push_u32_le((36 + size).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(if float { 3 } else { 1 })
+    b.push_u16_le(x.channels.to_u16())
+    b.push_u32_le(x.rate.to_u32())
+    b.push_u32_le((stride * x.rate).to_u32())
+    b.push_u16_le(stride.to_u16())
+    b.push_u16_le((bytes * 8).to_u16())
+    b.push_str("data")
+    b.push_u32_le(size.to_u32())
+    if float {
+        for i in 0..x.frames() {
+            b.push_u32_le(x.left[i].to_bits())
+            if x.channels == 2 { b.push_u32_le(x.right[i].to_bits()) }
+        }
+    } else {
+        for i in 0..x.frames() {
+            b.push_u24_le(pcm24(x.left[i]))
+            if x.channels == 2 { b.push_u24_le(pcm24(x.right[i])) }
+        }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+@derive(Copy)
+pub struct WavInfo {
+    channels: u64, rate: u64, frames: u64, offset: u64, width: u64, float: bool,
+}
+priv fn invalid_asset(s: str) -> EngineError { error("INVALID_ASSET", s) }
+priv fn wav_info(data: [u8]) -> WavInfo fails { EngineError } {
+    if data.len() < 44 || std.bytes.load_u32_le(data, 0) != 0x46464952 || std.bytes.load_u32_le(data, 8) != 0x45564157 {
+        fail error("UNSUPPORTED_ASSET_FORMAT", "expected a RIFF WAV")
+    }
+    let offset: u64 = 12
+    let fmt: u64 = 0
+    let start: u64 = 0
+    let length: u64 = 0
+    while offset + 8 <= data.len() {
+        let kind = std.bytes.load_u32_le(data, offset)
+        let size = std.bytes.load_u32_le(data, offset + 4).to_u64()
+        offset += 8
+        if offset + size > data.len() { fail invalid_asset("truncated WAV chunk") }
+        if kind == 0x20746d66 {
+            if size < 16 { fail invalid_asset("short WAV format header") }
+            fmt = offset
+        }
+        if kind == 0x61746164 { start = offset; length = size }
+        offset += size + size % 2
+    }
+    if fmt == 0 || start == 0 { fail invalid_asset("missing WAV format or data chunk") }
+    let format = std.bytes.load_u16_le(data, fmt)
+    let channels = std.bytes.load_u16_le(data, fmt + 2).to_u64()
+    let rate = std.bytes.load_u32_le(data, fmt + 4).to_u64()
+    let bits = std.bytes.load_u16_le(data, fmt + 14).to_u64()
+    if channels < 1 || channels > 2 || rate == 0 { fail error("UNSUPPORTED_CHANNEL_LAYOUT", "expected mono or stereo WAV") }
+    let width = bits / 8
+    if width == 0 || length % (width * channels) != 0 { fail invalid_asset("invalid WAV data alignment") }
+    if !((format == 1 && (bits == 16 || bits == 24 || bits == 32)) || (format == 3 && bits == 32)) {
+        fail error("UNSUPPORTED_ASSET_FORMAT", "unsupported WAV encoding")
+    }
+    WavInfo { channels, rate, frames: length / (width * channels), offset: start, width, float: format == 3 }
+}
+priv fn read_sample(data: [u8], pos: u64, info: WavInfo) -> f32 {
+    if info.float { return std.f32.from_bits(std.bytes.load_u32_le(data, pos)) }
+    if info.width == 2 { return std.bytes.load_u16_le(data, pos).to_i16().to_f32() / 32768.0 }
+    if info.width == 3 { return (std.bytes.load_u24_le(data, pos) << 8).to_i32().to_f32() / 2147483648.0 }
+    std.bytes.load_u32_le(data, pos).to_i32().to_f32() / 2147483648.0
+}
+priv fn decode_frames(data: [u8], info: WavInfo, start: u64, end: u64) -> Pcm fails { EngineError } {
+    if start > end || end > info.frames { fail error("INVALID_TIME_RANGE", "invalid WAV frame range") }
+    let x = silence(info.rate, end - start)
+    x.channels = info.channels
+    let stride = info.width * info.channels
+    let first = if info.float { 0 } else { start }
+    let last = if info.float { info.frames } else { end }
+    for i in first..last {
+        let pos = info.offset + i * stride
+        let l = read_sample(data, pos, info)
+        let r = if info.channels == 2 { read_sample(data, pos + info.width, info) } else { l }
+        if !l.is_finite() || !r.is_finite() { fail invalid_asset("WAV contains non-finite samples") }
+        if i >= start && i < end { x.left[i - start] = l; x.right[i - start] = r }
+    }
+    x
+}
+priv fn decode_wav(data: [u8]) -> Pcm fails { EngineError } {
+    let info = wav_info(data)?
+    decode_frames(data, info, 0, info.frames)?
+}
+
+test "WAV and planar caches retain channel order, negative zero and partial frames" {
+    let x = Pcm { left: [-0.0, -0.75, 0.25], right: [0.125, -1.0, 0.75] }
+    let bytes = x.wav("wav-f32")?
+    let y = decode_wav(bytes)?
+    assert digest(x.planar()) == digest(y.planar())
+    let z = decode_wav(x.wav("wav-pcm24")?)?
+    assert z.left[1] == -0.75 && z.right[1] == -1.0 && z.right[2] == 0.75
+    let out = decode_planar(x.planar(), x.rate, x.frames())?
+    assert out.left[0].to_bits() == x.left[0].to_bits() && out.right[0] == 0.125
+}
