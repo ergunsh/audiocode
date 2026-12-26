@@ -69,13 +69,15 @@ priv fn sample_region_audio(event: SampleEvent, table: u64, bank: Bank, note: Sc
     out.channels = 2
     let hz = rate.to_f64()
     let choke: f32 = (0.003f32 * rate.to_f32()).ceil()
+    // The sample player uses the ADSR control's note-relative time
+    // subtraction, with an independent choke ramp after the envelope.
+    let at = if !one_shot && note.off > note.start { note.off } else { std.u64.MAX }
     for i in 0..count {
         let frame = note.start + first + i
-        let env = gate_level(note,envelope,frame,hz).to_f32()
-        if note.choked && frame >= note.release {
-            let at = if !one_shot && note.off > note.start && note.off < note.release { note.off } else { std.u64.MAX }
-            env = envelope.sample(frame,note.start,at,hz).to_f32()
-            env *= std.num.max(0.0,1.0 - (frame + 1 - note.release).to_f32() / choke)
+        let env = envelope.sample(frame,note.start,at,hz).to_f32()
+        if note.choked {
+            let segment = release_at(note,frame)
+            if frame >= segment.frame { env *= sample_choke(segment,frame+1,choke) }
         }
         let gain = env * note.velocity
         out.left[i] *= gain

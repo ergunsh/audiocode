@@ -34,10 +34,9 @@ priv fn graph_storage(graph: Graph) -> u64 {
 // Count reachable voice slots separately from the immutable score. Only a
 // sounding slot owns oscillators, filters and nonlinear history. Instrument
 // definitions and the sample pool remain shared across placements.
-priv fn reserve_performance(p: J, perf: Performance, mut mem: LiveReservation) {
+priv fn reserve_performance(perf: Performance, mut mem: LiveReservation) {
     for part in perf.parts {
-        let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
-        let sample = nodes.field(part.root_id).s("type") == "voice-sample-player"
+        let sample = part.sampled
         let capacity = voice_capacity(part,perf.rate,sample)
         let state: u64 = if sample { 1536 } else { 3840 }
         let preparation: u64 = if sample { 2048 } else { 4096 }
@@ -109,8 +108,8 @@ priv fn session_open(spec: SessionSpec)
     mem.preparation += mixer.workspace
     if !timeline(p) { mem.state += graph_storage(plan.graph) }
     for g in plan.clips { mem.state += graph_storage(g) }
-    reserve_performance(p,plan.performance,mut mem)
-    reserve_performance(p,plan.ghosts,mut mem)
+    reserve_performance(plan.performance,mut mem)
+    reserve_performance(plan.ghosts,mut mem)
     mem.check_budget(active)?
     let listen = listening(p,r,plan)?
     mem.state += listen.rows.len() * (544+4*listen.bins)

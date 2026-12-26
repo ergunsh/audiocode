@@ -106,10 +106,10 @@ priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> P
     let note = ScheduledNote { id:"materialization-note", index:0, start:0, off:s.frames, end:s.total,
         velocity:record.f("velocity").to_f32(), pitch, glide_from:pitch, midi:0, onset:whole(0), gate_end:whole(0) }
     if !part.one_shot && s.frames < s.total {
-        release_note(mut note,part.envelope,s.frames,part.envelope.release,s.rate.to_f64())
+        if part.sampled { release_sample(mut note,part.envelope.release,s.rate.to_f64()) }
+        else { release_note(mut note,part.envelope,s.frames,part.envelope.release,s.rate.to_f64()) }
     }
-    let player = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id)
-    if player.s("type") == "voice-sample-player" {
+    if part.sampled {
         let event = sample_for(p,part,note,s.rate,bank)?
         bank.admit(event)?
     }

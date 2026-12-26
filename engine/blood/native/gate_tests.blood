@@ -1,0 +1,66 @@
+namespace audiocode
+
+test "gated samples retain the final fractional release frame without extending a synth" {
+    provide { Libm } {
+        let env = Envelope { attack:0.002,decay:0.19,sustain:0.65,release:0.085,exponential:true }
+        let sample = test_note(0,11613,21600)
+        let synth = test_note(0,11613,21600)
+        let budget: u64 = 10
+        schedule_gate(mut sample,env,true,false,48000.0,96000,[],mut budget)?
+        schedule_gate(mut synth,env,false,false,48000.0,96000,[],mut budget)?
+        assert sample.end == 25681 && synth.end == 25680
+        let bank = Bank {}
+        let x = silence(48000,16000)
+        x.left[14067] = 1.0
+        x.right[14067] = -1.0
+        let _ = bank.store("test",move x)
+        let event = SampleEvent { source:0,sinc:true,step:whole(1),window:Region {end:16000} }
+        bank.admit(event)?
+        let audio = sample_region_audio(event,0,bank,sample,env,false,48000,14067,1)?
+        // 2^-53 remains after subtracting the two note-relative times.
+        assert audio.left[0].to_bits() == 0x25000000
+        assert audio.right[0] == -audio.left[0]
+    }
+}
+
+test "interruptions preserve audible segments before a choke and renew the synth lifetime" {
+    provide { Libm } {
+        let note = test_note(0,0,480)
+        let env = Envelope { release:0.01 }
+        let budget: u64 = 10
+        schedule_gate(mut note,env,false,false,48000.0,96000,[720,840,960],mut budget)?
+        assert note.end == 1104 && note.earlier.len() == 3 && budget == 7
+        assert gate_level(note,env,600,48000.0) == 0.75
+        assert gate_level(note,env,720,48000.0) == 0.5
+        assert gate_level(note,env,792,48000.0) == 0.25
+        assert (gate_level(note,env,960,48000.0) - 1.0 / 72.0).abs() < 1e-14
+        assert gate_level(note,env,1104,48000.0) == 0.0
+        let live = copy_event(note)
+        assert gate_level(live,env,600,48000.0) == 0.75
+        assert gate_level(live,env,792,48000.0) == 0.25
+    }
+}
+
+test "sample chokes compound from the rendered gain while note-off remains independent" {
+    provide { Libm } {
+        let sample = test_note(0,0,210)
+        let env = Envelope { release:0.001 }
+        let budget: u64 = 1
+        schedule_gate(mut sample,env,true,false,48000.0,96000,[96,168,288],mut budget)?
+        assert sample.release == 168 && sample.end == 258 && budget == 0
+        let before = release_at(sample,167)
+        let after = release_at(sample,168)
+        assert sample_choke(before,168,144.0) == 0.5
+        assert sample_choke(after,240,144.0) == 0.25
+    }
+}
+
+test "the release budget rejects an unbounded sequence of interruptions" {
+    provide { Libm } {
+        let note = test_note(0,0,1000)
+        let budget: u64 = 1
+        let result = try { schedule_gate(mut note,Envelope {},false,false,48000.0,96000,[1,2,3],mut budget)? }
+        assert result is .Err(_)
+        if result is .Err(e) { assert e.code == "RESOURCE_LIMIT" }
+    }
+}

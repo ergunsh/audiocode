@@ -143,7 +143,7 @@ priv fn arrangement(p: J, rate: u64, frames: u64, seed: i64, layout: Layout, clo
             schedule_part(mut perf, p, source, clock, placement)?
         }
     }
-    set_gates(mut perf)
+    set_gates(mut perf)?
     perf
 }
 
@@ -162,6 +162,6 @@ priv fn ghost_patterns(p: J, rate: u64, frames: u64, seed: i64, clock: MusicalCl
             schedule_part(mut perf, p, source, clock, placement)?
         }
     }
-    set_gates(mut perf)
+    set_gates(mut perf)?
     perf
 }

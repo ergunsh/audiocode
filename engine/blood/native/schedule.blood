@@ -21,15 +21,18 @@ pub struct Placement {
     ghost: bool = false, window: SectionWindow = SectionWindow {},
 }
 
+@derive(Copy)
+pub struct Release { frame: u64, level: f64, seconds: f64 }
+
 pub struct ScheduledNote {
     id: str, index: u64, start: u64, off: u64, end: u64, slot: u64 = 0,
     pitch: f64, velocity: f32, midi: u64, glide_from: f64,
     release: u64 = std.u64.MAX, release_level: f64 = 0.0, release_seconds: f64 = 0.0,
-    choked: bool = false, onset: Fraction, gate_end: Fraction, sample_index: u64 = 0,
+    earlier: Vec<Release> = [], choked: bool = false, onset: Fraction, gate_end: Fraction, sample_index: u64 = 0,
 }
 pub struct Part {
     id: str, instrument: str, graph: str, root_id: str, stream: str, choke: str, steal: str,
-    gain: f32, voices: u64, glide: f64 = 0.0, one_shot: bool = false, envelope: Envelope = Envelope {},
+    gain: f32, voices: u64, glide: f64 = 0.0, sampled: bool = false, one_shot: bool = false, envelope: Envelope = Envelope {},
     window: SectionWindow = SectionWindow {}, notes: Vec<ScheduledNote> = [],
     latency: u64 = 0, ghost: bool = false, frozen: bool = false, rendered: bool = false,
 }
@@ -63,9 +66,10 @@ priv fn part_for(p: J, source: J, window: SectionWindow) -> Part needs { Libm } 
     let stream = if instrument.field("randomStreamId").empty() { name.clone() } else { instrument.s("randomStreamId") }
     let gain = engine_pow(10.0, source.f("gainDb").to_f32() / 20.0)
     let one_shot = params.s("mode") == "one-shot" || nodes.field(id).field("parameters").s("mode") == "one-shot"
+    let sampled = nodes.field(id).s("type") == "voice-sample-player"
     Part { id: source.s("pattern"), instrument: name, graph: graph_id, root_id: id, stream,
         choke: instrument.s("chokeGroup"), steal: instrument.s("steal"), gain, voices,
-        glide, envelope: env, one_shot, window, latency }
+        glide, sampled, envelope: env, one_shot, window, latency }
 }
 
 priv fn schedule_part(mut perf: Performance, p: J, source: J, clock: MusicalClock, placement: Placement)
@@ -80,9 +84,8 @@ priv fn schedule_part(mut perf: Performance, p: J, source: J, clock: MusicalCloc
     let cycle: u64 = 0
     // A synth's lookahead continues beyond a section cut. The window
     // mutes its output, while sample voices retire at the section edge.
-    let sample = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player"
     let limit_frame = perf.frames
-    if sample && placement.instance != "" {
+    if part.sampled && placement.instance != "" {
         let boundary = clock.frame(placement.offset.add_time(placement.length)?,perf.rate)?
         limit_frame = std.num.min(boundary,perf.frames)
     }
@@ -140,7 +143,7 @@ priv fn note_binding(p: J, part: Part, note: ScheduledNote, rate: f64, seed: i64
     let salt = voice_seed("$seed:${part.stream}", note.id)
     let ctx = Binding { rate, seed, note: note.id.clone(), start: note.start, release: note.release,
         frequency: note.pitch, velocity: note.velocity.to_f64(), glide_from: note.glide_from, glide_time: part.glide,
-        note_seed: salt }
+        note_seed: salt, earlier:note.earlier.clone() }
     if part.frozen {
         bind_values(mut ctx,p.field("materializations").field(part.id).field("parameters").field("values"))?
         return ctx
@@ -158,10 +161,28 @@ priv fn note_binding(p: J, part: Part, note: ScheduledNote, rate: f64, seed: i64
     ctx
 }
 
+// A choke can interrupt an earlier release. Most voices have only one
+// release, so keep the last segment inline and store only interrupted ones.
+priv fn current_release(earlier: [Release], last: Release, frame: u64) -> Release {
+    if frame >= last.frame || earlier.is_empty() { return last }
+    let low: u64 = 0
+    let high = earlier.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if earlier[middle].frame <= frame { low = middle + 1 } else { high = middle }
+    }
+    earlier[low.saturating_sub(1)]
+}
+priv fn release_at(note: ScheduledNote, frame: u64) -> Release {
+    let last = Release { frame:note.release, level:note.release_level, seconds:note.release_seconds }
+    current_release(note.earlier,last,frame)
+}
+
 priv fn gate_level(note: ScheduledNote, env: Envelope, frame: u64, rate: f64) -> f64 needs { Libm } {
-    if frame < note.release { return env.level((frame - note.start).to_f64() / rate) }
-    let fraction = progress((frame - note.release).to_f64() / rate, note.release_seconds)
-    note.release_level + (0.0 - note.release_level) * fraction
+    let segment = release_at(note,frame)
+    if frame < segment.frame { return env.level((frame - note.start).to_f64() / rate) }
+    let fraction = progress((frame - segment.frame).to_f64() / rate, segment.seconds)
+    segment.level + (0.0 - segment.level) * fraction
 }
 priv fn release_note(mut note: ScheduledNote, env: Envelope, frame: u64, duration: f64, rate: f64)
     needs { Libm } {
@@ -175,34 +196,84 @@ priv fn release_note(mut note: ScheduledNote, env: Envelope, frame: u64, duratio
     note.end = std.num.min(note.end, frame.saturating_add(count))
 }
 
-priv fn set_gates(mut perf: Performance) needs { Libm } {
-    let rate = perf.rate.to_f64()
-    // A group is global across layers. Chokes happen before the note-ons at
-    // that frame, so notes starting together never choke one another.
-    for i in 0..perf.parts.len() {
-        let chokes: Vec<u64> = []
-        if perf.parts[i].choke != "" {
-            for other in perf.parts {
-                if other.choke != perf.parts[i].choke { continue }
-                for event in other.notes { chokes.push(event.start) }
-            }
-            chokes.sort()
+// Samplers retire after ceil(release * rate) frames. A synth retires
+// on the first frame where its floating-point elapsed time reaches release.
+// These can differ by one frame, e.g. for an 85 ms release at 48 kHz.
+priv fn release_sample(mut note: ScheduledNote, duration: f64, rate: f64) {
+    note.release = note.off
+    note.end = std.num.min(note.end, note.off.saturating_add((duration * rate).ceil().to_u64()))
+}
+
+priv fn sample_choke(segment: Release, until: u64, count: f32) -> f32 {
+    segment.level.to_f32() * std.num.max(0.0,1.0 - until.saturating_sub(segment.frame).to_f32() / count)
+}
+
+priv fn schedule_gate(mut note: ScheduledNote, env: Envelope, sampled: bool, one_shot: bool, rate: f64,
+                      cut: u64, starts: [u64], mut remaining: u64) needs { Libm } fails { EngineError } {
+    let cap = note.end
+    let off = note.off
+    let first = if starts.is_empty() { std.u64.MAX } else { starts[0] }
+    if !one_shot && off < cut && off > note.start && off < cap && (sampled || off < first) {
+        if sampled { release_sample(mut note,env.release,rate) }
+        else { release_note(mut note,env,off,env.release,rate) }
+    }
+    let sample_end = note.end
+    for at in starts {
+        if at >= cut || at >= note.end { break }
+        let previous = release_at(note,at)
+        if note.choked || (!sampled && note.release != std.u64.MAX) {
+            if remaining == 0 { fail limit("too many overlapping voice releases") }
+            remaining -= 1
+            note.earlier.push(previous)
         }
+        if sampled {
+            // The sampler applies choke independently of the gate. Ramp
+            // from the last rendered gain, including a partial first choke.
+            let count = (0.003f32 * rate.to_f32()).ceil()
+            let gain: f32 = if note.choked { sample_choke(previous,at,count) } else { 1.0 }
+            note.release = at
+            note.release_level = gain.to_f64()
+            note.end = std.num.min(sample_end, at.saturating_add(count.to_u64()))
+        } else {
+            // Synthesizers replace the current release with a fresh 3 ms
+            // fade, which may extend beyond the previous end.
+            note.end = cap
+            release_note(mut note,env,at,0.003,rate)
+        }
+        note.choked = true
+    }
+}
+
+priv fn set_gates(mut perf: Performance) needs { Libm } fails { EngineError } {
+    // All layers in a group share one ordered list. A simultaneous chord
+    // issues a single choke before its new note-ons.
+    let groups: Map<str,u64> = Map.new()
+    let starts: Vec<Vec<u64>> = [[]]
+    for part in perf.parts {
+        if part.choke == "" { continue }
+        let group = groups.get(part.choke) ?? 0
+        if group == 0 {
+            group = starts.len()
+            groups.insert(part.choke.clone(),group)
+            starts.push([])
+        }
+        for event in part.notes { starts[group].push(event.start) }
+    }
+    for i in 1..starts.len() { starts[i].sort(); starts[i].dedup() }
+    // Bound the extra schedule storage even for dense, mutually interrupting voices.
+    let remaining: u64 = 1000000
+    for i in 0..perf.parts.len() {
+        let group = groups.get(perf.parts[i].choke) ?? 0
         let one_shot = perf.parts[i].one_shot
+        let sampled = perf.parts[i].sampled
         let env = perf.parts[i].envelope
+        let cut = perf.parts[i].window.cut
         let k: u64 = 0
         for j in 0..perf.parts[i].notes.len() {
             let start = perf.parts[i].notes[j].start
-            let off = perf.parts[i].notes[j].off
-            while k < chokes.len() && chokes[k] <= start { k += 1 }
-            let choke = if k < chokes.len() { chokes[k] } else { std.u64.MAX }
-            if !one_shot && off < perf.parts[i].window.cut && off > start && off < choke && off < perf.parts[i].notes[j].end {
-                release_note(mut perf.parts[i].notes[j], env, off, env.release, rate)
-            }
-            if choke < perf.parts[i].window.cut && choke < perf.parts[i].notes[j].end {
-                release_note(mut perf.parts[i].notes[j], env, choke, 0.003, rate)
-                perf.parts[i].notes[j].choked = true
-            }
+            while k < starts[group].len() && starts[group][k] <= start { k += 1 }
+            schedule_gate(mut perf.parts[i].notes[j],env,sampled,one_shot,perf.rate.to_f64(),cut,
+                starts[group][k..],mut remaining)?
         }
     }
 }
@@ -213,6 +284,6 @@ priv fn playable(p: J, rate: u64, frames: u64, seed: i64) -> Performance needs {
     for source in p.field("standalone").field("playable").field("sources").items() {
         schedule_part(mut perf, p, source, clock, Placement {})?
     }
-    set_gates(mut perf)
+    set_gates(mut perf)?
     perf
 }

@@ -147,7 +147,9 @@ encodings, recompiles all eight scores with their real sample identities
 and runs them again. Two additional projects exercise the compiled
 Glasshouse and Double Take effects with time-varying parameters. A
 percussion score checks decay on gated instruments and metallic noise
-inside a filtered, multi-source voice graph.
+inside a filtered, multi-source voice graph. Two more scores cover overlapping
+choke ramps, the last frame of a sample release and the gate and envelope
+controls inside a voice graph.
 
 The [Wasm gate](../../scripts/verify-blood-web.mjs) builds both engines
 and loads them through the studio adapter in Node. It compares raw f32

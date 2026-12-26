@@ -69,7 +69,7 @@ test "a choke during release uses the current level and does not silence simulta
             b.choke = "metal"
             b.envelope.release = 0.1
             let perf = Performance { rate, frames:96000, seed:0, parts:[a,b] }
-            set_gates(mut perf)
+            set_gates(mut perf)?
             let count = (rate * 3 + 999) / 1000
             let released = perf.parts[1].notes[0]
             assert released.choked && released.release == at && released.end == at + count
@@ -88,7 +88,7 @@ test "one-shot and gated notes have distinct retirement boundaries" {
         let gated = test_part([test_note(1,50,100)])
         gated.envelope.release = 0.01
         let perf = Performance { rate:48000,frames:96000,seed:0,parts:[one,gated] }
-        set_gates(mut perf)
+        set_gates(mut perf)?
         assert perf.parts[0].notes[0].end == 96000 && perf.parts[0].notes[0].release == std.u64.MAX
         assert perf.parts[1].notes[0].release == 100 && perf.parts[1].notes[0].end == 580
     }

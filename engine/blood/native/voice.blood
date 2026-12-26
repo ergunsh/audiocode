@@ -41,7 +41,7 @@ priv fn synth_note(mut synth: Synth, note: ScheduledNote, env: Envelope, rate: u
 
 priv fn voice_audio(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64,
                     bank: Bank, until: u64, detector: bool, cache: BandCache) -> Pcm needs { Libm } fails { EngineError } {
-    if p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player" {
+    if part.sampled {
         return sample_note(p,part,note,rate,bank,std.num.min(until,note.end).saturating_sub(note.start))?
     }
     let ctx = note_binding(p, part, note, rate.to_f64(), seed)?
@@ -116,7 +116,7 @@ priv fn voice_capacity(part: Part, rate: u64, sample: bool) -> u64 {
 // in the least significant bits of chords, even for mathematically equal sums.
 priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) needs { Libm } fails { EngineError } {
     let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
-    let sample = nodes.field(part.root_id).s("type") == "voice-sample-player"
+    let sample = part.sampled
     // A gate controls note-off. A fully decaying source can independently
     // retire at -80 dB, even when the instrument accepts ordinary note-offs.
     let decaying = for id in nodes.keys() {

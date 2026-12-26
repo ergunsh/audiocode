@@ -85,15 +85,37 @@ function percussionProject({ bpm, dB, hz, ms, norm, perc, s, standalone }) {
   ], {tempo:bpm(107)});
 }
 
+// Choke during an ordinary release, followed by two more note-ons
+// inside the 3 ms ramp. The graph reads both the gate and a voice ADSR.
+function interruptedReleases({ beats, bpm, dB, env, instrument, mix, ms, norm, note, sine, standalone, tri }) {
+  const shape = env.adsr({ attack:ms(.8), decay:ms(14.55), sustain:norm(.65), release:ms(85) });
+  const parts = [0,48,50,52].map((at,i) => {
+    const voice = instrument(v => mix(tri(v.note).mul(shape),sine(v.note).mul(v.gate)), {ampEnvelope:shape})
+      .voices(3).id('interrupted-' + i).chokeGroup('kit');
+    return note('A1', {duration:beats(.07),velocity:norm(.8)}).sound(voice)
+      .nudge(ms(at)).gain(dB(-21-i)).id('layer-' + i);
+  });
+  return standalone(parts, {tempo:bpm(120)});
+}
+
+// An 85 ms envelope has a fractional last frame at 48 kHz. Keep the
+// source active beyond it so the comparison checks its actual value.
+function gatedSamples({ beats, bpm, dB, env, ms, norm, note, pitch, player, sample, standalone }) {
+  const ampEnvelope = env.adsr({ attack:ms(2), decay:ms(190), sustain:norm(.65), release:ms(85) });
+  const voice = player(sample('kit/gated'), {mode:'gated',rootNote:pitch('A1'),ampEnvelope});
+  const bass = note('A1', {duration:beats(.43)}).sound(voice).nudge(beats(.5)).id('bass');
+  const stops = [0,35,36].map((at,i) =>
+    note('A1', {duration:beats(.07)}).sound(voice.id('short-' + i).chokeGroup('hats'))
+      .nudge(ms(at)).gain(dB(-15-i)).id('short-part-' + i));
+  return standalone([bass,...stops], {tempo:bpm(124)});
+}
+
 export async function extraProjects(scratch, installed) {
   const dist = resolve(installed ?? '.', 'dist');
   const sdk = await import(pathToFileURL(join(dist, 'index.js')));
   const { compileProjectIr } = await import(pathToFileURL(join(dist, 'ir.js')));
   const imports = new Map();
-  for (const [name, make] of Object.entries(sampleProjects(sdk))) {
-    const ref = JSON.parse(readFileSync('engine/tests/fixtures/' + name + '.ir.json'));
-    const [asset] = Object.values(ref.assets);
-    const format = ['float', 16, 24, 32][imports.size % 4];
+  function imported(name, make, asset, format) {
     const { wav, entry } = testSource(asset, format);
     const source = join(scratch, name + '.wav');
     const path = join(scratch, 'imported-' + name + '.ir.json');
@@ -103,13 +125,23 @@ export async function extraProjects(scratch, installed) {
     writeFileSync(path, compiled.canonicalJson + '\n');
     imports.set(path, { source, entry });
   }
+  for (const [name, make] of Object.entries(sampleProjects(sdk))) {
+    const ref = JSON.parse(readFileSync('engine/tests/fixtures/' + name + '.ir.json'));
+    const [asset] = Object.values(ref.assets);
+    imported(name, make, asset, ['float', 16, 24, 32][imports.size % 4]);
+  }
+  imported('gated-samples', () => gatedSamples(sdk),
+    {logicalName:'kit/gated', channels:2, frames:16000, sampleRate:48000}, 'float');
   function score(name, project) {
     const path = join(scratch, name + '.ir.json');
     writeFileSync(path, compileProjectIr(project).canonicalJson + '\n');
     return path;
   }
   const guests = Object.entries(await processorProjects(sdk)).map(([name, project]) => score(name, project));
-  const instruments = [score('gated-percussion', percussionProject(sdk))];
+  const instruments = [
+    score('gated-percussion', percussionProject(sdk)),
+    score('interrupted-releases', interruptedReleases(sdk)),
+  ];
   return { imports, guests, instruments };
 }
 

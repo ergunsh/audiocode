@@ -13,7 +13,7 @@ pub struct Voices { origin: u64 = 0, layers: Vec<PlayingPart> = [], ghosts: Vec<
 priv fn copy_event(n: ScheduledNote) -> ScheduledNote {
     ScheduledNote { id:n.id.clone(),index:n.index,start:n.start,off:n.off,end:n.end,slot:n.slot,pitch:n.pitch,
         velocity:n.velocity,midi:n.midi,glide_from:n.glide_from,release:n.release,release_level:n.release_level,
-        release_seconds:n.release_seconds,choked:n.choked,onset:n.onset,gate_end:n.gate_end,sample_index:n.sample_index }
+        release_seconds:n.release_seconds,earlier:n.earlier.clone(),choked:n.choked,onset:n.onset,gate_end:n.gate_end,sample_index:n.sample_index }
 }
 
 priv fn sound_note(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64, bank: Bank, start: u64)
@@ -24,7 +24,7 @@ priv fn sound_note(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64, 
     // portamento restart at this note's target, with no preceding voice.
     if start > note.start { active.glide_from = note.pitch }
     let program = LiveProgram.Idle
-    if ir.field("nodes").field(part.root_id).s("type") == "voice-sample-player" {
+    if part.sampled {
         let event = sample_for(p,part,note,rate,bank)?
         let table = bank.rates.get(table_id(event.step,event.sinc)) catch { _ => fail invalid("sample rate not prepared") }
         program = .Sampler(event,table)

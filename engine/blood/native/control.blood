@@ -4,7 +4,7 @@ namespace audiocode
 // string dispatch in the per-sample evaluator.
 pub struct Binding {
     rate: f64, seed: i64 = 0, note: str = "", start: u64 = 0, release: u64 = std.u64.MAX,
-    frequency: f64 = 0.0, glide_from: f64 = 0.0, glide_time: f64 = 0.0, note_seed: u64 = 0,
+    earlier: Vec<Release> = [], frequency: f64 = 0.0, glide_from: f64 = 0.0, glide_time: f64 = 0.0, note_seed: u64 = 0,
     velocity: f64 = 1.0, parameters: Map<str, f64> = Map.new(),
 }
 
@@ -108,7 +108,7 @@ pub struct Param {
     op: Control = .Literal(0.0), inputs: Vec<Param> = [],
     points: Vec<(f64, f64)> = [], interpolation: Interpolation = .Linear,
     clock: MusicalClock = MusicalClock {}, bars: bool = false,
-    origin: u64 = 0, release: u64 = std.u64.MAX,
+    origin: u64 = 0, release: u64 = std.u64.MAX, earlier: Vec<Release> = [],
     cursor: u64 = 0, state: f64 = 0.0,
 }
 
@@ -131,6 +131,12 @@ priv fn compile_control(v: J, ctx: Binding, depth: u64) -> Param fails { EngineE
     if voice && ctx.note.is_empty() { fail error("UNBOUND_VOICE_CONTROL", "voice control outside an instrument") }
     let origin = if voice { ctx.start } else { 0 }
     let c = Param { origin, cursor: origin, release: ctx.release }
+    // A gate stays low after the first release. An ADSR control restarts
+    // its release clock on each choke, independent of the output envelope.
+    if !ctx.earlier.is_empty() {
+        if kind == "rel-gate" { c.release = ctx.earlier[0].frame }
+        if kind == "adsr" { c.earlier = ctx.earlier.clone() }
+    }
     for item in v.field("inputs").items() {
         let input = compile_control(item, ctx, depth + 1)?
         c.inputs.push(input)
@@ -283,7 +289,10 @@ pub fn Param.sample(mut x: Param, frame: u64, rate: f64) -> f64 needs { Libm } f
         .Literal(a) => a,
         .Glide(a, b, seconds) => glide_at(a, b, seconds, frame.saturating_sub(x.origin), rate),
         .Gate => if frame < x.release { 1.0 } else { 0.0 },
-        .Adsr(e) => e.sample(frame, x.origin, x.release, rate),
+        .Adsr(e) => {
+            let last = Release { frame:x.release,level:0.0,seconds:0.0 }
+            e.sample(frame,x.origin,current_release(x.earlier,last,frame).frame,rate)
+        },
         .Curve(hz, musical) => {
             let time = if hz > 0.0 {
                 (frame.to_f64() * hz / rate).floor() / hz * (if musical { rate } else { 1000.0 })
