@@ -4,6 +4,8 @@ pub(crate) mod audition_route;
 pub(crate) mod audition_solo;
 pub(crate) mod audition_source;
 pub(crate) mod bandlimited;
+#[cfg(feature = "blood")]
+mod blood;
 pub(crate) mod compressor;
 pub(crate) mod control;
 pub(crate) mod convolve;
@@ -55,3 +57,6 @@ mod moving_delay_tests;
 pub(crate) mod phase;
 
 pub(crate) mod reverb_motion;
+
+#[cfg(test)]
+mod kernel_tests;

@@ -59,6 +59,28 @@ impl Processor for MultiplyControl {
         output: &mut AudioBlock,
     ) -> Result<()> {
         let source = require_input(inputs, 0)?;
+        #[cfg(feature = "blood")]
+        {
+            let values = super::blood::controls(ctx.frames, |frame| {
+                evaluate_in(
+                    &self.control,
+                    ctx.sample_rate,
+                    (ctx.absolute_frame + frame) as u64,
+                    None,
+                    ctx.stochastic,
+                )
+            })?;
+            let factors = &values[..ctx.frames];
+            super::blood::multiply(
+                &source.left,
+                &source.right,
+                factors,
+                factors,
+                &mut output.left[..ctx.frames],
+                &mut output.right[..ctx.frames],
+            )?;
+        }
+        #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             let value = evaluate_in(
                 &self.control,

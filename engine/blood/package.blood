@@ -1,0 +1,8 @@
+Package {
+    name: "audiocode"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    ffi: Ffi {
+        symbols: ["ac_*", "sinf", "cosf", "powf", "sin", "cos"]
+    }
+}

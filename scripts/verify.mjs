@@ -66,7 +66,9 @@ async function runCases(files, pattern) {
 const [task, ...args] = process.argv.slice(2);
 const {positionals, values} = parseArgs({args, allowPositionals: true, options: {
   'test-name-pattern': {type: 'string', short: 't'},
+  blood: {type: 'boolean'},
 }});
+if (values.blood && task !== 'smoke') throw new Error('Use npm run test:smoke -- --blood');
 const all = discover();
 const full = task === 'full';
 const regular = task === 'test' || full;
@@ -98,7 +100,7 @@ if (task === 'check' || full) {
 if (selected.length) {
   if (selected.some(name => suites.bundled.includes(name))) npm('build:sdk');
   if (selected.some(name => !suites.sdk.includes(name) && !suites.scheduler.includes(name))) {
-    npm('build:engine');
+    npm(values.blood ? 'build:engine:blood' : 'build:engine');
     // Local suites must exercise this build even beside staged release binaries.
     process.env.AUDIOCODE_ENGINE = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target', 'release/audio-engine');
   }

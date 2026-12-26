@@ -89,6 +89,10 @@ cargo fetch --locked --manifest-path engine/Cargo.toml
 npm run build
 ```
 
+To try the experimental [Blood graph DSP backend](engine/blood/README.md),
+run `npm run build:engine:blood` after installing the pinned compiler.
+The default build uses Rust.
+
 To start a new song with this local build, continue from the checkout.
 
 ```sh

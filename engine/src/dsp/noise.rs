@@ -10,10 +10,10 @@ use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy)]
 enum Kind {
-    White,
-    Pink,
-    Brown,
-    Blue,
+    White = 0,
+    Pink = 1,
+    Brown = 2,
+    Blue = 3,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +83,19 @@ impl Processor for Noise {
         _inputs: Inputs<'_>,
         output: &mut AudioBlock,
     ) -> Result<()> {
+        #[cfg(feature = "blood")]
+        {
+            let mut color = [self.color_a, self.color_b];
+            super::blood::noise(
+                self.kind as u32,
+                std::slice::from_mut(&mut self.state),
+                &mut color,
+                &mut output.left[..ctx.frames],
+                &mut output.right[..ctx.frames],
+            )?;
+            [self.color_a, self.color_b] = color;
+        }
+        #[cfg(not(feature = "blood"))]
         for index in 0..ctx.frames {
             self.state ^= self.state << 13;
             self.state ^= self.state >> 7;

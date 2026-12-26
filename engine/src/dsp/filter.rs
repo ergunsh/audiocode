@@ -13,10 +13,10 @@ use std::f32::consts::PI;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Mode {
-    Lowpass,
-    Highpass,
-    Bandpass,
-    Notch,
+    Lowpass = 0,
+    Highpass = 1,
+    Bandpass = 2,
+    Notch = 3,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +83,29 @@ impl Processor for Svf12 {
         output: &mut AudioBlock,
     ) -> Result<()> {
         let source = require_input(inputs, 0)?;
+        #[cfg(feature = "blood")]
+        {
+            let mut cutoff = [0.0; crate::audio::buffer::BLOCK_SIZE];
+            let mut q = [0.0; crate::audio::buffer::BLOCK_SIZE];
+            for i in 0..ctx.frames {
+                cutoff[i] = self.cutoff.value_at(ctx, i)? as f32;
+                q[i] = self.q.value_at(ctx, i)? as f32;
+            }
+            let mut state = [self.low_l, self.band_l, self.low_r, self.band_r];
+            super::blood::filter(
+                &source.left,
+                &source.right,
+                &cutoff[..ctx.frames],
+                &q[..ctx.frames],
+                self.sample_rate as f32,
+                self.mode as u32,
+                &mut state,
+                &mut output.left[..ctx.frames],
+                &mut output.right[..ctx.frames],
+            )?;
+            [self.low_l, self.band_l, self.low_r, self.band_r] = state;
+        }
+        #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             let cutoff = self.cutoff.value_at(ctx, frame)? as f32;
             let q = self.q.value_at(ctx, frame)? as f32;

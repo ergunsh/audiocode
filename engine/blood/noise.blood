@@ -1,0 +1,53 @@
+// The seed and coloring history are owned by the noise-v1 checkpoint.
+// Keep the xorshift recurrence and each f32 rounding point in frame order.
+@export("ac_noise")
+pub fn noise(kind: u32, mut seed: [u64], mut color: [f32], mut left: [f32], mut right: [f32]) -> u32 {
+    let state = seed[0]
+    let a = color[0]
+    let b = color[1]
+    for i in 0..left.len() {
+        state = state ^ (state << 13)
+        state = state ^ (state >> 7)
+        state = state ^ (state << 17)
+        let white = ((state >> 40).to_f32() / 16777215.0) * 2.0 - 1.0
+        let sample = match kind {
+            0 => white,
+            1 => {
+                a = 0.98 * a + 0.02 * white
+                0.55 * white + 1.8 * a
+            }
+            2 => {
+                a = std.num.clamp(a + white * 0.02, -1.0, 1.0)
+                a
+            }
+            3 => {
+                let difference = white - b
+                b = white
+                difference * 0.5
+            }
+            _ => return 0
+        }
+        left[i] = sample
+        right[i] = sample
+    }
+    seed[0] = state
+    color[0] = a
+    color[1] = b
+    1
+}
+
+test "pink noise can resume halfway through a block" {
+    let seed: Vec<u64> = [123]
+    let color: Vec<f32> = [0.0, 0.0]
+    let l: Vec<f32> = [0.0, 0.0]
+    let r: Vec<f32> = [0.0, 0.0]
+    assert noise(1, mut seed, mut color, mut l, mut r) == 1
+    let split_seed: Vec<u64> = [123]
+    let split_color: Vec<f32> = [0.0, 0.0]
+    let first: Vec<f32> = [0.0]
+    let second: Vec<f32> = [0.0]
+    assert noise(1, mut split_seed, mut split_color, mut first, mut r) == 1
+    assert noise(1, mut split_seed, mut split_color, mut second, mut r) == 1
+    assert first[0] == l[0] && second[0] == l[1]
+    assert seed[0] == split_seed[0] && color[0] == split_color[0]
+}

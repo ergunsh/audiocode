@@ -105,6 +105,7 @@ impl Convolve {
         })
     }
 
+    #[cfg(not(feature = "blood"))]
     fn wet_sample(&self, channel: usize) -> Result<f32> {
         let impulse_channel = if self.impulse.channels == 1 {
             0
@@ -160,6 +161,26 @@ impl Processor for Convolve {
             output.right[..ctx.frames].copy_from_slice(&source.right[..ctx.frames]);
             return Ok(());
         }
+        #[cfg(feature = "blood")]
+        {
+            let [left, right] = &mut self.history;
+            let mut cursor = [self.cursor as u64];
+            let result = super::blood::convolve(
+                &source.left,
+                &source.right,
+                &self.impulse.data[0],
+                &self.impulse.data[self.impulse.channels - 1],
+                self.mix,
+                left,
+                right,
+                &mut cursor,
+                &mut output.left[..ctx.frames],
+                &mut output.right[..ctx.frames],
+            );
+            self.cursor = cursor[0] as usize;
+            result?;
+        }
+        #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             let dry = [source.left[frame], source.right[frame]];
             self.history[0][self.cursor] = dry[0];

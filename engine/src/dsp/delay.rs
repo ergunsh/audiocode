@@ -146,6 +146,52 @@ impl Processor for Delay {
             output.right[..ctx.frames].copy_from_slice(&source.right[..ctx.frames]);
             return Ok(());
         }
+        #[cfg(feature = "blood")]
+        {
+            // After a moving delay's finite tail, neither controls nor history advance.
+            let active = match (self.motion_hash.as_ref(), self.input_end) {
+                (Some(_), Some(end)) => end
+                    .saturating_add(self.tail)
+                    .saturating_sub(ctx.absolute_frame)
+                    .min(ctx.frames),
+                _ => ctx.frames,
+            };
+            let mut times = [0.0; crate::audio::buffer::BLOCK_SIZE];
+            let mut feedback = [self.feedback; crate::audio::buffer::BLOCK_SIZE];
+            for i in 0..active {
+                if let Some(time) = &self.time_control {
+                    times[i] = time.value_at(ctx, i)?;
+                }
+                if let Some(control) = &self.feedback_control {
+                    feedback[i] = control.value_at(ctx, i)? as f32;
+                }
+            }
+            let mut cursor = [self.index as u64];
+            let mut damp = [self.damp_l, self.damp_r];
+            super::blood::delay(
+                &source.left,
+                &source.right,
+                if self.time_control.is_some() {
+                    &times[..active]
+                } else {
+                    &[]
+                },
+                ctx.sample_rate.into(),
+                &feedback[..active],
+                self.damping,
+                &mut self.left,
+                &mut self.right,
+                &mut cursor,
+                &mut damp,
+                &mut output.left[..active],
+                &mut output.right[..active],
+            )?;
+            self.index = cursor[0] as usize;
+            [self.damp_l, self.damp_r] = damp;
+            output.left[active..ctx.frames].fill(0.0);
+            output.right[active..ctx.frames].fill(0.0);
+        }
+        #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             let absolute = ctx.absolute_frame + frame;
             if self.motion_hash.is_some()
