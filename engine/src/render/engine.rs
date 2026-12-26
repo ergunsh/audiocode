@@ -6950,7 +6950,7 @@ fn render_request(
     canonical_seed: i64,
     options: &RenderOptions,
     profile_hash: &str,
-    timeline_target: Option<&str>,
+    non_master_target: Option<&str>,
     checkpoint_hash: Option<&str>,
     analysis_tap_plan: &[PlannedTap],
 ) -> Value {
@@ -6971,7 +6971,9 @@ fn render_request(
         "targetLatencyFrames": target_latency,
         "checkpoint": checkpoint_hash,
     });
-    if let Some(target) = timeline_target {
+    // Keep the v3 field used by arrangement targets. The manifest also
+    // names graph and bus outputs, even if they share one structural root.
+    if let Some(target) = non_master_target {
         request["timelineTarget"] = Value::String(target.to_owned());
     }
     if !analysis_tap_plan.is_empty() {
@@ -9036,7 +9038,7 @@ pub(crate) fn estimate_plan(
         canonical_seed,
         options,
         &profile_hash,
-        (arrangement_routing && target != project.roots.master).then_some(target),
+        (target != project.roots.master).then_some(target),
         restored_checkpoint_hash.as_deref(),
         &analysis_tap_plan,
     );
@@ -9532,7 +9534,7 @@ pub(crate) fn render(
         canonical_seed,
         options,
         &profile_hash,
-        (arrangement_routing && target != project.roots.master).then_some(target),
+        (target != project.roots.master).then_some(target),
         restored_checkpoint_hash.as_deref(),
         &analysis_tap_plan,
     );

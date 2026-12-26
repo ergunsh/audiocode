@@ -62,7 +62,9 @@ priv fn render_identity(p: J, r: Request, profile_hash: str) -> str {
         ("targetLatencyFrames","${r.latency}"), ("targetStructuralHash",quote(r.root_hash)),
     ]
     for pair in base { fields.push((pair.0.clone(), pair.1.clone())) }
-    if source_kind(p) == "arrangement" && r.target != master_id(p) { fields.push(("timelineTarget",quote(r.target))) }
+    // Preserve the v3 spelling for every named output. The master has
+    // no selector. Bus and graph manifests can have the same root hash.
+    if r.target != master_id(p) { fields.push(("timelineTarget",quote(r.target))) }
     digest(object(fields))
 }
 

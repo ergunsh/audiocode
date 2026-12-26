@@ -3589,6 +3589,35 @@ test("short WAV convolution is causal, stereo, linearly mixed, tailed, transform
     }
   }
 
+  // Three targets share the same structural root. Every named output
+  // needs a stable manifest, regardless of which request completed last.
+  const targets = [["convolution-output", outputResult], ["main", busResult], ["master", masterResult]] as const;
+  assert.equal(new Set(targets.map(([, result]) => result.renderHash)).size, targets.length);
+  for (const [target, result] of targets) {
+    assert.equal(JSON.parse(await readFile(result.manifestPath, "utf8")).target, target);
+    const replay = await render(authored, target);
+    assert(replay.cached);
+    assert.equal(replay.renderHash, result.renderHash);
+    assert.equal(replay.nativePcmHash, wetResult.nativePcmHash);
+  }
+
+  // Automatic tails need the impulse length during planning. For a fixed
+  // tail a warm request verifies only the complete rendered object.
+  assert.equal((await estimate(authored, "master")).cacheHits, 2);
+  for (const tail of ["truncate" as const, ms(5)]) {
+    const rendered = await render(authored, "master", { tail });
+    const wav = inspectWav(await readFile(rendered.path));
+    for (const ch of [0, 1]) {
+      assert.deepEqual(channel(wav, ch), channel(wetWav, ch).slice(0, wav.frames));
+    }
+    const plan = await estimate(authored, "master", { tail });
+    assert.equal(plan.cacheHits, 1);
+    assert.equal(plan.cacheMisses, 0);
+    assert.equal(plan.audioSecondsToProcess, 0);
+    const replay = await render(authored, "master", { tail });
+    assert.deepEqual(replay.cache.hits, ["render:" + rendered.renderHash]);
+  }
+
   const replayStart = 77;
   const partial = inspectWav(await readFile((await render(authored, "convolution-wet", {
     range: sec(replayStart / 48_000, 0.01), tail: "auto",
