@@ -89,7 +89,8 @@ pub fn Frozen.manifest(s: Frozen, bytes: [u8]) -> str {
     "${sorted_object(fields)}\n"
 }
 priv fn read_frozen(s: Frozen, dir: str) -> Pcm needs { std.sys.Fs } fails { EngineError } {
-    let bytes = read_file("$dir/native.pcm")?
+    check_object(dir,"materializations")?
+    let bytes = cache_bytes("$dir/native.pcm",8*s.total)?
     if read_text("$dir/manifest.json")? != s.manifest(bytes) {
         fail error("CACHE_CORRUPT","materialization manifest or PCM differs")
     }
@@ -103,7 +104,7 @@ priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> P
     part.stream = s.stream.clone()
     let pitch = if record.field("noteHz").empty() { 440.0 } else { record.f("noteHz").to_f32().to_f64() }
     let note = ScheduledNote { id:"materialization-note", index:0, start:0, off:s.frames, end:s.total,
-        velocity:record.f("velocity").to_f32(), pitch, glide_from:pitch, midi:0.0, onset:whole(0), gate_end:whole(0) }
+        velocity:record.f("velocity").to_f32(), pitch, glide_from:pitch, midi:0, onset:whole(0), gate_end:whole(0) }
     if !part.one_shot && s.frames < s.total {
         release_note(mut note,part.envelope,s.frames,part.envelope.release,s.rate.to_f64())
     }
@@ -141,9 +142,7 @@ priv fn make_frozen(p: J, record: J, s: Frozen, storage: GraphStorage, mut cache
     }
     if !cache.readonly {
         let pcm = audio.planar()
-        mkdir(dir)?
-        publish("$dir/native.pcm",pcm)?
-        publish("$dir/manifest.json",s.manifest(pcm))?
+        publish_pcm(dir,pcm,s.manifest(pcm))?
     }
     audio
 }
@@ -159,11 +158,7 @@ priv fn prepare_frozen(p: J, spec: J, rate: u64, seed: i64, mut bank: Bank, mut 
         let _ = bank.store(name,make_frozen(p,record,s,bank.storage,mut cache)?)
         return
     }
-    let locks = "${cache.dir}/locks"
-    mkdir(locks)?
-    let lock = std.os.lock_file_blocking("$locks/materializations-${hex_hash(s.hash)}.lock") catch {
-        _ => fail error("IO_ERROR","cannot lock materialization cache")
-    }
+    let lock = cache.guard("materializations",s.hash)?
     let result = try { make_frozen(p,record,s,bank.storage,mut cache)? }
     std.os.close_quiet(move lock)
     match move result {

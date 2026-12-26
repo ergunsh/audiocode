@@ -1,7 +1,7 @@
 namespace audiocode
 
 priv fn read_positions(path: str, identity: str, x: Pcm, gap: u64) -> str needs { std.sys.Fs } fails { EngineError } {
-    let report = read_text(path)?
+    let report = read_text(path,1048576)?
     if report.len() > 1048576 { fail corrupt("source slice report exceeds 1 MiB") }
     let doc = parse_bytes(report)?
     let v = root(doc)
@@ -27,7 +27,7 @@ priv fn cached_positions(x: Pcm, sensitivity: f64, gap: u64, hash: str, identity
     let dir = "${cache.dir}/source-queries/${hex_hash(hash)}"
     let path = "$dir/report.json"
     if exists(dir) {
-        let prior = try { read_positions(path,identity,x,gap)? }
+        let prior = try { check_object(dir,"source-queries")?; read_positions(path,identity,x,gap)? }
         match move prior {
             .Ok(positions) => { cache.record(key,true); return (positions,true) },
             .Err(e) => cache.corrupt(dir,key,e.message)?,
@@ -38,8 +38,10 @@ priv fn cached_positions(x: Pcm, sensitivity: f64, gap: u64, hash: str, identity
     if starts.len() > 4096 { fail limit("source slicing exceeds 4096 positions") }
     let positions = std.json.encode(starts)
     let report = object([("identity",identity.clone()),("positions",positions.clone()),("resultHash",quote(digest(positions)))])
-    mkdir(dir)?
-    publish(path,report)?
+    let staged = stage_object(dir)?
+    errdefer staged.discard()
+    staged.write("report.json",report)?
+    staged.commit()?
     (positions,false)
 }
 priv fn source_slices(c: Command, x: Pcm, hash: str, mut cache: Cache, mut fields: Vec<(str,str)>)
@@ -58,11 +60,7 @@ priv fn source_slices(c: Command, x: Pcm, hash: str, mut cache: Cache, mut field
     let identity = object([("channels","${x.channels}"),("contentHash",quote(hash)),("frames","${x.frames()}"),
         ("minGapFrames","$gap"),("sampleRate","${x.rate}"),("sensitivity",num(sensitivity)),("version",quote("source-slices-v1"))])
     let key = digest(identity)
-    let locks = "${cache.dir}/locks"
-    mkdir(locks)?
-    let guard = std.os.lock_file_blocking("$locks/source-queries-${hex_hash(key)}.lock") catch {
-        _ => fail error("IO_ERROR","cannot lock source query")
-    }
+    let guard = cache.guard("source-queries",key)?
     let result = try { cached_positions(x,sensitivity,gap,key,identity,mut cache)? }
     std.os.close_quiet(move guard)
     let (positions,cached) = match move result { .Ok(value) => value, .Err(e) => fail e }

@@ -141,7 +141,8 @@ priv fn clip_manifest(identity: str, hash: str, pcm: [u8]) -> str {
 }
 priv fn read_prepared_clip(dir: str, identity: str, hash: str, rate: u64, frames: u64, channels: u64) -> Pcm
     needs { std.sys.Fs } fails { EngineError } {
-    let pcm = read_file("$dir/native.pcm")?
+    check_object(dir,"clip-preparations")?
+    let pcm = cache_bytes("$dir/native.pcm",8*frames)?
     if read_text("$dir/manifest.json")? != clip_manifest(identity,hash,pcm) {
         fail error("CACHE_CORRUPT","clip preparation differs")
     }
@@ -163,9 +164,7 @@ priv fn resolve_clip(src: Pcm, config: J, frames: u64, rate: u64, identity: str,
     let out = adapt_clip(src,config,frames,rate)?
     if !cache.readonly {
         let pcm = out.planar()
-        mkdir(dir)?
-        publish("$dir/native.pcm",pcm)?
-        publish("$dir/manifest.json",clip_manifest(identity,hash,pcm))?
+        publish_pcm(dir,pcm,clip_manifest(identity,hash,pcm))?
     }
     out
 }
@@ -176,11 +175,7 @@ priv fn cached_clip(src: Pcm, config: J, frames: u64, rate: u64, mut cache: Cach
         ("sourceRate","${src.rate}"),("version",quote("signalsmith-1.3.2-finite-sinc-v1"))])
     let hash = digest(identity)
     if cache.readonly { return resolve_clip(src,config,frames,rate,identity,hash,mut cache)? }
-    let locks = "${cache.dir}/locks"
-    mkdir(locks)?
-    let lock = std.os.lock_file_blocking("$locks/clip-preparations-${hex_hash(hash)}.lock") catch {
-        _ => fail error("IO_ERROR","cannot lock clip cache")
-    }
+    let lock = cache.guard("clip-preparations",hash)?
     let result = try { resolve_clip(src,config,frames,rate,identity,hash,mut cache)? }
     std.os.close_quiet(move lock)
     match move result { .Ok(audio) => audio, .Err(e) => fail e }

@@ -5,7 +5,7 @@ priv fn mkdir(path: str) needs { std.sys.Fs } fails { EngineError } {
     std.sys.Fs.make_dir_all(path) catch { _ => fail error("IO_ERROR", "cannot create directory $path") }
 }
 priv fn publish(path: str, data: [u8]) needs { std.sys.Fs } fails { EngineError } {
-    std.sys.Fs.write_atomic(path, data) catch { _ => fail error("IO_ERROR", "cannot atomically publish $path") }
+    std.sys.Fs.write_durable(path, data, .Stable) catch { _ => fail error("IO_ERROR", "cannot atomically publish $path") }
 }
 // On a verified hit, leave intact artifacts in place. Compare the entire
 // regular file including EOF and never follow a replaced path to a symlink,
@@ -35,8 +35,8 @@ priv fn refresh_recency(dir: str) needs { std.sys.Fs } {
     std.sys.Fs.set_times_nofollow(dir,.Omit,.Now) catch { std.sys.IoError { .. } => return }
 }
 
-priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { EngineError } {
-    let v = read_file(path)?
+priv fn read_text(path: str, max_bytes: u64 = std.sys.MAX_FILE_LEN) -> str needs { std.sys.Fs } fails { EngineError } {
+    let v = cache_bytes(path,max_bytes)?
     v.to_str() catch { _ => fail invalid("invalid UTF-8 in $path") }
 }
 
@@ -45,9 +45,10 @@ pub struct Cache {
     root: str, dir: str, profile: str, profile_hash: str, readonly: bool, budget: u64 = 536870912,
     hits: Vec<str> = [], misses: Vec<str> = [], warnings: Vec<str> = [],
 }
+priv fn schema_path(root_dir: str) -> str { "$root_dir/cache/schema-2_28" }
 priv fn cache_at(artifact_root: str, profile: str, readonly: bool) -> Cache {
     let hash = digest(profile)
-    let dir = "$artifact_root/cache/schema-2_28/profile-${hex_hash(hash)}"
+    let dir = "${schema_path(artifact_root)}/profile-${hex_hash(hash)}"
     Cache { root: artifact_root.clone(), dir, profile: profile.clone(), profile_hash: hash, readonly }
 }
 pub fn Cache.record(mut c: Cache, key: str, hit: bool) {
@@ -72,9 +73,13 @@ pub fn Cache.corrupt(mut c: Cache, path: str, key: str, reason: str) needs { std
     c.record(key, false)
     if c.readonly || !exists(path) { return }
     let quarantine = "${c.dir}/quarantine"
-    mkdir(quarantine)?
-    let name = "$quarantine/${filename(key)}-${std.sys.Clock.now()}"
+    cache_directory(quarantine)?
+    let (pid,nonce) = std.sys.Fs.temp_seed(key)
+    let name = "$quarantine/${filename(key)}-$pid-$nonce"
     std.sys.Fs.rename(path, name) catch { _ => fail error("IO_ERROR", "cannot quarantine corrupt cache object") }
+    let stamp = std.sys.Clock.wall().ns / 1000000
+    let report = object([("code",quote("CACHE_CORRUPT")),("object",quote(key)),("reason",quote(reason)),("recordedAtUnixMs","$stamp")])
+    publish("$name.json","$report\n")?
     let details = object([("cacheKey",quote(key)), ("quarantinePath",quote(name)), ("reason",quote(reason))])
     c.warnings.push(object([("code",quote("CACHE_CORRUPT")), ("details",details),
         ("message",quote("a corrupt cache object was quarantined before rebuild")), ("severity",quote("warning"))]))

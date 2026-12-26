@@ -2,7 +2,7 @@ namespace audiocode
 
 // The checkpoint key contains no author aliases or output format. Every state
 // is local to the exact executable, rate, seed, and audible input prefix.
-pub struct BoundaryKey { frame: u64, hash: str, identity: str, dir: str, lock: str, key: str }
+pub struct BoundaryKey { frame: u64, hash: str, identity: str, dir: str, key: str }
 
 priv fn boundary_key(r: Request, c: Cache, frame: u64, processor: str, dependency: str) -> BoundaryKey {
     let identity = object([("checkpointIdentityVersion",quote("blood-1")),("dependencyHash",quote(dependency)),
@@ -10,32 +10,20 @@ priv fn boundary_key(r: Request, c: Cache, frame: u64, processor: str, dependenc
         ("sampleRate","${r.rate}"),("schemaVersion",quote("2.28")),("seed","${r.seed}")])
     let hash = digest(identity)
     let id = hex_hash(hash)
-    BoundaryKey { frame,hash:hash.clone(),identity,dir:"${c.dir}/states/$id",lock:"${c.dir}/locks/states-$id.lock",key:"checkpoint:$hash" }
+    BoundaryKey { frame,hash:hash.clone(),identity,dir:"${c.dir}/states/$id",key:"checkpoint:$hash" }
 }
 priv fn bad_state() -> EngineError { error("CACHE_CORRUPT","invalid processor checkpoint") }
 priv fn state_shape(ok: bool) fails { EngineError } { if !ok { fail bad_state() } }
-pub fn BoundaryKey.guard(k: BoundaryKey, cache: Cache) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { EngineError } {
-    mkdir("${cache.dir}/locks")?
-    let lock = std.os.lock_file_blocking(k.lock) catch { _ => fail error("IO_ERROR","cannot lock processor checkpoint") }
-    errdefer std.os.close_quiet(move lock)
-    // Only the owner of this digest may retire an interrupted publisher.
-    let parent = "${cache.dir}/states"
-    let prefix = ".${hex_hash(k.hash)}.tmp-"
-    for name in directories(parent)? {
-        if !name.starts_with(prefix) { continue }
-        std.sys.Fs.remove_tree("$parent/$name") catch { _ => fail error("IO_ERROR","cannot retire abandoned checkpoint") }
-    }
-    move lock
-}
 pub fn BoundaryKey.manifest(k: BoundaryKey, text: str) -> str {
     let body = object([("checkpointHash",quote(k.hash)),("identity",k.identity.clone()),("stateBytes","${text.len()}"),
         ("stateHash",quote(digest(text))),("version",quote("blood-processor-checkpoint-v1"))])
     "$body\n"
 }
 pub fn BoundaryKey.read(k: BoundaryKey) -> std.json.Doc from {} needs { std.sys.Fs } fails { EngineError } {
+    check_object(k.dir,"states")?
     let meta = std.sys.Fs.stat("${k.dir}/state.json") catch { _ => fail bad_state() }
     state_shape(meta.kind is .File && meta.len <= 16777216)?
-    let text = read_text("${k.dir}/state.json")?
+    let text = read_text("${k.dir}/state.json",16777216)?
     state_shape(read_text("${k.dir}/manifest.json")? == k.manifest(text))?
     let doc = std.json.Doc.new()
     doc.parse_bytes_into(text) catch { _ => fail bad_state() }
@@ -47,9 +35,11 @@ pub fn BoundaryKey.publish_state(k: BoundaryKey, state: str) needs { std.sys.Fs 
     let body = object([("checkpointHash",quote(k.hash)),("frame","${k.frame}"),("state",state.clone())])
     let text = "$body\n"
     if text.len() > 16777216 { fail limit("checkpoint exceeds 16 MiB") }
-    mkdir(k.dir)?
-    publish("${k.dir}/state.json",text)?
-    publish("${k.dir}/manifest.json",k.manifest(text))?
+    let staged = stage_object(k.dir)?
+    errdefer staged.discard()
+    staged.write("state.json",text)?
+    staged.write("manifest.json",k.manifest(text))?
+    staged.commit()?
 }
 
 // Preserve the bit patterns of all delay cells and feedback/filter memories.
@@ -192,7 +182,7 @@ priv fn recover_graph(p: J, mut r: Request, mut g: Graph, bank: Bank, mut cache:
         cache.record(key.key,r.processed_from != 0)
         return
     }
-    let guard = key.guard(cache)?
+    let guard = cache.guard("states",key.hash)?
     defer std.os.close_quiet(move guard)
     if exists(key.dir) {
         let read = try { restore_graph(mut g,key)? }
@@ -217,7 +207,7 @@ priv fn recover_graph(p: J, mut r: Request, mut g: Graph, bank: Bank, mut cache:
 }
 priv fn publish_boundary(key: BoundaryKey, state: str, mut cache: Cache)
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
-    let guard = key.guard(cache)?
+    let guard = cache.guard("states",key.hash)?
     defer std.os.close_quiet(move guard)
     if exists(key.dir) {
         let prior = try { key.read()? }

@@ -33,7 +33,7 @@ priv fn input_keys(from: J, detector: bool = false) -> Vec<str> fails { EngineEr
     ids
 }
 priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
-                  mut mix: Mixer, mut active: Set<str>) needs { std.tasks.Tasks, Libm } fails { EngineError } {
+                  mut mix: Mixer, mut active: Set<str>, time_chains: bool) needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let key = "post:$id"
     if mix.timing.lookup(key) is .Some(_) { return }
     if active.len() > 256 { fail limit("bus chain is too deep") }
@@ -45,7 +45,7 @@ priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
     for i in 0..inputs.len() {
         let v = inputs.at(i)
         let upstream = upstream_id(v)
-        if upstream != "" { visit_bus(p,upstream,ctx,clock,frames,mut mix,mut active)? }
+        if upstream != "" { visit_bus(p,upstream,ctx,clock,frames,mut mix,mut active,time_chains)? }
         for name in input_keys(v)? {
             let t = mix.timing.get(name) ?? mix.source
             step.before.include(t)
@@ -53,13 +53,15 @@ priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
             step.sends.push(if v.s("kind") == "send" { i } else { std.u64.MAX })
         }
     }
-    let dummy = Pcm { rate: ctx.rate.to_u64() }
-    step.after = process_chain(p,bus.field("chain"),ctx,clock,frames,step.before,mut dummy)?
+    if time_chains {
+        let dummy = Pcm { rate: ctx.rate.to_u64() }
+        step.after = process_chain(p,bus.field("chain"),ctx,clock,frames,step.before,mut dummy)?
+    }
     step.output = step.after
     let driver = bus.field("duck").field("source")
     if !driver.empty() {
         let upstream = if detector_kind(driver) == "bus" { driver.s("bus") } else { "" }
-        if upstream != "" { visit_bus(p,upstream,ctx,clock,frames,mut mix,mut active)? }
+        if upstream != "" { visit_bus(p,upstream,ctx,clock,frames,mut mix,mut active,time_chains)? }
         step.detector = input_keys(driver,true)?
         for name in step.detector {
             let t = mix.timing.get(name) ?? mix.source
@@ -75,16 +77,16 @@ priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
     mix.steps.push(step)
 }
 
-priv fn mixer(p: J, r: Request, clock: MusicalClock, source: Timing) -> Mixer needs { std.tasks.Tasks, Libm } fails { EngineError } {
+priv fn mixer(p: J, r: Request, clock: MusicalClock, source: Timing, time_chains: bool = true) -> Mixer needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let ctx = Binding { rate:r.hz(), seed:r.seed }
     // Estimate uses the main bus latency for a voice node. The renderer
     // rejects such a node after asset admission, before routing any audio.
     let id = if source_kind(p) == "arrangement" && p.field("buses").field(r.target).object() { r.target.clone() } else { main_bus_id(p) }
     let mix = Mixer { source, target:"post:$id" }
     let active: Set<str> = Set.new()
-    visit_bus(p,id,ctx,clock,r.frames,mut mix,mut active)?
+    visit_bus(p,id,ctx,clock,r.frames,mut mix,mut active,time_chains)?
     mix.result = mix.steps[mix.steps.len() - 1].output
-    if r.target == master_id(p) {
+    if time_chains && r.target == master_id(p) {
         let chain = p.field("masters").field(r.target).field("chain")
         let dummy = Pcm { rate:r.rate }
         mix.result = process_chain(p,chain,ctx,clock,r.frames,mix.result,mut dummy)?

@@ -107,7 +107,9 @@ priv fn evict(entry: CacheEntry, dry: bool) -> bool needs { std.sys.Fs, std.sys.
     if disk_entry(entry.path,entry.lock,entry.kind) is .Some(current) {
         if current.stamp != entry.stamp || current.size != entry.size { return false }
         if dry { return true }
-        let retired = "${entry.path}.tmp-evict-${std.sys.Clock.now()}"
+        let base = std.path.parent(entry.path) catch { _ => fail corrupt("invalid cache eviction path") }
+        let name = std.path.file_name(entry.path) catch { _ => fail corrupt("invalid cache eviction path") }
+        let retired = "$base/.$name.tmp-evict-${std.sys.Clock.now()}"
         if exists(retired) { return false }
         std.sys.Fs.rename(entry.path,retired) catch { std.sys.IoError { .. } => return false }
         std.sys.Fs.remove_tree(retired) catch { _ => fail error("IO_ERROR","cannot remove retired cache object") }

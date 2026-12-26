@@ -78,8 +78,9 @@ priv fn finish_audio(p: J, r: Request, hash: str, audio: Pcm, move planar: Vec<u
 // manifest, including derived levels and the encoded output digest.
 priv fn verify_render(p: J, r: Request, profile: str, hash: str, path: str) -> ResultAudio
     needs { std.tasks.Tasks, std.sys.Fs, Libm } fails { EngineError } {
+    check_object(path,"renders")?
     let expected = read_text("$path/manifest.json")?
-    let data = read_file("$path/native.pcm")?
+    let data = cache_bytes("$path/native.pcm",8*(r.stop()-r.start))?
     let x = decode_planar(data, r.rate, r.stop() - r.start)?
     // decode_planar checks the exact byte count and accepts only finite
     // IEEE samples. Their bits are preserved, including signed zero.
@@ -103,9 +104,7 @@ priv fn commit_render(p: J, r: Request, mut cache: Cache, mut result: ResultAudi
     // restores. Preparing the encoded manifest belongs to the prior stage.
     audit.begin_publication(hit)
     if !hit && result.planar.len() + bytes.len() <= cache.budget {
-        mkdir(dir)?
-        publish("$dir/native.pcm", result.planar)?
-        publish("$dir/manifest.json", bytes)?
+        publish_pcm(dir,result.planar,bytes)?
     }
     let name = hex_hash(result.hash)
     let renders = "${cache.root}/renders"
@@ -168,6 +167,7 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, mut bank:
                     }
                     return commit_render(p,r,mut cache,mut result,dir,true,source,mut audit)?
                 }
+                cache.corrupt(dir,key,"referenced internal analysis tap is unavailable")?
             },
             .Err(e) => cache.corrupt(dir, key, e.message)?,
         }
@@ -271,9 +271,7 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
         }
         return estimate_result
     }
-    let locks = "${cache.dir}/locks"
-    mkdir(locks)?
-    let lock = std.os.lock_file_blocking("$locks/renders-${hex_hash(hash)}.lock") catch { _ => fail error("IO_ERROR","failed to lock render cache") }
+    let lock = cache.guard("renders",hash)?
     let output = try { execute_request(p, r, mut cache, hash, mut bank, mut source, mut route, mut audit)? }
     std.os.close_quiet(move lock)
     match move output {

@@ -20,7 +20,7 @@ priv fn voice_constant(c: J) fails { EngineError } {
     match c.s("type") {
         "constant" | "rel-parameter" | "rel-note" | "rel-velocity" | "random-unipolar" | "random-bipolar" |
         "transpose" | "plus" | "minus" | "times" | "clamp" | "map" => {},
-        _ => fail error("UNSUPPORTED_ARCHITECTURE_OPTION","parameter must be constant during each note"),
+        _ => fail error("UNSUPPORTED_ARCHITECTURE_OPTION","${c.s("type")} is not constant during each note"),
     }
     for child in c.field("inputs").items() { voice_constant(child)? }
 }

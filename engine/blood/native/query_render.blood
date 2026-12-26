@@ -1,0 +1,53 @@
+namespace audiocode
+
+// Validate the named render before trusting references to individual taps.
+// Queries share the renderer's route order but do not evaluate the sources,
+// instantiate effects or depend on any of the original sample files.
+priv fn query_render(p: J, dir: str, hash: str, cache: Cache, mut doc: std.json.Doc)
+    needs { std.tasks.Tasks, std.sys.Fs, Libm } fails { EngineError } {
+    check_object(dir,"renders")?
+    let text = read_text("$dir/manifest.json")?
+    doc.parse_bytes_into(text) catch { _ => fail corrupt("invalid render manifest JSON") }
+    let m = root(doc)
+    let fields = ["analysisTaps","assets","checkpoint","engineProfile","intent","latency","measurementDetail","measurements",
+        "nodes","output","preroll","projectHash","quality","range","renderHash","renderIdentityVersion","sampleRate",
+        "schemaVersion","seed","stateAccuracy","stems","tail","target","temporalAccuracy"]
+    expect_fields(m,fields,"CACHE_CORRUPT")?
+    if m.len() != fields.len() || !valid_hash(m.s("projectHash")) { fail corrupt("invalid render manifest") }
+    if m.s("projectHash") != digest(canonical(p)) {
+        fail error("ANALYSIS_PROJECT_MISMATCH","render belongs to a different project")
+    }
+    if m.s("schemaVersion") != "1.9" || m.s("renderIdentityVersion") != "3" || m.s("renderHash") != hash ||
+        digest(canonical(m.field("engineProfile"))) != cache.profile_hash { fail corrupt("invalid render identity") }
+    if m.s("intent") != "analysis" && m.s("intent") != "inspection" { return }
+    if m.s("measurementDetail") != "full" { fail corrupt("incomplete analysis render") }
+
+    let range = m.field("range")
+    let r = plan_request(p,m,m.s("target"),m.s("projectHash"))?
+    r.start = range.field("startFrame").uint()
+    r.end = range.field("endFrame").uint()
+    if !unsigned_field(m.field("sampleRate")) || (r.rate != 44100 && r.rate != 48000 && r.rate != 96000) ||
+        !unsigned_field(range.field("startFrame")) || !unsigned_field(range.field("endFrame")) || r.end <= r.start || r.end > r.rate * 3600 {
+        fail corrupt("invalid analysis render geometry")
+    }
+    let output = m.field("output")
+    let format = output.s("encoding")
+    if format != "wav-pcm24" && format != "wav-f32" { fail corrupt("invalid analysis render encoding") }
+    let frames = r.end - r.start
+    let bytes = cache_bytes("$dir/native.pcm",frames.saturating_mul(8))?
+    if digest(bytes) != output.s("nativePcmHash") { fail corrupt("analysis render PCM digest differs") }
+    let pcm = decode_planar(bytes,r.rate,frames)?
+    if digest(pcm.wav(format)?) != output.s("encodedFileHash") { fail corrupt("analysis render WAV digest differs") }
+
+    let mix = mixer(p,r,musical_clock(p)?,Timing {},false)?
+    plan_taps(p,mut r,mix)
+    let refs = m.field("analysisTaps")
+    if !refs.array() || refs.len() != r.addresses.len() { fail corrupt("invalid analysis tap count") }
+    for i in 0..refs.len() {
+        let v = refs.at(i)
+        let expected = tap_info(r,i,cache.profile_hash,hash)
+        if v.len() != 5 || v.s("tapHash") != expected.hash || v.s("key") != expected.key ||
+            !valid_hash(v.s("reportHash")) || !valid_hash(v.s("measurementsHash")) ||
+            canonical(v.field("address")) != expected.address { fail corrupt("invalid analysis tap reference") }
+    }
+}

@@ -120,13 +120,14 @@ pub fn Tap.report(t: Tap, c: Capture) -> str {
 priv fn tap_dir(cache: Cache, hash: str) -> str { "${cache.dir}/analysis-taps/${hex_hash(hash)}" }
 
 priv fn checked_payload(dir: str, descriptor: J, name: str) -> Vec<u8> needs { std.sys.Fs } fails { EngineError } {
-    let bytes = read_file("$dir/$name.f64le")?
+    let bytes = cache_bytes("$dir/$name.f64le",descriptor.field("payloadBytes").uint())?
     if digest(bytes) != descriptor.s("payloadHash") || bytes.len() != descriptor.field("payloadBytes").uint() {
         fail error("CACHE_CORRUPT","invalid analysis spectrum")
     }
     bytes
 }
 priv fn load_tap(t: Tap, reference: J, dir: str) -> str needs { std.sys.Fs } fails { EngineError } {
+    check_object(dir,"analysis-taps")?
     let text = read_text("$dir/report.json")?
     let hash = digest(text)
     if hash != reference.s("reportHash") { fail error("CACHE_CORRUPT","tap report hash differs") }
@@ -145,9 +146,7 @@ priv fn load_tap(t: Tap, reference: J, dir: str) -> str needs { std.sys.Fs } fai
 }
 
 priv fn save_tap(t: Tap, c: Capture, mut cache: Cache) -> (str,str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
-    let lock = std.os.lock_file_blocking("${cache.dir}/locks/analysis-taps-${hex_hash(t.hash)}.lock") catch {
-        _ => fail error("IO_ERROR","cannot lock analysis tap")
-    }
+    let lock = cache.guard("analysis-taps",t.hash)?
     defer std.os.close_quiet(move lock)
     let text = t.report(c)
     let hash = digest(text)
@@ -164,10 +163,12 @@ priv fn save_tap(t: Tap, c: Capture, mut cache: Cache) -> (str,str) needs { std.
     }
     cache.record(t.key,hit)
     if !hit && !cache.readonly {
-        mkdir(dir)?
-        publish("$dir/contributor-spectrum.f64le",c.spectra.powers)?
-        publish("$dir/phase-spectrum.f64le",c.spectra.phases)?
-        publish("$dir/report.json",text)?
+        let staged = stage_object(dir)?
+        errdefer staged.discard()
+        staged.write("contributor-spectrum.f64le",c.spectra.powers)?
+        staged.write("phase-spectrum.f64le",c.spectra.phases)?
+        staged.write("report.json",text)?
+        staged.commit()?
     }
     (reference,t.reference(hash,c.measurements,true))
 }
@@ -189,6 +190,24 @@ priv fn finish_taps(r: Request, mut result: ResultAudio, mut captured: Vec<Captu
     result.taps = array(full)
 }
 
+// The master render lock is held first. Drop the per-tap lock before
+// save_tap attempts to repair a missing reference.
+priv fn restore_tap(t: Tap, reference: J, mut cache: Cache) -> Option<str>
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let dir = tap_dir(cache,t.hash)
+    if cache.readonly {
+        let body = load_tap(t,reference,dir) catch { EngineError { .. } => return .None }
+        return .Some(body)
+    }
+    let guard = cache.guard("analysis-taps",t.hash)?
+    defer std.os.close_quiet(move guard)
+    let body = load_tap(t,reference,dir) catch { e => {
+        if exists(dir) { cache.corrupt(dir,t.key,e.message)? }
+        return .None
+    } }
+    .Some(body)
+}
+
 priv fn restore_taps(r: Request, mut result: ResultAudio, mut cache: Cache) -> bool
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
     if !r.analysis() { return true }
@@ -199,17 +218,14 @@ priv fn restore_taps(r: Request, mut result: ResultAudio, mut cache: Cache) -> b
     let complete = true
     for i in 0..r.addresses.len() {
         let t = tap_info(r,i,cache.profile_hash,result.hash)
-        let dir = tap_dir(cache,t.hash)
         let reference = refs.at(i)
-        let prior = try { load_tap(t,reference,dir)? }
-        match move prior {
-            .Ok(body) => {
+        match restore_tap(t,reference,mut cache)? {
+            .Some(body) => {
                 if i + 1 == refs.len() && body != result.measurements { return false }
                 full.push(t.reference(reference.s("reportHash"),body,true))
                 cache.record(t.key,true)
             },
-            .Err(e) => {
-                if exists(dir) { cache.corrupt(dir,t.key,e.message)? }
+            .None => {
                 cache.record(t.key,false)
                 if i + 1 != refs.len() { complete = false; continue }
                 if cache.readonly { continue }

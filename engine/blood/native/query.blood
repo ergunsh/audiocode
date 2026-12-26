@@ -79,7 +79,8 @@ priv fn query_record(q: Query, cache: Cache, hash: str, reference: J) -> Record 
     let tap = reference.s("tapHash")
     if !valid_hash(tap) || reference.s("key") != "analysis-tap:$tap" { fail corrupt("invalid analysis key") }
     let dir = tap_dir(cache,tap)
-    let bytes = read_file("$dir/report.json")?
+    check_object(dir,"analysis-taps")?
+    let bytes = cache_bytes("$dir/report.json",std.sys.MAX_FILE_LEN)?
     if digest(bytes) != reference.s("reportHash") { fail corrupt("analysis report digest differs") }
     let doc = parse_bytes(bytes)?
     let report = root(doc)
@@ -193,7 +194,7 @@ priv fn query_manifest(cache: Cache, q: Query, p: J, o: J, hash: str, records: [
 }
 
 priv fn analysis_query(c: Command, p: J, o: J) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let _ = c.dir("--project-root")?
     let root_dir = c.dir("--artifact-root")?
     let hash = c.arg("--render-hash")?
@@ -204,19 +205,19 @@ priv fn analysis_query(c: Command, p: J, o: J) -> str
     }
     let cache = cache_at(root_dir,engine_profile(build_digest()?),false)
     let dir = "${cache.dir}/renders/${hex_hash(hash)}"
+    let guard = cache.guard("renders",hash)?
+    defer std.os.close_quiet(move guard)
     if !exists(dir) { return missing_query("tap-not-recorded",[]) }
-    let doc = read_doc("$dir/manifest.json") catch { _ => {
-        cache.corrupt(dir,"render:$hash","invalid render manifest")?
+    let doc = std.json.Doc.new()
+    query_render(p,dir,hash,cache,mut doc) catch { e => {
+        if e.code == "ANALYSIS_PROJECT_MISMATCH" { fail e }
+        cache.corrupt(dir,"render:$hash",e.message)?
         return missing_query("tap-not-recorded",cache.warnings)
     } }
     let m = root(doc)
-    if m.s("projectHash") != digest(canonical(p)) { fail error("ANALYSIS_PROJECT_MISMATCH","render belongs to a different project") }
-    if m.s("schemaVersion") != "1.9" || m.s("renderHash") != hash || digest(canonical(m.field("engineProfile"))) != cache.profile_hash {
-        cache.corrupt(dir,"render:$hash","invalid render identity")?
-        return missing_query("tap-not-recorded",cache.warnings)
-    }
     let refs = m.field("analysisTaps")
     if (m.s("intent") != "analysis" && m.s("intent") != "inspection") || refs.len() == 0 { return missing_query("tap-not-recorded",[]) }
+    refresh_recency(dir)
     let q = query_range(c.cmd,p,o,m)?
     let selected: Vec<u64> = []
     let reason = select_references(q,o,refs,mut selected)
@@ -224,9 +225,17 @@ priv fn analysis_query(c: Command, p: J, o: J) -> str
     let records: Vec<Record> = []
     for i in selected {
         let reference = refs.at(i)
+        let key = reference.s("tapHash")
+        let lock = cache.guard("analysis-taps",key)?
+        defer std.os.close_quiet(move lock)
+        if !exists(tap_dir(cache,key)) {
+            let details = object([("tap",quote("analysis-tap:$key"))])
+            let warning = object([("code",quote("TAP_NOT_RECORDED")),("details",details),
+                ("message",quote("a required direct-input tap was not recorded")),("severity",quote("warning"))])
+            return missing_query("tap-not-recorded",[warning])
+        }
         let record = query_record(q,cache,hash,reference) catch { e => {
-            let key = reference.s("tapHash")
-            if valid_hash(key) { cache.corrupt(tap_dir(cache,key),"analysis-tap:$key",e.message)? }
+            cache.corrupt(tap_dir(cache,key),"analysis-tap:$key",e.message)?
             return missing_query("tap-not-recorded",cache.warnings)
         } }
         if record.limited { return missing_query("unsupported-analysis",[]) }

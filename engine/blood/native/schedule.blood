@@ -23,7 +23,7 @@ pub struct Placement {
 
 pub struct ScheduledNote {
     id: str, index: u64, start: u64, off: u64, end: u64, slot: u64 = 0,
-    pitch: f64, velocity: f32, midi: f64, glide_from: f64,
+    pitch: f64, velocity: f32, midi: u64, glide_from: f64,
     release: u64 = std.u64.MAX, release_level: f64 = 0.0, release_seconds: f64 = 0.0,
     choked: bool = false, onset: Fraction, gate_end: Fraction, sample_index: u64 = 0,
 }
@@ -109,7 +109,7 @@ priv fn schedule_part(mut perf: Performance, p: J, source: J, clock: MusicalCloc
                 else if repeated { "${placement.instance}:$cycle:${event.s("id")}" } else { event.s("id") }
             let pitch = event.field("pitch").f("frequencyHz").to_f32().to_f64()
             let velocity = event.f("velocity").to_f32()
-            let midi = event.field("pitch").f("midi")
+            let midi = event.field("pitch").field("midi").uint()
             perf.events += 1
             if perf.events > 1000000 { fail limit("too many scheduled notes") }
             part.notes.push(ScheduledNote { id, index, start, off, end: limit_frame, pitch, velocity,

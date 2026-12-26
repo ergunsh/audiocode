@@ -1,0 +1,105 @@
+namespace audiocode
+
+// A digest is visible as a directory or not at all. The same lock protects
+// cleanup, validation, quarantine and publication. Readers doing estimates
+// never create directories, take a lock or clean up an interrupted writer.
+priv fn cache_directory(path: str) needs { std.sys.Fs } fails { EngineError } {
+    if !exists(path) { mkdir(path)? }
+    if !real_directory(path) { fail corrupt("cache path is not a real directory: $path") }
+}
+
+pub fn Cache.guard(c: Cache, kind: str, hash: str) -> std.os.Fd
+    needs { std.sys.Fs, std.os.Libc } fails { EngineError } {
+    if c.readonly || !valid_hash(hash) { fail corrupt("invalid cache write request") }
+    // Check each managed component before descending. mkdir -p alone
+    // accepts a link to a directory, including one outside the namespace.
+    cache_directory("${c.root}/cache")?
+    cache_directory(schema_path(c.root))?
+    cache_directory(c.dir)?
+    let parent = "${c.dir}/$kind"
+    cache_directory(parent)?
+    cache_directory("${c.dir}/locks")?
+    cache_directory("${c.dir}/quarantine")?
+    let id = hex_hash(hash)
+    let lock = std.os.lock_file_blocking("${c.dir}/locks/$kind-$id.lock") catch {
+        _ => fail error("IO_ERROR","cannot lock $kind object")
+    }
+    errdefer std.os.close_quiet(move lock)
+    let prefix = ".$id.tmp-"
+    let entries = std.sys.Fs.list(parent) catch { _ => fail error("IO_ERROR","cannot inspect $kind publishers") }
+    for entry in entries {
+        if entry.name.starts_with(prefix) {
+            // remove_tree unlinks links without following them.
+            std.sys.Fs.remove_tree("$parent/${entry.name}") catch { _ => fail error("IO_ERROR","cannot retire abandoned $kind object") }
+        }
+    }
+    move lock
+}
+
+// Inspect loaded descriptors too. A FIFO cannot block the process and a
+// final component replaced with a link after listing is still rejected.
+priv fn cache_bytes(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { EngineError } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,max_bytes) catch {
+        _ => fail corrupt("cannot read bounded regular cache file: $path")
+    }
+    std.bytes.Bytes.into_vec(move raw)
+}
+
+priv fn check_object(dir: str, kind: str) needs { std.sys.Fs } fails { EngineError } {
+    // Includes read-only lookups, which do not acquire a guard.
+    let path = dir.clone()
+    for i in 0..5 {
+        if !real_directory(path) { fail corrupt("cache object is not in a real directory") }
+        path = std.path.parent(path) catch { _ => fail corrupt("invalid cache path") }
+    }
+    let entries = std.sys.Fs.list_lossless(dir) catch { _ => fail corrupt("cannot list cache object") }
+    if entries.invalid.len() != 0 || entries.entries.len() > 3 { fail corrupt("unexpected cache files") }
+    let names: Vec<str> = []
+    for entry in entries.entries {
+        if !(entry.kind is .File) { fail corrupt("expected regular cache files") }
+        names.push(entry.name.clone())
+    }
+    names.sort()
+    // Eviction also recognizes obsolete three-file renders. Reading those
+    // as current objects would silently accept an unverified audio.wav.
+    if !recognized(kind,names) || (kind == "renders" && names.len() != 2) {
+        fail corrupt("cache object does not contain exactly the required files")
+    }
+}
+
+pub struct StagedObject { temporary: str, target: str, parent: str }
+priv fn stage_object(target: str) -> StagedObject needs { std.sys.Fs } fails { EngineError } {
+    let parent = std.path.parent(target) catch { _ => fail corrupt("invalid object path") }
+    let name = std.path.file_name(target) catch { _ => fail corrupt("invalid object digest") }
+    if exists(target) { fail corrupt("cache object appeared during locked publication") }
+    let (pid,nonce) = std.sys.Fs.temp_seed(name)
+    let temporary = "$parent/.$name.tmp-$pid-$nonce"
+    std.sys.Fs.create_dir_mode(temporary,448) catch { _ => fail error("IO_ERROR","cannot stage cache object") }
+    StagedObject { temporary, target:target.clone(), parent }
+}
+pub fn StagedObject.discard(o: StagedObject) needs { std.sys.Fs } {
+    // A prior write failed. Preserve that diagnostic. The next guard
+    // under the same object lock retries removal before another write.
+    std.sys.Fs.remove_tree(o.temporary) catch { std.sys.IoError { .. } => return }
+}
+pub fn StagedObject.write(o: StagedObject, name: str, data: [u8]) needs { std.sys.Fs } fails { EngineError } {
+    let fd = std.sys.Fs.open("${o.temporary}/$name",.CreateNew) catch { _ => fail error("IO_ERROR","cannot create $name") }
+    let result = try {
+        std.sys.Fs.write_all(fd,data)?
+        std.sys.Fs.sync(fd,.Stable)?
+    }
+    std.sys.Fs.close(move fd) catch { _ => fail error("IO_ERROR","cannot close $name") }
+    if result is .Err(_) { fail error("IO_ERROR","cannot write and sync $name") }
+}
+pub fn StagedObject.commit(o: StagedObject) needs { std.sys.Fs } fails { EngineError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(o.temporary)) catch { _ => fail error("IO_ERROR","cannot sync staged directory") }
+    std.sys.Fs.rename(o.temporary,o.target) catch { _ => fail error("IO_ERROR","cannot publish cache directory") }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(o.parent)) catch { _ => fail error("IO_ERROR","cannot sync cache directory") }
+}
+priv fn publish_pcm(target: str, pcm: [u8], manifest_text: str) needs { std.sys.Fs } fails { EngineError } {
+    let staged = stage_object(target)?
+    errdefer staged.discard()
+    staged.write("native.pcm",pcm)?
+    staged.write("manifest.json",manifest_text)?
+    staged.commit()?
+}

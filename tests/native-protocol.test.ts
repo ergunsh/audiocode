@@ -2,10 +2,11 @@
 // normalization. Keep these tests runnable with either standalone executable.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+import { canonicalStringify, semanticHash } from "../packages/sdk/src/canonical.js";
 import { resolveNativeEngine } from "../packages/sdk/src/native-engine.js";
 
 const tone = resolve("engine/tests/fixtures/tone-project.ir.json");
@@ -171,4 +172,113 @@ test("queued cancellation acknowledges the cursor before retrying the same packe
   }
   assert.equal(end.type, "closed");
   assert.equal(end.cursorFrame, 3600);
+});
+
+test("render publication refuses a linked cache namespace", t => {
+  const {root, command} = workspace(t);
+  const external = join(root, "unrelated");
+  mkdirSync(external);
+  symlinkSync(external, join(root, "cache"), "dir");
+  const p = run(["render", ...command]);
+  assert.equal(p.status, 1);
+  assert.equal(oneLine(p.stdout).error.code, "CACHE_CORRUPT");
+  assert.deepEqual(readdirSync(external), []);
+});
+
+test("only the same digest's writer can clean an interrupted cache publication", t => {
+  const {root, command} = workspace(t);
+  const render = () => {
+    const p = run(["render", ...command]);
+    assert.equal(p.status, 0, p.stdout.toString());
+    return oneLine(p.stdout);
+  };
+  const initial = render();
+  const id = initial.renderHash.slice("sha256:".length);
+  const [dir] = globSync(join(root, "cache", "schema-*", "profile-*", "renders", id));
+  assert(dir);
+  const parent = dirname(dir);
+  const marker = join(parent, "." + id + ".tmp-interrupted");
+  const other = join(parent, "." + "a".repeat(64) + ".tmp-unrelated");
+  mkdirSync(marker);
+  writeFileSync(join(marker, "partial"), "unfinished");
+  mkdirSync(other);
+  writeFileSync(join(other, "keep"), "in use");
+  symlinkSync(other, join(parent, "." + id + ".tmp-link"), "dir");
+  assert.equal(run(["estimate", ...command]).status, 0);
+  assert(existsSync(marker), "estimates must not clean the cache");
+  assert(render().cached);
+  assert(!existsSync(marker));
+  assert(!readdirSync(parent).includes("." + id + ".tmp-link"));
+  assert.equal(readFileSync(join(other, "keep"), "utf8"), "in use");
+
+  // A stale WAV is not part of this schema, even when the expected files
+  // are intact. An extra entry or a linked payload must cause a real miss.
+  const key = "render:" + initial.renderHash;
+  for (const corrupt of [
+    () => writeFileSync(join(dir, "audio.wav"), "unexpected"),
+    () => writeFileSync(join(dir, "manifest.json"), "{}"),
+    () => {
+      const pcm = join(dir, "native.pcm");
+      const copy = join(root, "copy.pcm");
+      renameSync(pcm, copy);
+      symlinkSync(copy, pcm);
+    },
+  ]) {
+    corrupt();
+    const repaired = render();
+    assert.equal(repaired.cached, false);
+    assert.equal(repaired.nativePcmHash, initial.nativePcmHash);
+    assert.equal(repaired.encodedFileHash, initial.encodedFileHash);
+    const warning = repaired.diagnostics.find((d: {code: string}) => d.code === "CACHE_CORRUPT");
+    assert.equal(warning.details.cacheKey, key);
+    const sidecar = JSON.parse(readFileSync(warning.details.quarantinePath + ".json", "utf8"));
+    assert.equal(sidecar.code, "CACHE_CORRUPT");
+    assert.equal(sidecar.object, key);
+    assert(sidecar.reason && Number.isSafeInteger(sidecar.recordedAtUnixMs));
+    assert.deepEqual(readdirSync(dir).sort(), ["manifest.json", "native.pcm"]);
+    assert(render().cached);
+  }
+  assert.equal(readdirSync(join(dirname(parent), "quarantine")).length, 6);
+});
+
+test("Companion serializes MIDI as an integer on the command and page stream", t => {
+  const {file} = workspace(t);
+  const path = resolve("engine/tests/fixtures/section-transition-state-project.ir.json");
+  const ir = JSON.parse(readFileSync(path, "utf8"));
+  const request = JSON.stringify({version:"companion-notes-v1", sampleRate:48000,
+    projectHash: oneLine(run(["build","--ir",path]).stdout).projectHash,
+    sourceId:Object.keys(ir.patterns).sort()[0], startFrame:0, endFrame:480000, offset:0, limit:1});
+  writeFileSync(file,request);
+  const page = run(["companion-notes","--ir",path,"--options",file]);
+  const stream = run(["companion-metadata","--ir",path], Buffer.from(request + "\n"));
+  assert.deepEqual(oneLine(page.stdout), oneLine(stream.stdout));
+  for (const {stdout} of [page, stream]) assert.match(stdout.toString(), /"midi"\s*:\s*57\s*[,}]/);
+});
+
+test("a note-on slot reports the moving control it cannot use", t => {
+  const {root} = workspace(t);
+  const ir = JSON.parse(readFileSync(resolve("engine/tests/fixtures/playable-hat.ir.json"), "utf8"));
+  const graph = ir.dspGraphs["instrument-hat"];
+  const {nodes} = graph;
+  const envelope = Object.keys(nodes).map(id => nodes[id])
+    .find(n => n.type === "voice-envelope" && n.parameters.decay.kind === "control-v1");
+  const points = [[0, 40], [100, 400]].map(([time,value]) => ({at:{unit:"ms",value:time},value:{unit:"ms",value}}));
+  const curve = {type:"curve",unit:"ms",scope:"voice",parameters:{points,interpolation:"linear"}};
+  envelope.parameters.decay.control = {...curve, inputs:[], structuralHash:semanticHash({...curve,inputHashes:[]})};
+  function update(id: string): string {
+    const node = nodes[id];
+    const {type, parameters, inputs, randomStreamId} = node;
+    const hash = semanticHash({type, parameters, inputHashes: inputs.map(update),
+      ...(randomStreamId === undefined ? {} : {randomStreamId})});
+    node.structuralHash = hash;
+    return hash;
+  }
+  update(graph.root);
+  const path = join(root, "moving-decay.json");
+  writeFileSync(path, canonicalStringify(ir));
+  const result = run(["build", "--ir", path]);
+  assert.equal(result.status, 1);
+  const {error} = oneLine(result.stdout);
+  assert.equal(error.code, "UNSUPPORTED_ARCHITECTURE_OPTION");
+  assert.match(error.message, /curve/);
 });

@@ -74,7 +74,8 @@ priv fn asset_manifest(a: J) -> str {
         ("schemaVersion",quote("1"))])
 }
 priv fn cached_asset(a: J, dir: str) -> Pcm needs { std.sys.Fs } fails { EngineError } {
-    let bytes = read_file("$dir/native.pcm")?
+    check_object(dir,"assets")?
+    let bytes = cache_bytes("$dir/native.pcm",a.field("frames").uint().saturating_mul(8))?
     if digest(bytes) != a.s("pcmHash") || read_text("$dir/manifest.json")? != "${asset_manifest(a)}\n" {
         fail error("CACHE_CORRUPT","decoded asset differs from locked content")
     }
@@ -103,9 +104,7 @@ priv fn resolve_asset(a: J, hash: str, mut cache: Cache) -> Pcm needs { std.sys.
         fail error("CACHE_CORRUPT","asset failed verification: $name")
     }
     if !cache.readonly {
-        mkdir(dir)?
-        publish("$dir/native.pcm",bytes)?
-        publish("$dir/manifest.json","${asset_manifest(a)}\n")?
+        publish_pcm(dir,bytes,"${asset_manifest(a)}\n")?
     }
     audio
 }
@@ -117,9 +116,7 @@ priv fn load_asset(a: J, mut cache: Cache) -> Pcm needs { std.sys.Fs, std.sys.Cl
     check(valid_hash(a.s("pcmHash")), "invalid asset hash")?
     let hash = asset_hash(a)
     if cache.readonly { return resolve_asset(a,hash,mut cache)? }
-    let locks = "${cache.dir}/locks"
-    mkdir(locks)?
-    let lock = std.os.lock_file_blocking("$locks/assets-${hex_hash(hash)}.lock") catch { _ => fail error("IO_ERROR","cannot lock asset cache") }
+    let lock = cache.guard("assets",hash)?
     let result = try { resolve_asset(a,hash,mut cache)? }
     std.os.close_quiet(move lock)
     match move result { .Ok(audio) => audio, .Err(e) => fail e }

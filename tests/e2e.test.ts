@@ -4365,6 +4365,35 @@ test("contributors queries immutable direct-input spectra without rendering", as
   assert.equal((await contributors(authored, {
     renderHash: repaired.renderHash, summingPoint: "main", band,
   })).status, "ok");
+
+  // An intact spectrum is not sufficient if its parent render is damaged.
+  const pcmPath = resolve(schemaRoot, profile, "renders", analysis.renderHash.slice("sha256:".length), "native.pcm");
+  const pcm = await readFile(pcmPath);
+  pcm[0] = pcm[0]! ^ 1;
+  await writeFile(pcmPath, pcm);
+  const damagedParent = await contributors(authored, {
+    renderHash: analysis.renderHash, summingPoint: "main", band,
+  });
+  assert.equal(damagedParent.status, "unavailable");
+  if (damagedParent.status === "unavailable") {
+    assert.equal(damagedParent.reason, "tap-not-recorded");
+    assert(damagedParent.diagnostics.some((diagnostic) => diagnostic.code === "CACHE_CORRUPT"));
+  }
+  const recovered = await render(authored, "master", { intent: "analysis" });
+  assert.equal(recovered.cached, false);
+  assert.equal(recovered.nativePcmHash, analysis.nativePcmHash);
+  pcm[0] = pcm[0]! ^ 1;
+  assert.deepEqual(await readFile(pcmPath), pcm);
+
+  await rm(resolve(payloadPath, ".."), { recursive: true });
+  const evicted = await contributors(authored, {
+    renderHash: analysis.renderHash, summingPoint: "main", band,
+  });
+  assert.equal(evicted.status, "unavailable");
+  if (evicted.status === "unavailable") {
+    assert.equal(evicted.reason, "tap-not-recorded");
+    assert.deepEqual(evicted.diagnostics.map(({ code }) => code), ["TAP_NOT_RECORDED"]);
+  }
 });
 
 test("spectral overlap reuses immutable routed grids with factual min/max power", async () => {

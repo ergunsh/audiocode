@@ -287,7 +287,7 @@ priv fn recover_route(p: J, mut r: Request, clock: MusicalClock, mut route: Effe
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let frame = r.start / r.rate * r.rate
     let key = route.key(r,cache,frame)
-    let guard = key.guard(cache)?
+    let guard = cache.guard("states",key.hash)?
     defer std.os.close_quiet(move guard)
     if exists(key.dir) {
         let read = try { route.restore(key,r.rate)? }
