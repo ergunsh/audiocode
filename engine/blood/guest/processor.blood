@@ -70,8 +70,18 @@ priv fn guest_effect(e: J, ctx: Binding) -> GuestEffect needs { Libm } fails { E
 
 pub fn GuestEffect.render(mut g: GuestEffect, mut pcm: Pcm, first: u64, latency: u64, end: u64)
     needs { Libm } fails { EngineError } {
-    let args = Vec.filled<u64>(12,0)
+    let args: [u64;12] = [0;12]
+    let rate = pcm.rate.to_f64()
     args[2] = pcm.rate.to_f32().to_bits().to_u64()
+    // Literal values were checked when binding the program. Refresh once
+    // per packet so a live edit takes effect without resetting guest memory.
+    let moving: [u64;8] = [0;8]
+    let count = 0u64
+    for j in 0..g.controls.len() {
+        let v = g.controls[j].value
+        if v.literal() { args[j+4] = v.constant().to_f32().to_bits().to_u64() }
+        else { moving[count] = j; count += 1 }
+    }
     for i in 0..pcm.frames() {
         let at = first+i
         if at < latency || at >= end { pcm.left[i] = 0.0; pcm.right[i] = 0.0; continue }
@@ -79,8 +89,9 @@ pub fn GuestEffect.render(mut g: GuestEffect, mut pcm: Pcm, first: u64, latency:
         args[0] = pcm.left[i].to_bits().to_u64()
         args[1] = pcm.right[i].to_bits().to_u64()
         args[3] = frame
-        for j in 0..g.controls.len() {
-            let v = g.controls[j].value.sample(frame,pcm.rate.to_f64())?
+        for k in 0..count {
+            let j = moving[k]
+            let v = g.controls[j].value.sample(frame,rate)?
             if !v.is_finite() || v < g.controls[j].low || v > g.controls[j].high {
                 fail bad_value("DSP automation outside bounds at frame $frame")
             }
