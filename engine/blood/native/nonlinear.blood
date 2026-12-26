@@ -90,7 +90,7 @@ pub struct HalfBand {
 }
 pub struct Shaper {
     up: Vec<HalfBand> = [], down: Vec<HalfBand> = [], a: Vec<Pair> = [], b: Vec<Pair> = [],
-    prefix: Vec<Pair> = [], last: Pair = Pair {}, factor: u64 = 1,
+    prefix: Vec<f64> = [], last: Pair = Pair {}, factor: u64 = 1,
 }
 
 priv fn half_band(radius: u64, stride: u64) -> HalfBand needs { Libm } {
@@ -101,7 +101,7 @@ priv fn shaper(factor: u64) -> Shaper needs { Libm } {
     let size = factor * 32
     let s = Shaper {
         a: Vec.filled<Pair>(size, Pair {}), b: Vec.filled<Pair>(size, Pair {}),
-        prefix: Vec.filled<Pair>(size + 2048, Pair {}), factor,
+        prefix: Vec.filled<f64>(2*(size + 2048), 0.0), factor,
     }
     for i in 0..n {
         s.up.push(half_band(if i == 0 { 256 } else if i + 1 == n { 32 } else { 16 }, 1))
@@ -110,48 +110,94 @@ priv fn shaper(factor: u64) -> Shaper needs { Libm } {
     s
 }
 
-// Prefix each block with the last input history. The left edge extends the
-// first sample, so a held DC level does not produce a startup transient.
-priv fn prefix_history(mut bank: HalfBand, input: [Pair], mut data: [Pair]) {
+// Pack the interpolation phase contiguously as L0,R0,L1,R1,... . During
+// decimation only odd inputs have nonzero FIR coefficients. The even phase
+// supplies the delayed center sample, kept in the second half of the scratch.
+priv fn pack_phase(input: [Pair], mut data: [f64], first: u64, step: u64) {
+    for j in 0..data.len()/2 {
+        let p = input[first+step*j]
+        data[2*j] = p.l
+        data[2*j+1] = p.r
+    }
+}
+priv fn phase_data(mut bank: HalfBand, input: [Pair], mut data: [f64], down: bool) {
     let n = bank.history.len()
-    if bank.started {
-        for i in 0..n { data[i] = bank.history[i] }
-    } else {
-        for i in 0..n { data[i] = input[0] }
+    if !bank.started {
+        std.slice.fill(mut bank.history,input[0])
         bank.started = true
     }
-    for i in 0..input.len() { data[i + n] = input[i] }
-    for i in 0..n { bank.history[i] = data[i + input.len()] }
-}
-priv fn upsample(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut data: [Pair]) {
-    prefix_history(mut bank, input, mut data)
-    let radius = bank.weights.len()
-    for i in 0..input.len() {
-        let value = Pair {}
-        for k in 0..radius {
-            let w = bank.weights[k]
-            let a = data[2 * radius + i - k]
-            let b = data[i + 1 + k]
-            value.l += w * (a.l + b.l)
-            value.r += w * (a.r + b.r)
-        }
-        out[i * 2] = data[radius + i]
-        out[i * 2 + 1] = value
+    if down {
+        let m = n+input.len()
+        pack_phase(bank.history,mut data[0..n],1,2)
+        pack_phase(input,mut data[n..m],1,2)
+        pack_phase(bank.history,mut data[m..m+n],0,2)
+        pack_phase(input,mut data[m+n..2*m],0,2)
+    } else {
+        pack_phase(bank.history,mut data[0..2*n],0,1)
+        pack_phase(input,mut data[2*n..2*(n+input.len())],0,1)
     }
+    let count = std.num.min(n,input.len())
+    for i in 0..n-count { bank.history[i] = bank.history[i+count] }
+    let _ = std.slice.copy_from(mut bank.history[n-count..n],input[input.len()-count..input.len()])
 }
-priv fn downsample(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut data: [Pair]) {
-    prefix_history(mut bank, input, mut data)
+
+// Four stereo outputs at a time. Keep a separate accumulator per sample in
+// exactly the scalar tap order. This matters at arbitrary playback boundaries.
+priv fn half_band_pass(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut data: [f64], down: bool) {
+    phase_data(mut bank,input,mut data,down)
+    let count = if down { input.len()/2 } else { input.len() }
     let radius = bank.weights.len()
-    for i in 0..(input.len() / 2) {
-        let value = data[2 * radius + i * 2]
+    let center = 2*radius + (if down { bank.history.len()+input.len() } else { 0 })
+    let first = if down { 0u64 } else { 2u64 }
+    let last = 4*radius+first-2
+    let i: u64 = 0
+    while i+4 <= count {
+        let x = std.simd.f64x4.load_slice(data,center+2*i)
+        let y = std.simd.f64x4.load_slice(data,center+2*i+4)
+        let a = if down { x } else { std.simd.f64x4.splat(0.0) }
+        let b = if down { y } else { std.simd.f64x4.splat(0.0) }
         for k in 0..radius {
-            let w = bank.weights[k]
-            let a = data[4 * radius + i * 2 - 1 - k * 2]
-            let b = data[i * 2 + 1 + k * 2]
-            value.l += w * (a.l + b.l)
-            value.r += w * (a.r + b.r)
+            let w = std.simd.f64x4.splat(bank.weights[k])
+            let hi = last+2*i-2*k
+            let lo = first+2*i+2*k
+            a = a + w*(std.simd.f64x4.load_slice(data,hi)+std.simd.f64x4.load_slice(data,lo))
+            b = b + w*(std.simd.f64x4.load_slice(data,hi+4)+std.simd.f64x4.load_slice(data,lo+4))
         }
-        out[i] = Pair { l: value.l * 0.5, r: value.r * 0.5 }
+        let scale = std.simd.f64x4.splat(if down { 0.5 } else { 1.0 })
+        let f = std.simd.f64x4.to_array(a*scale)
+        let g = std.simd.f64x4.to_array(b*scale)
+        if down {
+            out[i] = Pair { l:f[0],r:f[1] }
+            out[i+1] = Pair { l:f[2],r:f[3] }
+            out[i+2] = Pair { l:g[0],r:g[1] }
+            out[i+3] = Pair { l:g[2],r:g[3] }
+        } else {
+            let u = std.simd.f64x4.to_array(x)
+            let v = std.simd.f64x4.to_array(y)
+            out[2*i] = Pair { l:u[0],r:u[1] }
+            out[2*i+1] = Pair { l:f[0],r:f[1] }
+            out[2*i+2] = Pair { l:u[2],r:u[3] }
+            out[2*i+3] = Pair { l:f[2],r:f[3] }
+            out[2*i+4] = Pair { l:v[0],r:v[1] }
+            out[2*i+5] = Pair { l:g[0],r:g[1] }
+            out[2*i+6] = Pair { l:v[2],r:v[3] }
+            out[2*i+7] = Pair { l:g[2],r:g[3] }
+        }
+        i += 4
+    }
+    while i < count {
+        let mid = Pair { l:data[center+2*i],r:data[center+2*i+1] }
+        let value = if down { mid } else { Pair {} }
+        for k in 0..radius {
+            let hi = last+2*i-2*k
+            let lo = first+2*i+2*k
+            let w = bank.weights[k]
+            value.l += w*(data[hi]+data[lo])
+            value.r += w*(data[hi+1]+data[lo+1])
+        }
+        if down { out[i] = Pair { l:value.l*0.5,r:value.r*0.5 } }
+        else { out[2*i] = mid; out[2*i+1] = value }
+        i += 1
     }
 }
 
@@ -159,7 +205,7 @@ priv fn downsample(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut data:
 pub fn Shaper.batch(mut s: Shaper, count: u64, curves: [Drive]) needs { Libm } {
     let n = count
     for i in 0..s.up.len() {
-        upsample(mut s.up[i], s.a[0..n], mut s.b, mut s.prefix)
+        half_band_pass(mut s.up[i], s.a[0..n], mut s.b, mut s.prefix, false)
         std.mem.swap(mut s.a, mut s.b)
         n *= 2
     }
@@ -167,11 +213,12 @@ pub fn Shaper.batch(mut s: Shaper, count: u64, curves: [Drive]) needs { Libm } {
         let curve = curves[if curves.len() == 1 { 0 } else { i }]
         for j in (i * s.factor)..((i + 1) * s.factor) {
             let input = s.a[j]
-            s.a[j] = Pair { l: curve.apply(input.l), r: curve.apply(input.r) }
+            let l = curve.apply(input.l)
+            s.a[j] = Pair { l, r: if input.l.to_bits() == input.r.to_bits() { l } else { curve.apply(input.r) } }
         }
     }
     for i in 0..s.down.len() {
-        downsample(mut s.down[i], s.a[0..n], mut s.b, mut s.prefix)
+        half_band_pass(mut s.down[i], s.a[0..n], mut s.b, mut s.prefix, true)
         std.mem.swap(mut s.a, mut s.b)
         n /= 2
     }
@@ -208,5 +255,33 @@ test "half-band cascade extends DC through a finite shaper and ends exactly" {
         s.process(curve, 0, 26, x, x, mut l, mut r)
         for i in 0..826 { assert l[i] == 0.6 && r[i] == 0.6 }
         assert l[826] == 0.0
+    }
+}
+
+test "half-band history preserves stereo bits at odd packet boundaries" {
+    provide { Libm } {
+        let input = silence(48000,91)
+        for i in 0u64..91 {
+            input.left[i] = (i%17).to_f32()/9.0 - 0.9
+            input.right[i] = (i%29).to_f32()/15.0 - 1.0
+        }
+        let expected = silence(48000,891)
+        let actual = silence(48000,891)
+        let a = shaper(32)
+        let b = shaper(32)
+        let curve = saturation_curve(.Tube,0.44)
+        a.process(curve,0,91,input.left,input.right,mut expected.left,mut expected.right)
+        let start: u64 = 0
+        for end in [1u64,18,19,57,90,91,251,763,891] {
+            let from = std.num.min(start,91)
+            let to = std.num.min(end,91)
+            b.process(curve,start,91,input.left[from..to],input.right[from..to],
+                mut actual.left[start..end],mut actual.right[start..end])
+            start = end
+        }
+        for i in 0u64..891 {
+            assert actual.left[i].to_bits() == expected.left[i].to_bits()
+            assert actual.right[i].to_bits() == expected.right[i].to_bits()
+        }
     }
 }
