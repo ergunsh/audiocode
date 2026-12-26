@@ -178,9 +178,17 @@ priv fn release_at(note: ScheduledNote, frame: u64) -> Release {
     current_release(note.earlier,last,frame)
 }
 
+@inline(always)
 priv fn gate_level(note: ScheduledNote, env: Envelope, frame: u64, rate: f64) -> f64 needs { Libm } {
+    if frame >= note.release {
+        let t = progress((frame - note.release).to_f64() / rate, note.release_seconds)
+        return note.release_level + (0.0 - note.release_level) * t
+    }
+    if note.earlier.is_empty() || frame < note.earlier[0].frame {
+        if env.attack == 0.0 && env.decay == 0.0 { return env.sustain }
+        return env.level((frame - note.start).to_f64() / rate)
+    }
     let segment = release_at(note,frame)
-    if frame < segment.frame { return env.level((frame - note.start).to_f64() / rate) }
     let fraction = progress((frame - segment.frame).to_f64() / rate, segment.seconds)
     segment.level + (0.0 - segment.level) * fraction
 }

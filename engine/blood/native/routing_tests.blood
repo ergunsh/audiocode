@@ -1,0 +1,75 @@
+namespace audiocode
+
+priv fn routing_input() -> Pcm {
+    let source = silence(48000,530)
+    for i in 0..source.frames() {
+        let v = ((i * 193) % 521).to_f32() / 137.0 - 1.8
+        source.left[i] = v
+        source.right[i] = (0.25 - v) * 0.777
+    }
+    source.left[4] = -0.0
+    source.left[22] = std.f32.from_bits(1)
+    source.right[5] = 0.0
+    source.right[27] = std.f32.from_bits(0x80000001)
+    source
+}
+
+test "unaligned routing operations preserve every scalar bit and the unused suffix" {
+    let src = routing_input()
+    let out = silence(48000,530)
+    for count in [0u64,1,7,8,9,15,16,17,149,511,512,513] {
+        let a = src.left[3..3+count]
+        let b = src.right[1..1+count]
+        out.clear(out.frames())
+        out.left[0] = 5.75
+        out.right[count+1] = -1.25
+        scale(a,b,-0.41,mut out.left[1..1+count],mut out.right[1..1+count])
+        for i in 0..count {
+            assert out.left[i+1].to_bits() == (a[i] * -0.41f32).to_bits()
+            assert out.right[i+1].to_bits() == (b[i] * -0.41f32).to_bits()
+        }
+        multiply(a,b,src.right,src.left,mut out.left[1..1+count],mut out.right[1..1+count])
+        mix(a,b,mut out.left[1..1+count],mut out.right[1..1+count])
+        for i in 0..count {
+            assert out.left[i+1].to_bits() == (a[i] * src.right[i] + a[i]).to_bits()
+            assert out.right[i+1].to_bits() == (b[i] * src.left[i] + b[i]).to_bits()
+        }
+        assert out.left[0] == 5.75 && out.right[count+1] == -1.25
+    }
+}
+
+test "literal panning and gain match one control per frame at vector boundaries" {
+    provide { Libm } {
+        let src = routing_input()
+        let x = silence(48000,513)
+        let y = silence(48000,513)
+        for value in [-1.0f32,-0.325,0.0,0.5,1.0] {
+            let controls = Vec.filled<f32>(513,value)
+            for linear in [true,false] {
+                pan(src.left,src.right,[value],linear,mut x.left,mut x.right)
+                pan(src.left,src.right,controls,linear,mut y.left,mut y.right)
+                assert std.bytes.eq(x.planar(),y.planar())
+            }
+            gain(src.left,src.right,[value],mut x.left,mut x.right)
+            gain(src.left,src.right,controls,mut y.left,mut y.right)
+            assert std.bytes.eq(x.planar(),y.planar())
+        }
+    }
+}
+
+test "PCM excerpt, copy, clear and accumulate agree on partial and empty intervals" {
+    let x = routing_input()
+    let y = x.excerpt(10,537)
+    assert y.frames() == 537
+    let blank = x.excerpt(1000,7)
+    assert std.bytes.eq(blank.planar(),silence(48000,7).planar())
+    y.copy_from(0,x,0,9)
+    y.clear(7)
+    y.add(6,x,7,513)
+    y.add(1000,x,2000,0)
+    for i in 0..y.frames() {
+        let v = if i < 7 || i >= 520 { 0.0f32 } else if i < 9 { x.left[i] } else { x.left[i+10] }
+        let expected = if i >= 6 && i < 519 { v + x.left[i+1] } else { v }
+        assert y.left[i].to_bits() == expected.to_bits()
+    }
+}

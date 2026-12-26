@@ -33,7 +33,7 @@ pub fn Bank.player(bank: Bank, key: str) -> Kernel fails { EngineError } {
 @derive(Copy)
 pub enum Kernel {
     DC(f32), Impulse, Oscillator(u32, u32), Band(u64,u64), Noise(u32), Player(SampleWindow), UnboundPlayer,
-    Sum, Multiply, Scalar(f32), Decay(u64, f32), MultiplyControl, Gain, Pan(u32), Filter(u32),
+    Sum, Multiply, Scalar(f32), Decay(u64, f32), MultiplyControl, Gain, Pan(bool), Filter(u32),
     Delay(f32, bool), Convolve(u64, f32), UnboundConvolution, Shape(Drive), Align,
 }
 
@@ -134,7 +134,7 @@ priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank, mut budge
         "pan" => {
             n.a = unit_param(p.field("position"), "bipolar", ctx)?
             check(p.s("law") == "linear" || p.s("law") == "equal-power", "unknown pan law")?
-            .Pan(if p.s("law") == "linear" { 1 } else { 0 })
+            .Pan(p.s("law") == "linear")
         },
         "svf12" => {
             n.a = unit_param(p.field("cutoff"), "hz", ctx)?
@@ -297,24 +297,24 @@ priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch
         .Sum => {
             out.clear(count)
             for i in n.inputs {
-                let _ = mix(inputs[i].left[skip..count], inputs[i].right[skip..count],
+                mix(inputs[i].left[skip..count], inputs[i].right[skip..count],
                             mut out.left[skip..count], mut out.right[skip..count])
             }
         },
         .Multiply => {
             let a = n.inputs[0]
             let b = n.inputs[1]
-            let _ = multiply(inputs[a].left[skip..count], inputs[a].right[skip..count],
+            multiply(inputs[a].left[skip..count], inputs[a].right[skip..count],
                 inputs[b].left[skip..count], inputs[b].right[skip..count], mut out.left[skip..count], mut out.right[skip..count])
         },
         .Scalar(value) => {
             let a = n.inputs[0]
-            let _ = scale(inputs[a].left[skip..count], inputs[a].right[skip..count], value, mut out.left[skip..count], mut out.right[skip..count])
+            scale(inputs[a].left[skip..count], inputs[a].right[skip..count], value, mut out.left[skip..count], mut out.right[skip..count])
         },
         .MultiplyControl => {
             let a = n.inputs[0]
             n.a.fill(first, rate, mut s.a[0..frames])?
-            let _ = multiply(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a, s.a,
+            multiply(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a, s.a,
                              mut out.left[skip..count], mut out.right[skip..count])
         },
         .Decay(start, seconds) => {
@@ -329,14 +329,14 @@ priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch
             let a = n.inputs[0]
             let len = if n.a.literal() { 1 } else { frames }
             n.a.fill(first, rate, mut s.a[0..len])?
-            let _ = gain(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a[0..len],
+            gain(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a[0..len],
                          mut out.left[skip..count], mut out.right[skip..count])
         },
         .Pan(law) => {
             let a = n.inputs[0]
             let len = if n.a.literal() { 1 } else { frames }
             n.a.fill(first, rate, mut s.a[0..len])?
-            let _ = pan(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a[0..len], law,
+            pan(inputs[a].left[skip..count], inputs[a].right[skip..count], s.a[0..len], law,
                         mut out.left[skip..count], mut out.right[skip..count])
         },
         .Filter(mode) => {

@@ -47,6 +47,12 @@ priv fn reserve_performance(perf: Performance, mut mem: LiveReservation) {
         }
         mem.state += 2048 + state * capacity
         mem.preparation += 2048 + part.notes.len()*preparation
+        // The schedule owns interrupted releases. A sounding voice and
+        // its ADSR binding may also retain copies across packet boundaries.
+        for note in part.notes {
+            mem.preparation += note.earlier.len()*48
+            mem.state += note.earlier.len()*48
+        }
     }
 }
 

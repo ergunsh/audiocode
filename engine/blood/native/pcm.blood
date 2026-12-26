@@ -13,19 +13,18 @@ priv fn silence(rate: u64, frames: u64) -> Pcm {
 
 pub fn Pcm.frames(x: Pcm) -> u64 { x.left.len() }
 pub fn Pcm.clear(mut x: Pcm, frames: u64) {
-    for i in 0..frames { x.left[i] = 0.0; x.right[i] = 0.0 }
+    std.slice.fill(mut x.left[0..frames],0.0)
+    std.slice.fill(mut x.right[0..frames],0.0)
 }
 pub fn Pcm.add(mut x: Pcm, offset: u64, src: Pcm, start: u64, count: u64) {
-    for i in 0..count {
-        x.left[offset + i] += src.left[start + i]
-        x.right[offset + i] += src.right[start + i]
-    }
+    if count == 0 { return }
+    mix(src.left[start..start+count],src.right[start..start+count],
+        mut x.left[offset..offset+count],mut x.right[offset..offset+count])
 }
 pub fn Pcm.copy_from(mut x: Pcm, offset: u64, src: Pcm, start: u64, count: u64) {
-    for i in 0..count {
-        x.left[offset + i] = src.left[start + i]
-        x.right[offset + i] = src.right[start + i]
-    }
+    if count == 0 { return }
+    let _ = std.slice.copy_from(mut x.left[offset..offset+count],src.left[start..start+count])
+    let _ = std.slice.copy_from(mut x.right[offset..offset+count],src.right[start..start+count])
 }
 pub fn Pcm.excerpt(x: Pcm, start: u64, count: u64) -> Pcm {
     let dst = silence(x.rate, count)
