@@ -90,7 +90,12 @@ fn graph_kernel_vectors() {
     probe("multiply-scalar", json!({"value":-0.123}));
     probe("multiply-control", json!({"control":curve("norm",0.0,1.0)}));
     probe("gain", json!({"amount":curve("db-gain",-45.0,6.0)}));
+    probe("gain", json!({"amount":{"unit":"db-gain","value":-4.25}}));
     for law in ["linear", "equal-power"] {
+        probe(
+            "pan",
+            json!({"position":{"unit":"bipolar","value":0.375},"law":law}),
+        );
         probe(
             "pan",
             json!({"position":curve("bipolar",-1.0,1.0),"law":law}),

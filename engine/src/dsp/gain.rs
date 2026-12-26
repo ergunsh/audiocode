@@ -10,6 +10,23 @@ use serde_json::Value;
 #[cfg(not(feature = "blood"))]
 use std::f32::consts::PI;
 
+// Blood broadcasts a single value over a block. Controls must still be
+// evaluated once per frame, in order, even when they happen to be constant.
+#[cfg(feature = "blood")]
+fn with_routing_param(
+    param: &ParamSource,
+    ctx: &ProcessContext,
+    process: impl FnOnce(&[f32]) -> Result<()>,
+) -> Result<()> {
+    match param {
+        ParamSource::Literal(value) => process(&[*value as f32]),
+        ParamSource::Control(_) => {
+            let values = super::blood::controls(ctx.frames, |i| param.value_at(ctx, i))?;
+            process(&values[..ctx.frames])
+        }
+    }
+}
+
 pub(crate) struct Gain {
     amount: ParamSource,
 }
@@ -38,16 +55,15 @@ impl Processor for Gain {
     ) -> Result<()> {
         let source = require_input(inputs, 0)?;
         #[cfg(feature = "blood")]
-        {
-            let values = super::blood::controls(ctx.frames, |i| self.amount.value_at(ctx, i))?;
+        with_routing_param(&self.amount, ctx, |values| {
             super::blood::gain(
                 &source.left,
                 &source.right,
-                &values[..ctx.frames],
+                values,
                 &mut output.left[..ctx.frames],
                 &mut output.right[..ctx.frames],
-            )?;
-        }
+            )
+        })?;
         #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             let scalar = 10.0_f32.powf(self.amount.value_at(ctx, frame)? as f32 / 20.0);
@@ -225,17 +241,16 @@ impl Processor for Pan {
     ) -> Result<()> {
         let source = require_input(inputs, 0)?;
         #[cfg(feature = "blood")]
-        {
-            let values = super::blood::controls(ctx.frames, |i| self.position.value_at(ctx, i))?;
+        with_routing_param(&self.position, ctx, |values| {
             super::blood::pan(
                 &source.left,
                 &source.right,
-                &values[..ctx.frames],
+                values,
                 u32::from(self.law == "linear"),
                 &mut output.left[..ctx.frames],
                 &mut output.right[..ctx.frames],
-            )?;
-        }
+            )
+        })?;
         #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             let position = self.position.value_at(ctx, frame)?.clamp(-1.0, 1.0) as f32;
