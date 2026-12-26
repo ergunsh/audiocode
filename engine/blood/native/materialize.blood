@@ -154,6 +154,7 @@ priv fn prepare_frozen(p: J, spec: J, rate: u64, seed: i64, mut bank: Bank, mut 
     if bank.slots.lookup(name) is .Some(_) { return }
     let record = p.field("materializations").field(spec.s("materialization"))
     let s = frozen_info(p,record,rate,seed,cache.profile_hash)?
+    admit_history(p,rate,s.total)?
     if cache.readonly {
         let _ = bank.store(name,make_frozen(p,record,s,mut cache)?)
         return

@@ -99,6 +99,7 @@ priv fn session_open(spec: SessionSpec)
     resolve_range(mut r,p,o.field("range"),duration)?
     let plan = prepare_render(p,mut r,bank)?
     resolve_tail(mut r,o.field("tail"),plan.mix.result.tail)?
+    admit_history(p,r.rate,r.frames + plan.mix.result.tail + r.latency)?
     let capability = match source_kind(p) {
         "arrangement" => "arrangement-timeline-v1", "playable" => "playable-timeline-v1", _ => "standalone-graph-v2",
     }

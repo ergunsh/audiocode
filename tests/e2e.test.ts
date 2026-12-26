@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 import {
-  AudioCodeError, build, cents, contributors, convolve, dB, dbfs, dc, delay, delayFx, distortion, dynamics, env, estimate, hat, hz, impulse, kick808, kick909, mix, ms, noise, norm, occupancy, pan, perc, registry, render, sample,
+  AudioCodeError, build, cents, contributors, convolve, dB, dbfs, dc, delay, delayFx, distortion, dynamics, env, estimate, hat, hz, impulse, kick808, kick909, mix, ms, noise, norm, occupancy, pan, perc, rand, registry, render, sample,
   saturate, sec, sine, snare909, spectralOverlap, phaseCorrelation, standalone, subBass, subtractive, svf12, q, clip, saw, square, transients, tri, bipolar, note, notes, beats, dbtp, s, bpm, degrees, degreePitch, key, instrument,
   arrange, audioClip, bank, bars, bus, compile, compressor, control, eq, freeze, lfo, limiter, master, octaves, project, ratio, reverb, section, send, seq,
 } from "../packages/sdk/src/index.js";
@@ -122,6 +122,22 @@ function rmsEnvelope(wav: Wav): number[] {
   );
 }
 
+
+test("estimates and renders bound aggregate random walk histories before processing", async t => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-replay-"));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  // Every individual control is legal at one million steps. Ten such
+  // histories fit in a project. The next one must fail before synthesis.
+  const source = (count: number) => standalone(mix(...Array.from({length: count}, (_, i) =>
+    sine(hz(300 + i)).pan(rand.walk({rate:hz(1_000_000), step:norm(0.25)})
+      .randomStream("motion-" + i)).mul(0.015))), {
+    duration: sec(1), executionContext:{projectRoot:root},
+  });
+  assert.equal((await estimate(source(10), "master")).audioSecondsToProcess, 1);
+  const over = source(11);
+  await assert.rejects(estimate(over, "master"), {code:"RESOURCE_LIMIT"});
+  await assert.rejects(render(over, "master"), {code:"RESOURCE_LIMIT"});
+});
 
 test("estimate previews cold, partial, analysis, and warm render work without publishing audio", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-e2e-estimate-"));

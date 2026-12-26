@@ -77,6 +77,7 @@ priv fn web_process(bytes: [u8]) -> str needs { std.tasks.Tasks, WebOutput, Libm
     let frames = r.frames+source.mix.result.tail
     let end = frames+r.latency
     if end > 2880000 || end*(p.field("patterns").len()+p.field("buses").len()) > 34560000 { fail web_limit() }
+    admit_history(p,r.rate,end)?
     r.tail = source.mix.result.tail
     let tracks = render_tracks(p,r,bank,mut source,end)?
     if source_kind(p) == "playable" {

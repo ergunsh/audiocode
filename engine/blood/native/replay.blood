@@ -1,0 +1,190 @@
+namespace audiocode
+
+// Bound the history an arbitrary seek or range could need *before* any
+// control advances. Use the same logical owner counts on every machine,
+// independent of how many worker threads actually evaluate the controls.
+@derive(Copy)
+pub struct ReplayBudget { rate: u64, updates: u64 = 0, motion: u64 = 0 }
+
+priv fn replay_limit() -> EngineError {
+    limit("stochastic walk lifetime exceeds 1000000 updates or aggregate replay exceeds 10000000 updates")
+}
+
+priv fn ReplayBudget.phase(mut b: ReplayBudget, frames: u64, owners: u64) fails { EngineError } {
+    b.motion = b.motion.saturating_add(frames.saturating_mul(owners))
+    if b.motion > 345600000 { fail limit("aggregate periodic phase/room smoothing replay exceeds 345600000 samples") }
+}
+
+priv fn ReplayBudget.control(mut b: ReplayBudget, c: J, frames: u64, owners: u64) fails { EngineError } {
+    let kind = c.s("type")
+    if kind == "lfo-rate" { b.phase(frames,owners)? }
+    if kind == "sample-hold" || kind == "random-walk" {
+        // Origin zero bounds the lifetime of every later note. Use the
+        // actual mapped tempo and meter for rates in beats or bars.
+        let p = c.field("parameters")
+        let path = Param {}
+        if !p.field("clock").empty() {
+            path.clock = musical_clock(p.field("clock"))?
+            path.bars = p.field("rate").s("unit") == "bars"
+        }
+        let pos = position(path,frames,b.rate.to_f64(),p.f("rate"))
+        if !(pos >= 0.0 && pos < 9007199254740992.0) { fail limit("stochastic interval is outside its exact counter range") }
+        if kind == "random-walk" {
+            let steps = pos.ceil().to_u64()
+            if steps > 1000000 { fail replay_limit() }
+            b.updates = b.updates.saturating_add(steps.saturating_mul(owners))
+            if b.updates > 10000000 { fail replay_limit() }
+        }
+    }
+    for input in c.field("inputs").items() { b.control(input,frames,owners)? }
+}
+
+pub fn ReplayBudget.parameters(mut b: ReplayBudget, v: J, frames: u64, owners: u64) fails { EngineError } {
+    if v.object() {
+        if v.s("kind") == "control-v1" {
+            b.control(v.field("control"),frames,owners)?
+            return
+        }
+        let it = v.node.fields()
+        while it.next(v.node) is .Some(field) { b.parameters(J { node:field.value },frames,owners)? }
+    } else if v.array() {
+        let it = v.node.elems()
+        while it.next(v.node) is .Some(item) { b.parameters(J { node:item },frames,owners)? }
+    }
+}
+
+pub fn ReplayBudget.plan(mut b: ReplayBudget, graph: J, target: str, frames: u64) fails { EngineError } {
+    let nodes = graph.field("nodes")
+    for node in plan(graph,target)? {
+        b.parameters(nodes.field(node.id).field("parameters"),frames,1)?
+    }
+}
+
+priv fn admit_graph_history(p: J, frames: u64, mut budget: ReplayBudget) fails { EngineError } {
+    let arrangements = p.field("arrangements")
+    let placements = 0u64
+    for id in arrangements.keys() { placements += arrangements.field(id).field("items").len() }
+    placements = std.num.max(placements,1)
+    let clips = p.field("clips").len()
+    let sections = p.field("sections")
+    for id in sections.keys() { clips += sections.field(id).field("clips").len() }
+    let clip_owners = std.num.max(clips.saturating_mul(placements),1)
+
+    // Each pattern in each placement owns a full instrument pool.
+    let patterns = p.field("patterns")
+    let layers: Map<str,u64> = Map.new()
+    for id in patterns.keys() {
+        let name = patterns.field(id).s("instrument")
+        let count = (layers.get(name) ?? 0) + 1
+        layers.insert(name,count)
+    }
+    let instruments = p.field("instruments")
+    let pools: Map<str,u64> = Map.new()
+    for id in instruments.keys() {
+        let instrument = instruments.field(id)
+        let key = instrument.s("graph")
+        let count = std.num.max(layers.get(id) ?? 0,1)
+        let voices = instrument.field("maxVoices").uint().saturating_mul(count).saturating_mul(placements)
+        let total = (pools.get(key) ?? 0).saturating_add(voices)
+        pools.insert(key,total)
+    }
+
+    // Frozen children can outlast the outer project or its selected range.
+    let frozen = p.field("materializations")
+    let extents: Map<str,u64> = Map.new()
+    for id in frozen.keys() {
+        let m = frozen.field(id)
+        let end = ((m.f("durationMs") + m.f("tailMs")) * 0.001 * budget.rate.to_f64()).ceil()
+        if !(end >= 0.0 && end < 9007199254740992.0) { fail replay_limit() }
+        let key = m.s("graph")
+        let extent = std.num.max(extents.get(key) ?? frames,end.to_u64())
+        extents.insert(key,extent)
+    }
+    let graphs = p.field("dspGraphs")
+    for id in graphs.keys() {
+        let owners = (pools.get(id) ?? 0).saturating_add(clip_owners)
+        let extent = extents.get(id) ?? frames
+        let nodes = graphs.field(id).field("nodes")
+        let it = nodes.node.fields()
+        while it.next(nodes.node) is .Some(pair) {
+            let node = J { node:pair.value }
+            budget.parameters(node.field("parameters"),extent,owners)?
+        }
+    }
+}
+
+priv fn admit_history(p: J, rate: u64, frames: u64) fails { EngineError } {
+    let budget = ReplayBudget { rate }
+    admit_graph_history(p,frames,mut budget)?
+    let workers = 16u64
+    let effects = p.field("effects")
+    for id in effects.keys() { budget.parameters(effects.field(id),frames,workers)? }
+    for kind in ["buses","masters"] {
+        let routes = p.field(kind)
+        for id in routes.keys() {
+            let route = routes.field(id)
+            for effect in route.field("chain").items() {
+                let room = effects.field(effect.text())
+                if room.s("type") != "reverb" { continue }
+                // Size and decay share one smoothing cursor per placement.
+                for field in ["size","decay"] {
+                    let v = room.field(field)
+                    if !v.field("kind").missing() && v.field("control").s("type") != "constant" {
+                        budget.phase(frames,1)?
+                        break
+                    }
+                }
+            }
+            if kind != "buses" { continue }
+            budget.parameters(route.field("gainDb"),frames,workers)?
+            budget.parameters(route.field("pan"),frames,workers)?
+            budget.parameters(route.field("width").field("amount"),frames,workers)?
+            for input in route.field("inputs").items() {
+                if input.s("kind") == "send" { budget.parameters(input.field("levelDb"),frames,workers)? }
+            }
+        }
+    }
+}
+
+test "random walk lifetime and aggregate replay have separate inclusive limits" {
+    let v = std.json.Doc.parse(r#"{"kind":"control-v1","control":{"type":"random-walk","parameters":{"rate":{"unit":"hz","value":1}}}}"#)?
+    let b = ReplayBudget { rate:48000 }
+    b.parameters(root(v),48000000000,10)?
+    assert b.updates == 10000000
+    assert (try { b.parameters(root(v),48000,1)? }) is .Err(_)
+    let fresh = ReplayBudget { rate:48000 }
+    assert (try { fresh.parameters(root(v),48000000001,1)? }) is .Err(_)
+}
+
+test "each placed room shares a single smoothing history between size and decay" {
+    let d = std.json.Doc.parse(r#"{
+        "effects":{"a":{"type":"reverb","size":{"kind":"control-v1","control":{"type":"curve"}},
+                      "decay":{"kind":"control-v1","control":{"type":"curve"}}}},
+        "buses":{"b":{"chain":["a"]}},"masters":{"master":{"chain":["a","a"]}}
+    }"#)?
+    admit_history(root(d),96000,115200000)?
+    assert (try { admit_history(root(d),96000,115200001)? }) is .Err(_)
+}
+
+test "a mapped walk uses bars and each placed voice pool and clip history" {
+    let d = std.json.Doc.parse(r#"{
+      "patterns":{"a":{"instrument":"i"},"b":{"instrument":"i"}},
+      "instruments":{"i":{"maxVoices":4,"graph":"g"}},
+      "arrangements":{"ar":{"items":[{},{}]}},"sections":{"s":{"clips":[{}]}},"clips":{"a":{}},
+      "dspGraphs":{"g":{"nodes":{"n":{"parameters":{"kind":"control-v1","control":{"type":"random-walk","parameters":{
+        "rate":{"unit":"bars","value":0.000002},"clock":{
+          "tempoMap":{"points":[{"atBeats":0,"bpm":{"unit":"bpm","value":120},"curve":"step"}]},
+          "meterMap":{"points":[{"atBeats":0,"numerator":4,"denominator":4}]}}}}}}}}}
+    }"#)?
+    // One 4/4 bar is 2 s. Two placements own eight voices and two clips each.
+    admit_history(root(d),48000,96000)?
+    assert (try { admit_history(root(d),48000,96001)? }) is .Err(_)
+}
+
+test "sample hold counters are bounded even when they require no walk history" {
+    let v = std.json.Doc.parse(r#"{"nested":[{"kind":"control-v1","control":{"type":"plus","inputs":[{"type":"sample-hold","parameters":{"rate":{"unit":"hz","value":9007199254740992}}}]}}]}"#)?
+    let b = ReplayBudget { rate:48000 }
+    b.parameters(root(v),47999,128)?
+    assert b.updates == 0
+    assert (try { b.parameters(root(v),48000,1)? }) is .Err(_)
+}

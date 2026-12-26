@@ -41,6 +41,7 @@ priv fn waveform(p: J, q: J, hash: str, dir: str) -> str
     let out = silence(v.rate,v.end - v.start)
     let bank = Bank {}
     let budget = WaveBudget {}
+    let history = ReplayBudget { rate:v.rate }
     let ctx = Binding { rate:v.rate.to_f64(), seed:0 }
     let graphs = p.field("dspGraphs")
     if kind == "clip" {
@@ -61,6 +62,8 @@ priv fn waveform(p: J, q: J, hash: str, dir: str) -> str
             if !definition.field("adaptation").empty() {
                 graph.nodes[0].op = bank.player(clip_key(name,clip.original))?
             }
+            let needed = std.num.min(clip.end - clip.start,b - clip.start + graph.latency)
+            history.plan(ir,definition.s("root"),needed)?
             let data = graph.render(bank,a - clip.start,b - clip.start)?
             for frame in a..b {
                 let scale = gain * clip.window.gain(frame)
@@ -73,10 +76,12 @@ priv fn waveform(p: J, q: J, hash: str, dir: str) -> str
         prepare_inputs(p,ir,ir.s("root"),v.rate,0,mut bank,mut cache)?
         let duration = if source_kind(p) == "buffer" { bank.duration } else { project_duration(p,ctx.rate,0)? }
         let frames = round_even(duration * ctx.rate).to_u64()
+        admit_history(p,v.rate,frames)?
         if v.start < frames {
             let graph = compile_graph(ir,ir.s("root"),ctx,bank,frames)?
             let end = std.num.min(frames,v.end)
             budget.admit(end + graph.latency,graph.nodes.len(),v.rate)?
+            history.plan(ir,ir.s("root"),end + graph.latency)?
             let data = graph.render(bank,v.start,end)?
             out.copy_from(0,data,0,data.frames())
         }

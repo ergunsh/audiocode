@@ -232,6 +232,19 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
     audit.global = source.mix.result.global
     let tail = source.mix.result.tail
     resolve_tail(mut r, o.field("tail"), tail)?
+    // An estimate covers the entire source. A render processes through
+    // the requested end plus latency, unless a limiter needs the full span.
+    let extent = std.num.max(r.frames,r.stop())
+    if !cache.readonly {
+        let global = false
+        let effects = p.field("effects")
+        for id in effects.keys() {
+            if effects.field(id).s("type") == "limiter" { global = true; break }
+        }
+        if !global { extent = r.stop() }
+        extent += r.latency
+    }
+    admit_history(p,r.rate,extent)?
     source.graph_snapshots = graph_checkpointable(p,r)?
     if source.graph_snapshots && r.start >= r.rate {
         recover_graph(p,mut r,mut source.graph,bank,mut cache)?
