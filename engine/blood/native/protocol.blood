@@ -48,12 +48,8 @@ priv fn reply(id: str, kind: str, pairs: [(str,str)]) -> Packet {
     for pair in pairs { fields.push((pair.0.clone(),pair.1.clone())) }
     Packet { header:object(fields) }
 }
-priv fn auditing() -> bool needs { std.sys.Env } {
-    if std.sys.Env.var("AUDIOCODE_EXECUTION_AUDIT") is .Some(v) { return v == "1" }
-    false
-}
 pub fn Session.audio_packet(mut s: Session, p: J, id: str, start: u64, end: u64)
-    -> Packet needs { std.sys.Clock, std.sys.Env, Libm } fails { EngineError } {
+    -> Packet needs { std.sys.Clock, std.sys.Env, NativeStats, Libm } fails { EngineError } {
     if start != s.live.cursor { fail error("SESSION_DISCONTINUITY","advance must start at the playback cursor") }
     if end <= start || end > s.request.stop() || end-start > s.max_advance(start) { fail bad_range() }
     let started = std.sys.Clock.now()
@@ -65,7 +61,9 @@ pub fn Session.audio_packet(mut s: Session, p: J, id: str, start: u64, end: u64)
     if auditing() {
         let times = object([("advance",num(elapsed_ms(started))),("encoding",num(elapsed_ms(encoding_start)))])
         let counters = object([("peakPlayableVoices","${w.playable_peak}"),("peakGhostVoices","${w.ghost_peak}"),("scopeMs",times)])
-        audit = object([("version",quote("execution-audit-v1")),("peakRssBytes","null"),("work",counters)])
+        let observations: Vec<(str,str)> = [("version",quote("execution-audit-v1")),("work",counters)]
+        add_usage(mut observations)
+        audit = object(observations)
     }
     let work = object([("sourceFrames","${w.source}"),("timelineFrames","${w.timeline}"),("clipFrames","${w.clips}"),
         ("limiterFrames","${w.limiters}"),("limiterRetainedFrames","${w.limiter_retained}"),("effectFrames","${w.effects}"),
@@ -105,7 +103,7 @@ priv fn wire_index(q: J, name: str) -> u64 fails { EngineError } {
     v.uint()
 }
 
-pub fn Session.handle(mut s: Session, p: J, q: J) -> Packet needs { std.sys.Env, std.sys.Clock, Libm } fails { EngineError } {
+pub fn Session.handle(mut s: Session, p: J, q: J) -> Packet needs { std.sys.Env, std.sys.Clock, NativeStats, Libm } fails { EngineError } {
     if q.s("protocol") != LIVE_PROTOCOL { fail error("INVALID_SESSION_PROTOCOL","native session protocol mismatch") }
     let id = q.s("requestId")
     let cursor = s.live.cursor
@@ -147,7 +145,7 @@ priv fn session_budget(c: Command) -> u64 fails { EngineError } {
 }
 
 priv fn session_loop(c: Command)
-    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let profile = engine_profile(build_digest()?)
     let budget = session_budget(c) catch { e => { wire_write(session_error("",e))?; return } }
     let session = session_open(c.arg("--ir")?,c.arg("--options")?,c.arg("--target")?,c.dir("--artifact-root")?,profile,budget,0) catch { e => { wire_write(session_error("",e))?; return } }
@@ -156,7 +154,7 @@ priv fn session_loop(c: Command)
 }
 
 priv fn session_tasks(mut session: Session, profile: str, artifact: str)
-    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let inbox = std.sync.Channel.new<Prepare>(1)
     let results = std.sync.Channel.new<Prepared>(1)
     defer std.sync.Channel.release(move inbox)
@@ -178,7 +176,7 @@ priv fn session_tasks(mut session: Session, profile: str, artifact: str)
 
 priv fn commands(mut session: Session, mut state: Revisions, inbox: std.sync.Channel<Prepare>,
                  results: std.sync.Channel<Prepared>)
-    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let project = std.json.Doc.new()
     project.parse_bytes_into(session.ir) catch { _ => fail invalid("invalid project") }
     loop {
@@ -191,7 +189,7 @@ priv fn commands(mut session: Session, mut state: Revisions, inbox: std.sync.Cha
 }
 priv fn dispatch(mut session: Session, p: J, q: J, mut state: Revisions, inbox: std.sync.Channel<Prepare>,
                  results: std.sync.Channel<Prepared>) -> Packet
-    needs { std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     if q.s("protocol") != LIVE_PROTOCOL { fail error("INVALID_SESSION_PROTOCOL","native session protocol mismatch") }
     match q.s("type") {
         "prepare-revision" => state.queue(session,q,inbox,results)?,
@@ -202,7 +200,7 @@ priv fn dispatch(mut session: Session, p: J, q: J, mut state: Revisions, inbox: 
 }
 priv fn serve_command(mut session: Session, p: J, bytes: [u8], mut state: Revisions, inbox: std.sync.Channel<Prepare>,
                       results: std.sync.Channel<Prepared>) -> u64
-    needs { std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    needs { std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let doc = std.json.Doc.new()
     doc.parse_bytes_into(bytes) catch { _ => { wire_write(session_error("",session_frame_error()))?; return 1 } }
     let q = root(doc)

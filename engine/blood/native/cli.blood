@@ -62,7 +62,7 @@ pub fn Command.dir(c: Command, key: str) -> str fails { EngineError } {
     path
 }
 
-priv fn run(c: Command) -> str needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+priv fn run(c: Command) -> str needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let started = std.sys.Clock.now()
     if c.cmd == "dev-session" { session_loop(c)?; return "" }
     if c.cmd == "audition" { return audition(c)? }
@@ -89,7 +89,7 @@ priv fn run(c: Command) -> str needs { std.tasks.Tasks, std.sys.Stdio, std.sys.F
 }
 
 pub fn main() -> u8 {
-    provide { std.tasks.PoolTasks, std.sys.Host, std.os.Libc, NativeStretch, Libm } {
+    provide { std.tasks.PoolTasks, std.sys.Host, std.os.Libc, NativeStretch, NativeStats, Libm } {
         let result = try { run(parse_command(std.os.args())?)? }
         let (output, status) = match move result {
             .Ok(text) => (text, 0u8),

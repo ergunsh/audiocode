@@ -31,7 +31,7 @@ pub struct Part {
     id: str, instrument: str, graph: str, root_id: str, stream: str, choke: str, steal: str,
     gain: f32, voices: u64, glide: f64 = 0.0, one_shot: bool = false, envelope: Envelope = Envelope {},
     window: SectionWindow = SectionWindow {}, notes: Vec<ScheduledNote> = [],
-    latency: u64 = 0, ghost: bool = false, frozen: bool = false,
+    latency: u64 = 0, ghost: bool = false, frozen: bool = false, rendered: bool = false,
 }
 pub struct Performance {
     rate: u64, frames: u64, seed: i64, parts: Vec<Part> = [], latency: u64 = 0,

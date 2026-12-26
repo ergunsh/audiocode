@@ -30,7 +30,7 @@ function buildHost() {
     }
   }
   const host = join(cwd, 'host');
-  const sources = [join(native, 'stretch.cpp'), join(host, 'stretch.cpp')];
+  const sources = [join(native, 'stretch.cpp'), join(host, 'stretch.cpp'), join(host, 'usage.cpp')];
   const archive = join(host, 'libaudiocode_host.a');
   const flags = ['-std=c++14', '-O3', '-ffp-contract=off', '-fPIC', '-I' + join(native, 'vendor')];
   const key = createHash('sha256').update(execFileSync(cxx, ['--version'])).update(JSON.stringify(flags));

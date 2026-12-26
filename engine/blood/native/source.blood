@@ -50,6 +50,7 @@ priv fn part_tracks(p: J, mut perf: Performance, bank: Bank, mut tracks: Bank, m
         let name = if perf.parts[i].ghost { "ghost:${perf.parts[i].id}" } else { "pattern:${perf.parts[i].id}" }
         let tap = mix.last.lookup(name) is .Some(_)
         if !tap && (perf.parts[i].ghost || sum.frames() == 0) { continue }
+        perf.parts[i].rendered = true
         allocate_part(p,mut perf.parts[i],perf.rate,perf.seed,bank)?
         let audio = part_audio(p,perf.parts[i],perf.rate,perf.seed,bank,count)?
         if tap { tracks.accumulate(name,offset,audio,frames) }
@@ -91,11 +92,15 @@ priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, fram
     tracks
 }
 
-priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan, mut captured: Vec<Capture>) -> Pcm needs { Libm } fails { EngineError } {
+priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan, mut captured: Vec<Capture>, mut audit: RenderAudit) -> Pcm needs { Libm, std.sys.Clock } fails { EngineError } {
     let end = if source.mix.result.global { std.num.max(r.frames,r.stop()) } else { r.stop() }
     let frames = end + r.latency
+    let t = audit.tick()
     let tracks = render_tracks(p,r,bank,mut source,frames)?
+    audit.scope("sources",t)
+    let t2 = audit.tick()
     let out = mix_tracks(p,r,source.mix,source.clock,mut tracks,frames,mut captured)?
+    audit.scope("mix",t2)
     if r.latency == 0 && r.start == 0 && end == r.stop() { return out }
     out.excerpt(r.start + r.latency,r.stop() - r.start)
 }

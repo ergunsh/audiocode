@@ -1,0 +1,122 @@
+namespace audiocode
+
+// Optional, process-local observations. They never enter a cache key, asset,
+// manifest, immutable report, or the real-time sample loop.
+pub extern service NativeStats {
+    fn usage(mut counters: [u64]) -> i32 = "ac_process_usage"
+}
+
+priv fn auditing() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("AUDIOCODE_EXECUTION_AUDIT") is .Some(v) { return v != "0" }
+    false
+}
+priv fn process_us() -> u64 needs { NativeStats } {
+    let v: [u64;1] = [0]
+    if NativeStats.usage(mut v) == 1 { v[0] } else { 0 }
+}
+priv fn add_usage(mut fields: Vec<(str,str)>) needs { NativeStats } {
+    let v: [u64;2] = [0,0]
+    if NativeStats.usage(mut v) == 1 {
+        fields.push(("processCpuMs",num(v[0].to_f64()/1000.0)))
+        fields.push(("peakRssBytes","${v[1]}"))
+    }
+}
+pub struct RenderAudit {
+    enabled: bool, global: bool, started: u64, planned: u64, mark: u64 = 0,
+    dsp_us: u64 = 0, setup: f64 = 0.0, planning: f64 = 0.0, dsp: f64 = 0.0, measurement: f64 = 0.0, publication: f64 = 0.0,
+    scopes: Vec<(str,str)> = [],
+}
+
+pub fn RenderAudit.begin_dsp(mut a: RenderAudit) needs { std.sys.Clock, NativeStats } {
+    if !a.enabled { return }
+    a.planning = elapsed_ms(a.planned)
+    a.dsp_us = process_us()
+    a.mark = std.sys.Clock.now()
+}
+pub fn RenderAudit.begin_measurement(mut a: RenderAudit) needs { std.sys.Clock, NativeStats } {
+    if !a.enabled { return }
+    a.dsp = elapsed_ms(a.mark)
+    a.dsp_us = process_us().saturating_sub(a.dsp_us)
+    a.mark = std.sys.Clock.now()
+}
+pub fn RenderAudit.begin_publication(mut a: RenderAudit, hit: bool) needs { std.sys.Clock } {
+    if !a.enabled { return }
+    if hit { a.planning = elapsed_ms(a.planned) } else { a.measurement = elapsed_ms(a.mark) }
+    a.mark = std.sys.Clock.now()
+}
+pub fn RenderAudit.tick(a: RenderAudit) -> u64 needs { std.sys.Clock } {
+    if a.enabled { std.sys.Clock.now() } else { 0 }
+}
+pub fn RenderAudit.scope(mut a: RenderAudit, name: str, t: u64) needs { std.sys.Clock } {
+    if a.enabled { a.scopes.push((name.clone(),num(elapsed_ms(t)))) }
+}
+
+priv fn counted_effects(p: J, chain: J, frames: u64, mut effects: Map<str,u64>) {
+    for id in chain.items() {
+        let kind = p.field("effects").field(id.text()).s("type")
+        let total = (effects.get(kind) ?? 0) + frames
+        effects.insert(kind,total)
+    }
+}
+
+// Blood renders only occupied note intervals, skipping idle voice slots.
+// Count exactly the intervals passed to voice_audio, including their overlap
+// at event boundaries (end before start at equal frames).
+priv fn voice_work(perf: Performance, count: u64) -> (u64,u64) {
+    let times: Vec<u64> = []
+    let frames: u64 = 0
+    for part in perf.parts {
+        if !part.rendered { continue }
+        for note in part.notes {
+            let end = std.num.min(count+part.latency,note.end)
+            if note.start >= count || end <= note.start { continue }
+            frames += end-note.start
+            times.push(note.start*2+1)
+            times.push(end*2)
+        }
+    }
+    times.sort()
+    let active: u64 = 0
+    let peak: u64 = 0
+    for event in times {
+        if event % 2 == 0 { active -= 1 } else { active += 1 }
+        peak = std.num.max(peak,active)
+    }
+    (frames,peak)
+}
+
+pub fn RenderAudit.json(a: RenderAudit, p: J, r: Request, plan: RenderPlan, hit: bool) -> str needs { NativeStats } {
+    let start = r.processed_from
+    let stop = (if a.global { std.num.max(r.frames,r.stop()) } else { r.stop() }) + r.latency
+    let rendered = if hit { 0 } else { stop.saturating_sub(start) }
+    let timeline_frames = if timeline(p) && !hit { std.num.min(r.frames,stop.saturating_sub(plan.mix.source.latency)) } else { 0 }
+    let (active,peak) = voice_work(plan.performance,timeline_frames)
+    let (ghost_frames,ghost_peak) = voice_work(plan.ghosts,timeline_frames)
+    let voices = active + ghost_frames
+    let graph_frames = if hit { 0 } else { plan.graph.cursor.saturating_sub(if plan.graph_snapshots { start } else { 0 }) }
+    let node_frames = graph_frames*plan.graph.nodes.len()
+    if !hit {
+        for graph in plan.clips {
+            graph_frames += graph.cursor
+            node_frames += graph.cursor*graph.nodes.len()
+        }
+    }
+    let effects: Map<str,u64> = Map.new()
+    if !hit {
+        for step in plan.mix.steps { counted_effects(p,p.field("buses").field(step.id).field("chain"),rendered,mut effects) }
+        if r.target == master_id(p) { counted_effects(p,p.field("masters").field(r.target).field("chain"),rendered,mut effects) }
+    }
+    let work = object([("graphFrames","$graph_frames"),("graphNodeFrames","$node_frames"),("timelineFrames","$timeline_frames"),
+        ("voiceSlotFrames","$voices"),("activeVoiceFrames","$voices"),("peakPlayableVoices","$peak"),("peakGhostVoices","$ghost_peak"),
+        ("busFrames","${rendered*plan.mix.steps.len()}"),("effectFrames",std.json.encode(effects)),("scopeMs",object(a.scopes))])
+    let metrics: Vec<(str,str)> = [("commandSetupMs",num(a.setup)),("planningAndCacheMs",num(a.planning)),
+        ("dspMs",num(a.dsp)),("measurementAndEncodingMs",num(a.measurement)),("publicationMs",num(a.publication))]
+    if !hit { metrics.push(("dspCpuMs",num(a.dsp_us.to_f64()/1000.0))) }
+    let fields: Vec<(str,str)> = [("version",quote("execution-audit-v1")),("sourceDurationFrames","${r.frames}"),
+        ("requestedStartFrame","${r.start}"),("requestedEndFrame","${r.end}"),("emittedEndFrame","${r.stop()}"),
+        ("processingStartFrame",if hit { "null" } else { "$start" }),("processingEndFrame",if hit { "null" } else { "$stop" }),
+        ("targetLatencyFrames","${r.latency}"),("tailFrames","${r.tail}"),("discardedPrefixFrames",if hit { "0" } else { "${r.start.saturating_sub(start)}" }),
+        ("finalizationScope",quote(if a.global { "full-project" } else { "requested-range" })),("work",work),("stages",object(metrics))]
+    add_usage(mut fields)
+    object(fields)
+}
