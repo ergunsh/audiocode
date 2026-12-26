@@ -37,9 +37,11 @@ priv fn frame_peak(table: PeakTable, channel: [f32], i: u64) -> f64 {
     let v = std.simd.f64x4.splat(0.0)
     let sums = table.sums
     if i >= 11 && i + 12 < channel.len() {
+        let signal = channel[i-11..i+13]
+        let taps = table.taps[0..24]
         for k in 0u64..24 {
-            let x = std.simd.f64x4.splat(channel[i + k - 11].to_f64())
-            v = v + x * table.taps[k]
+            let x = std.simd.f64x4.splat(signal[k].to_f64())
+            v = v + x * taps[k]
         }
     } else {
         sums = std.simd.f64x4.splat(0.0)
@@ -59,24 +61,66 @@ pub struct Levels {
     peak: f32 = 0.0, true_peak: f32 = 0.0, squares: f64 = 0.0,
     clips: u64 = 0, first_clip: u64 = std.u64.MAX,
 }
-priv fn scan_channel(mut levels: Levels, channel: [f32], table: PeakTable) fails { EngineError } {
-    let peak: f64 = 0.0
+// Accumulate four adjacent frames independently. Interior filter coefficients
+// and normalization are constant. Absolute maxima commute with division by a
+// fixed positive denominator, so only the four winning phases need division.
+priv fn channel_peak(channel: [f32], table: PeakTable) -> f64 {
+    let edge = 0.0
+    let i = 0u64
+    while i < 11 && i < channel.len() {
+        edge = std.num.max(edge,frame_peak(table,channel,i))
+        i += 1
+    }
+    let zero = std.simd.f64x4.splat(0.0)
+    let top = zero
+    let taps = table.taps[0..24]
+    while i+15 < channel.len() {
+        let span = channel[i-11..i+16]
+        let a = zero
+        let b = zero
+        let c = zero
+        let d = zero
+        for k in 0u64..24 {
+            let w = taps[k]
+            a = a + std.simd.f64x4.splat(span[k].to_f64()) * w
+            b = b + std.simd.f64x4.splat(span[k+1].to_f64()) * w
+            c = c + std.simd.f64x4.splat(span[k+2].to_f64()) * w
+            d = d + std.simd.f64x4.splat(span[k+3].to_f64()) * w
+        }
+        let ab = std.simd.f64x4.max(std.simd.f64x4.abs(a),std.simd.f64x4.abs(b))
+        let cd = std.simd.f64x4.max(std.simd.f64x4.abs(c),std.simd.f64x4.abs(d))
+        top = std.simd.f64x4.max(top,std.simd.f64x4.max(ab,cd))
+        i += 4
+    }
+    while i < channel.len() {
+        edge = std.num.max(edge,frame_peak(table,channel,i))
+        i += 1
+    }
+    std.num.max(edge,std.simd.f64x4.reduce_max(top / table.sums))
+}
+
+priv fn scan_channel(mut levels: Levels, channel: [f32]) fails { EngineError } {
     for i in 0..channel.len() {
         let v = channel[i]
         if !v.is_finite() { fail error("NON_FINITE_AUDIO", "non-finite sample at frame $i") }
         levels.peak = std.num.max(levels.peak, v.abs())
         levels.squares += v.to_f64() * v.to_f64()
         if v.abs() >= 1.0 { levels.clips += 1; levels.first_clip = std.num.min(i, levels.first_clip) }
-        peak = std.num.max(peak, frame_peak(table, channel, i))
     }
-    levels.true_peak = std.num.max(levels.true_peak, peak.to_f32())
+}
+
+priv fn sample_levels(audio: Pcm) -> Levels fails { EngineError } {
+    let levels = Levels {}
+    scan_channel(mut levels, audio.left)?
+    if audio.channels == 2 { scan_channel(mut levels, audio.right)? }
+    levels
 }
 
 priv fn peak_levels(audio: Pcm) -> Levels needs { Libm } fails { EngineError } {
+    let levels = sample_levels(audio)?
     let t = peak_table()
-    let levels = Levels {}
-    scan_channel(mut levels, audio.left, t)?
-    if audio.channels == 2 { scan_channel(mut levels, audio.right, t)? }
+    levels.true_peak = channel_peak(audio.left,t).to_f32()
+    if audio.channels == 2 { levels.true_peak = std.num.max(levels.true_peak,channel_peak(audio.right,t).to_f32()) }
     levels
 }
 
@@ -112,5 +156,20 @@ test "true peak accounts for short edges, silent and clipped channels" {
     provide { Libm } {
         let levels = peak_levels(Pcm { left: [0.0], right: [1.25] })?
         assert levels.peak == 1.25 && levels.true_peak == 1.25 && levels.clips == 1 && levels.first_clip == 0
+    }
+}
+
+test "vector true peak retains the per-frame interpolator at both edges and in the interior" {
+    provide { Libm } {
+        let taps = peak_table()
+        let x: Vec<f32> = []
+        let word = 42u32
+        for n in 0u64..137 {
+            let expected = 0.0
+            for i in 0..n { expected = std.num.max(expected,frame_peak(taps,x,i)) }
+            assert channel_peak(x,taps).to_bits() == expected.to_bits()
+            word = word.wrapping_mul(1664525).wrapping_add(1013904223)
+            x.push(word.to_i32().to_f32() / 2147483648.0)
+        }
     }
 }
