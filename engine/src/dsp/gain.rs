@@ -7,25 +7,7 @@ use crate::audio::buffer::AudioBlock;
 use crate::error::{EngineError, Result};
 use crate::value::{finite_number, string_param};
 use serde_json::Value;
-#[cfg(not(feature = "blood"))]
 use std::f32::consts::PI;
-
-// Blood broadcasts a single value over a block. Controls must still be
-// evaluated once per frame, in order, even when they happen to be constant.
-#[cfg(feature = "blood")]
-fn with_routing_param(
-    param: &ParamSource,
-    ctx: &ProcessContext,
-    process: impl FnOnce(&[f32]) -> Result<()>,
-) -> Result<()> {
-    match param {
-        ParamSource::Literal(value) => process(&[*value as f32]),
-        ParamSource::Control(_) => {
-            let values = super::blood::controls(ctx.frames, |i| param.value_at(ctx, i))?;
-            process(&values[..ctx.frames])
-        }
-    }
-}
 
 pub(crate) struct Gain {
     amount: ParamSource,
@@ -54,17 +36,6 @@ impl Processor for Gain {
         output: &mut AudioBlock,
     ) -> Result<()> {
         let source = require_input(inputs, 0)?;
-        #[cfg(feature = "blood")]
-        with_routing_param(&self.amount, ctx, |values| {
-            super::blood::gain(
-                &source.left,
-                &source.right,
-                values,
-                &mut output.left[..ctx.frames],
-                &mut output.right[..ctx.frames],
-            )
-        })?;
-        #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             let scalar = 10.0_f32.powf(self.amount.value_at(ctx, frame)? as f32 / 20.0);
             output.left[frame] = source.left[frame] * scalar;
@@ -97,16 +68,6 @@ impl Processor for Mix {
         output: &mut AudioBlock,
     ) -> Result<()> {
         for source in inputs.iter() {
-            #[cfg(feature = "blood")]
-            {
-                super::blood::mix(
-                    &source.left,
-                    &source.right,
-                    &mut output.left[..ctx.frames],
-                    &mut output.right[..ctx.frames],
-                )?;
-            }
-            #[cfg(not(feature = "blood"))]
             for frame in 0..ctx.frames {
                 output.left[frame] += source.left[frame];
                 output.right[frame] += source.right[frame];
@@ -140,18 +101,6 @@ impl Processor for Multiply {
     ) -> Result<()> {
         let a = require_input(inputs, 0)?;
         let b = require_input(inputs, 1)?;
-        #[cfg(feature = "blood")]
-        {
-            super::blood::multiply(
-                &a.left,
-                &a.right,
-                &b.left,
-                &b.right,
-                &mut output.left[..ctx.frames],
-                &mut output.right[..ctx.frames],
-            )?;
-        }
-        #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             output.left[frame] = a.left[frame] * b.left[frame];
             output.right[frame] = a.right[frame] * b.right[frame];
@@ -187,17 +136,6 @@ impl Processor for MultiplyScalar {
         output: &mut AudioBlock,
     ) -> Result<()> {
         let source = require_input(inputs, 0)?;
-        #[cfg(feature = "blood")]
-        {
-            super::blood::scale(
-                &source.left,
-                &source.right,
-                self.value,
-                &mut output.left[..ctx.frames],
-                &mut output.right[..ctx.frames],
-            )?;
-        }
-        #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             output.left[frame] = source.left[frame] * self.value;
             output.right[frame] = source.right[frame] * self.value;
@@ -240,18 +178,6 @@ impl Processor for Pan {
         output: &mut AudioBlock,
     ) -> Result<()> {
         let source = require_input(inputs, 0)?;
-        #[cfg(feature = "blood")]
-        with_routing_param(&self.position, ctx, |values| {
-            super::blood::pan(
-                &source.left,
-                &source.right,
-                values,
-                u32::from(self.law == "linear"),
-                &mut output.left[..ctx.frames],
-                &mut output.right[..ctx.frames],
-            )
-        })?;
-        #[cfg(not(feature = "blood"))]
         for frame in 0..ctx.frames {
             let position = self.position.value_at(ctx, frame)?.clamp(-1.0, 1.0) as f32;
             let (left_gain, right_gain) = if self.law == "linear" {

@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
-[features]
-blood = []
-
 [dependencies]
 anyhow = "=1.0.100"
 serde = { version = "=1.0.228", features = ["derive"] }

@@ -1,8 +1,6 @@
 //! Graph oscillator owner; sine retains primitive-1 arithmetic.
 
-use super::bandlimited;
-#[cfg(not(feature = "blood"))]
-use super::bandlimited::Shape;
+use super::bandlimited::{self, Shape};
 use super::param::ParamSource;
 use super::processor::{Inputs, ProcessContext, Processor};
 use crate::audio::buffer::AudioBlock;
@@ -10,15 +8,14 @@ use crate::error::{EngineError, Result};
 use crate::value::string_param;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(not(feature = "blood"))]
 use std::f32::consts::TAU;
 
 #[derive(Clone, Copy)]
 enum Wave {
-    Sine = 0,
-    Saw = 1,
-    Square = 2,
-    Triangle = 3,
+    Sine,
+    Saw,
+    Square,
+    Triangle,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,33 +94,6 @@ impl Processor for Oscillator {
         _inputs: Inputs<'_>,
         output: &mut AudioBlock,
     ) -> Result<()> {
-        #[cfg(feature = "blood")]
-        {
-            let mut frequency = [0.0; crate::audio::buffer::BLOCK_SIZE];
-            let mut width = [0.0; crate::audio::buffer::BLOCK_SIZE];
-            for i in 0..ctx.frames {
-                frequency[i] = self.frequency.value_at(ctx, i)?;
-                width[i] = self.width.value_at(ctx, i)?;
-                if !(0.0..=1.0).contains(&width[i]) {
-                    return Err(EngineError::new(
-                        "INVALID_CONTROL",
-                        "square width must stay within 0..=1",
-                    ));
-                }
-            }
-            super::blood::oscillator(
-                self.wave as u32,
-                u32::from(self.antialias),
-                self.sample_rate.into(),
-                &frequency[..ctx.frames],
-                &width[..ctx.frames],
-                self.weights.as_deref().unwrap_or_default(),
-                std::slice::from_mut(&mut self.phase),
-                &mut output.left[..ctx.frames],
-                &mut output.right[..ctx.frames],
-            )?;
-        }
-        #[cfg(not(feature = "blood"))]
         for index in 0..ctx.frames {
             let increment = (self.frequency.value_at(ctx, index)? / f64::from(self.sample_rate))
                 .clamp(0.0, 0.49);
