@@ -20,8 +20,17 @@ function views(reports) {
           'Native process from prepared IR on disk to exit. Includes process startup and cache maintenance.',
   }));
   if (reports.length > 1 && reports.every(r => r.metadata.revision === reports[0].metadata.revision)) {
-    const {primary, passes, adjusted, familySize, counts} = overview(reports);
+    const {primary, passes, adjusted, familySize, counts, stages} = overview(reports);
     const detail = data[0].detail;
+    if (stages.length && stages.every(x => x.summary.elapsedMs.interval)) {
+      data.unshift({
+        label: 'Cold CLI stages · 48 kHz · adjusted intervals',
+        rows: stages,
+        totals: [],
+        detail,
+        context: 'Native stage times across ten cold CLI jobs with instrumentation enabled. A separate Bonferroni correction covers these five stages. SDK and process launch times are excluded.',
+      });
+    }
     if (familySize > 1 && !counts.unavailable) {
       data.unshift({
         label: 'All production workloads · adjusted intervals',

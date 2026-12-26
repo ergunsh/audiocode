@@ -281,3 +281,28 @@ test('The web matrix requires both engines to match raw master, signal and track
   rust.planes.pop();
   assert.throws(check);
 });
+
+test('The five native stages have separate simultaneous intervals for one cold 48 kHz pass', async () => {
+  const {overview, overviewMarkdown} = await import('../benchmarks/blood/overview.mjs');
+  const metrics = ['commandSetupMs', 'planningAndCacheMs', 'dspMs', 'measurementAndEncodingMs', 'publicationMs'];
+  const times = base => ({elapsedMs:500, ...Object.fromEntries(metrics.map((key, i) => [key, base * (i+1)]))});
+  const jobs = Array.from({length:11}, (_, i) => ({
+    name:'job-' + i, hit:i === 10,
+    samples:Array.from({length:30}, (_, j) => ({rust:times(10), blood:times(i === 10 ? 100 : 6 + j/10)})),
+  }));
+  const profiled = {metadata:{suite:'e2e', comparison:'standalone', audit:true, sampleRate:48000}, cases:jobs};
+  const summary = overview([profiled]);
+  assert.equal(summary.familySize, 0);
+  assert.equal(summary.primary, null);
+  assert.deepEqual(summary.stages.map(row => row.metric), metrics);
+  const x = summary.stages[2].summary.elapsedMs;
+  assert.equal(x.rust, 300);
+  assert(Math.abs(x.blood - 223.5) < 1e-8);
+  assert.equal(x.verdict, 'lower');
+  assert.equal(x.interval.coverage, medianInterval(Array.from({length:30}, (_, j) => j), 5).coverage);
+  assert(5 * (1 - x.interval.coverage) <= .05);
+  assert.match(overviewMarkdown(summary), /Profiled native stages/);
+  assert.deepEqual(overview([{...profiled, cases:jobs.slice(1)}]).stages, []);
+  profiled.metadata.sampleRate = 96000;
+  assert.deepEqual(overview([profiled]).stages, []);
+});

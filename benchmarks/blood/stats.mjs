@@ -70,7 +70,7 @@ export function checkRender(result, hit, unauditedRange) {
 // Preserve pairing when reporting a fixed mix of workloads. A round runs
 // each request exactly once per engine. Add times inside the round before
 // computing medians, with cold requests and cache hits kept separate.
-export function workloadTotals(cases) {
+export function workloadTotals(cases, familySize = 1) {
   // Percentiles, per-packet medians and resident set sizes are not additive.
   const durations = ['elapsedMs', 'commandSetupMs', 'planningAndCacheMs', 'dspMs',
     'measurementAndEncodingMs', 'publicationMs', 'dspCpuMs', 'processCpuMs',
@@ -92,7 +92,7 @@ export function workloadTotals(cases) {
       assert(Object.hasOwn(pair.rust, 'elapsedMs'), 'Missing elapsed time');
       return pair;
     });
-    const summary = Object.fromEntries(Object.keys(samples[0].rust).map(key => [key, compare(samples, key)]));
+    const summary = Object.fromEntries(Object.keys(samples[0].rust).map(key => [key, compare(samples, key, familySize)]));
     groups.push({hit, cases: rows.map(r => r.name), summary});
   }
   return groups;

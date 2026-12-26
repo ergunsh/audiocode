@@ -190,9 +190,14 @@ comparisons using Bonferroni's method. At 30 pairs and 62 comparisons the
 interval runs from the 6th to the 25th ordered change. This gives at least
 95% simultaneous coverage assuming independent repeated pairs within each
 workload. Different workloads may be correlated. Too few observations for
-a finite interval give no verdict. The main result, other totals and
-per-run details use pointwise intervals. Stage and resource measurements
-are exploratory.
+a finite interval give no verdict.
+
+A separate comparison covers the five native stages of the same ten cold
+48 kHz CLI jobs, with instrumentation on. Each round adds the jobs within
+a stage. These five intervals use a separate Bonferroni adjustment for at
+least 95% simultaneous coverage. They describe the profiled runs. The
+primary comparison, other totals and individual run reports use pointwise
+intervals. Other stage and resource measurements are exploratory.
 
 Each engine's time is a median. The paired change is the median of
 `100 × (Blood / Rust − 1)` computed **within each pair**. A negative change
@@ -201,8 +206,7 @@ means less time or memory. A ratio of displayed medians can differ. The
 with at least 95% coverage for the population median under independent pairs.
 At 20 pairs the interval spans the 6th through 15th ordered changes. A
 result is lower or higher only when that entire interval clears a 5% margin.
-Small or noisy results remain unclear. Intervals are pointwise across the
-many workloads and metrics. Zero denominators produce no percentage.
+Small or noisy results remain unclear. Zero denominators produce no percentage.
 
 For one pass, the runner adds each backend's elapsed times within a round,
 then computes the paired comparison of those totals. These results describe
@@ -212,10 +216,16 @@ individual stages, startup, the twenty steady packets, edits and seeks
 the same way. It leaves out non-additive metrics such as peak memory
 and packet percentiles.
 
-The audit separates engine setup, planning and cache lookup, DSP,
-measurement and encoding, and publication. CPU time sums user and system
-time across native threads. Peak RSS covers the engine process. On Linux
-the probe uses `VmHWM`. The `getrusage` fallback may include pre-exec
+The audit starts after native argument parsing. Command setup reads and
+validates the inputs, hashes the project and reads the cache limit. Planning
+resolves the target, prepares dependencies and verifies cache data. DSP
+runs on a miss. Measurement and encoding include tap reports, output
+hashes and the manifest. Publication writes or restores artifacts. A
+hit includes validation and reconstruction under planning. The two
+engines can distribute work differently within these boundaries.
+
+CPU time sums user and system time across native threads. Peak RSS covers
+the engine process. On Linux the probe uses `VmHWM`. The `getrusage` fallback may include pre-exec
 memory. These metrics exclude the SDK launcher. The wall timer includes
 process creation and shutdown. Individual stage medians need not sum to
 the elapsed median. Throughput divides the emitted audio duration by the

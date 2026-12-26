@@ -80,6 +80,11 @@ priv fn resolve_target(p: J, g: J, target: str) -> str fails { EngineError } {
 
 priv fn request(p: J, o: J, target: str, hash: str) -> Request fails { EngineError } {
     validate_options(o)?
+    plan_request(p,o,target,hash)?
+}
+
+// The native command has already checked its options during input loading.
+priv fn plan_request(p: J, o: J, target: str, hash: str) -> Request fails { EngineError } {
     let graph_id = render_graph_id(p)?
     let graph = p.field("dspGraphs").field(graph_id)
     let id = resolve_target(p, graph, target)?
