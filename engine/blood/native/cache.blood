@@ -7,6 +7,27 @@ priv fn mkdir(path: str) needs { std.sys.Fs } fails { EngineError } {
 priv fn publish(path: str, data: [u8]) needs { std.sys.Fs } fails { EngineError } {
     std.sys.Fs.write_atomic(path, data) catch { _ => fail error("IO_ERROR", "cannot atomically publish $path") }
 }
+// On a verified hit, leave intact artifacts in place. Compare the entire
+// regular file including EOF and never follow a replaced path to a symlink,
+// pipe or device. A failed comparison falls back to atomic replacement.
+priv fn published(path: str, bytes: [u8]) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is .File) || st.len != bytes.len() { return false }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let fd = std.os.open(path,flags,0) catch { std.os.Errno { .. } => return false }
+    defer std.os.close_quiet(move fd)
+    let opened = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => return false }
+    if !(opened.kind is .File) || opened.len != bytes.len() { return false }
+    let buffer = Vec.filled<u8>(32768,0)
+    let at = 0u64
+    while at < bytes.len() {
+        let n = fd.read(mut buffer) catch { std.os.Errno { .. } => return false }
+        if n == 0 || n > bytes.len()-at || !std.bytes.eq(buffer[0..n],bytes[at..at+n]) { return false }
+        at += n
+    }
+    (fd.read(mut buffer[0..1]) ?? 1) == 0
+}
+
 priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { EngineError } {
     let v = read_file(path)?
     v.to_str() catch { _ => fail invalid("invalid UTF-8 in $path") }

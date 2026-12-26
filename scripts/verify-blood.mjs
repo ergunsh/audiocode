@@ -2,7 +2,7 @@
 // artifact trees so one engine can never satisfy a query from the other's cache.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { globSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { globSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scratchDirectory } from '../verification/support/workspace.mjs';
@@ -122,12 +122,36 @@ for (const path of fixturePaths) {
       totals.warmEstimates++;
       if (options === instructions) {
         for (const [side, first] of [['rust', expected], ['blood', actual]]) {
+          const wavStat = lstatSync(first.path, { bigint: true });
+          const manifestStat = lstatSync(first.manifestPath, { bigint: true });
           const hit = render(side);
           assert.equal(hit.cached, true);
           assert.equal(hit.renderHash, first.renderHash);
           assert.equal(hit.nativePcmHash, first.nativePcmHash);
           assert.equal(hit.encodedFileHash, first.encodedFileHash);
           verifyArtifacts(hit, side);
+          for (const [file, before] of [[hit.path, wavStat], [hit.manifestPath, manifestStat]]) {
+            const after = lstatSync(file, { bigint: true });
+            assert.equal(after.ino, before.ino, 'Intact artifact was replaced');
+            assert.equal(after.mtimeNs, before.mtimeNs, 'Intact artifact was modified');
+          }
+          if (totals.verifiedHits === 0) {
+            // Damage only the published files. The cache must restore both,
+            // even if a symlink points at an otherwise identical file.
+            const saved = hit.path + '.original';
+            renameSync(hit.path, saved);
+            symlinkSync(saved, hit.path);
+            const manifest = readFileSync(hit.manifestPath);
+            const bad = Buffer.from(manifest);
+            bad[0] ^= 1;
+            writeFileSync(hit.manifestPath, bad);
+            const restored = render(side);
+            assert.equal(restored.cached, true);
+            assert(lstatSync(restored.path).isFile());
+            assert.deepEqual(readFileSync(restored.manifestPath), manifest);
+            assert.equal(sha256(readFileSync(saved)), hit.encodedFileHash);
+            verifyArtifacts(restored, side);
+          }
         }
         totals.verifiedHits++;
         totals.livePackets += verifyLivePackets(engines, roots, path, ir.roots.master,

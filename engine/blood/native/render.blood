@@ -42,11 +42,10 @@ priv fn validate_ceiling(p: J, levels: Levels, intent: str) -> Vec<str> needs { 
     [object([("code",quote(code)), ("message",quote(message)), ("severity",quote("warning"))])]
 }
 
-priv fn finish_audio(p: J, r: Request, hash: str, audio: Pcm) -> ResultAudio needs { Libm } fails { EngineError } {
+priv fn finish_audio(p: J, r: Request, hash: str, audio: Pcm, move planar: Vec<u8>) -> ResultAudio needs { Libm } fails { EngineError } {
     let levels = peak_levels(audio)?
     let diagnostics = validate_ceiling(p, levels, r.intent)?
     let measurements = measure(audio, levels, r.intent != "preview")
-    let planar = audio.planar()
     let wav = audio.wav(r.encoding)?
     let encoded_hash = digest(wav)
     let pcm_hash = digest(planar)
@@ -60,7 +59,9 @@ priv fn verify_render(p: J, r: Request, profile: str, hash: str, path: str) -> R
     let expected = read_text("$path/manifest.json")?
     let data = read_file("$path/native.pcm")?
     let x = decode_planar(data, r.rate, r.stop() - r.start)?
-    let result = finish_audio(p, r, hash, x)?
+    // decode_planar checks the exact byte count and accepts only finite
+    // IEEE samples. Their bits are preserved, including signed zero.
+    let result = finish_audio(p, r, hash, x, move data)?
     if r.analysis() {
         let doc = parse_bytes(expected)?
         let refs = root(doc).field("analysisTaps")
@@ -73,7 +74,7 @@ priv fn verify_render(p: J, r: Request, profile: str, hash: str, path: str) -> R
 }
 
 priv fn commit_render(p: J, r: Request, mut cache: Cache, mut result: ResultAudio,
-                      dir: str, hit: bool, plan: RenderPlan, mut audit: RenderAudit) -> str needs { std.sys.Fs, std.sys.Clock, NativeStats } fails { EngineError } {
+                      dir: str, hit: bool, plan: RenderPlan, mut audit: RenderAudit) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStats } fails { EngineError } {
     audit.begin_publication(hit)
     let body = manifest(p, r, cache.profile, result)
     let bytes = "$body\n"
@@ -87,8 +88,13 @@ priv fn commit_render(p: J, r: Request, mut cache: Cache, mut result: ResultAudi
     let path = "$renders/$name-${filename(r.target)}.wav"
     let manifest_path = "$renders/$name.manifest.json"
     mkdir(renders)?
-    publish(path, result.wav)?
-    publish(manifest_path, bytes)?
+    if !hit || !published(path,result.wav) { publish(path,result.wav)? }
+    if !hit || !published(manifest_path,bytes) { publish(manifest_path,bytes)? }
+    if hit {
+        // Best effort, as for the original engine. Read-only estimates never
+        // advance eviction order or write published artifacts.
+        let _ = try { std.sys.Fs.set_times_nofollow(dir,.Omit,.Now)? }
+    }
     for warning in cache.warnings { result.diagnostics.push(warning.clone()) }
     let report = cache.report()
     let fields: Vec<(str,str)> = [
@@ -154,7 +160,7 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Ban
         move audio
     } else { render_source(p,r,bank,mut source,mut captured,mut audit)? }
     audit.begin_measurement()
-    let result = finish_audio(p, r, hash, out)?
+    let result = finish_audio(p, r, hash, out, out.planar())?
     finish_taps(r,mut result,mut captured,mut cache)?
     commit_render(p, r, mut cache, mut result, dir, false, source, mut audit)?
 }
