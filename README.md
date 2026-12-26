@@ -100,6 +100,9 @@ node dist/cli.js render master examples/v0.2-tune.ts --json
 ```
 
 You can also build just the second executable with `npm run build:engine:blood`.
+If your installed test package includes both engines, set
+`AUDIOCODE_BACKEND=blood` before running the CLI or SDK. No compiler is
+needed for a prebuilt engine. Restart the companion after switching.
 Unset `AUDIOCODE_BACKEND` to return to the default. The two backends maintain
 separate caches. An explicit `AUDIOCODE_ENGINE` executable path takes precedence.
 
