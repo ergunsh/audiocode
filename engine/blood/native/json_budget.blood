@@ -1,0 +1,86 @@
+namespace audiocode
+
+// Bound the decoded tree before allocating a Doc. A small input such as an
+// array of zeros can still contain millions of values. Pull walks it once,
+// borrowing clean strings and reusing a scratch buffer for escapes.
+priv struct JsonUsage {
+    budget: u64,
+    transient: u64 = 0,
+    retained: u64,
+    too_deep: bool = false,
+}
+
+priv fn JsonUsage.scan(mut u: JsonUsage, mut reader: std.json.Pull, mut scratch: std.bytes.Bytes, depth: u64)
+    fails { std.json.Bad } {
+    if depth > 128 { u.too_deep = true; return }
+    // Same transient allowance as the reference reader. The retained
+    // snapshot owns the source and a tape of 16-byte nodes, with capacity
+    // slack, key spans and extra storage for decoded text.
+    u.transient += 256
+    u.retained += 32
+    if u.transient > u.budget { return }
+    match reader.peek_kind()? {
+        .Object => {
+            reader.enter_object()?
+            loop {
+                let .Some(key) = reader.next_field_key_bytes(mut scratch)? else { break }
+                let length = key.len()
+                u.transient += 128 + length*2
+                u.retained += 64 + length
+                if u.transient > u.budget { return }
+                u.scan(mut reader,mut scratch,depth+1)?
+                if u.too_deep || u.transient > u.budget { return }
+            }
+        },
+        .Array => {
+            reader.enter_array()?
+            while reader.next_elem_kind()? is .Some(_) {
+                u.scan(mut reader,mut scratch,depth+1)?
+                if u.too_deep || u.transient > u.budget { return }
+            }
+        },
+        .Str => {
+            let length = reader.read_str_bytes(mut scratch)?.len()
+            u.transient += length*2
+            u.retained += length
+        },
+        _ => reader.skip_value()?,
+    }
+}
+
+priv fn json_usage(bytes: [u8], budget: u64) -> JsonUsage fails { EngineError } {
+    let reader = std.json.Pull.new(bytes)
+    let scratch = std.bytes.Bytes.new()
+    let u = JsonUsage { budget,retained:bytes.len() }
+    u.scan(mut reader,mut scratch,0) catch { e => fail invalid(e.format()) }
+    if u.too_deep || (u.transient <= budget && !reader.at_end()) { fail invalid("invalid JSON depth or trailing data") }
+    u
+}
+
+priv fn json_limit(reserved: u64, budget: u64, reason: str) -> EngineError {
+    EngineError { code:"RESOURCE_LIMIT",message:"IR exceeds its memory budget",
+        details:object([("reason",quote(reason)),("requestedBytes","$reserved"),("limitBytes","$budget")]) }
+}
+
+priv fn companion_doc(path: str) -> std.json.Doc from {} needs { std.sys.Fs } fails { EngineError } {
+    let input = std.sys.Fs.read_regular_bounded(path,64*MIB) catch { e => {
+        if e.kind is .Invalid { fail limit("Companion IR input exceeds 64 MiB or is not a regular file") }
+        fail error("IO_ERROR","cannot read $path")
+    } }
+    let bytes = std.bytes.Bytes.into_vec(move input)
+    let u = json_usage(bytes,256*MIB)?
+    if u.transient > 256*MIB { fail json_limit(u.transient,256*MIB,"prepared-json-limit") }
+    if u.retained > 64*MIB { fail json_limit(u.retained,64*MIB,"prepared-plan-limit") }
+    let doc = std.json.Doc.new()
+    doc.parse_bytes_into(bytes) catch { e => fail invalid(e.format()) }
+    doc
+}
+
+test "preflight counts decoded strings, object keys and containers without materializing a DOM" {
+    let u = json_usage(r#" {"\u0078": [1,true,{"name":"a\nb"}]} "#,65536)?
+    assert u.transient == 6*256 + 2*128 + (1+4+3)*2
+    assert (json_usage("[1]",512)?).transient == 512
+    assert (json_usage("[1,2,3,4,5]",512)?).transient == 768
+    assert (try { json_usage("[}",512)? }) is .Err(_)
+    assert (try { json_usage("{}[]",512)? }) is .Err(_)
+}

@@ -57,8 +57,19 @@ pub struct Session {
 priv fn session_open(ir: str, options: str, target: str, artifact: str, profile: str, budget: u64, active: u64)
     -> Session needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let mem = LiveReservation { budget }
-    let bytes = read_file(ir)?
-    mem.preparation = bytes.len() * 5 + 65536
+    let available = budget.saturating_sub(active)
+    let input = std.sys.Fs.read_regular_bounded(ir,available) catch { e => {
+        if e.kind is .Invalid {
+            mem.preparation = available+1
+            mem.check_budget(active)?
+        }
+        fail error("IO_ERROR","cannot read $ir")
+    } }
+    let bytes = std.bytes.Bytes.into_vec(move input)
+    let usage = json_usage(bytes,available)?
+    mem.preparation = usage.transient
+    mem.check_budget(active)?
+    mem.preparation = std.num.max(usage.retained,bytes.len()*5) + 65536
     mem.check_budget(active)?
     let doc = std.json.Doc.new()
     doc.parse_bytes_into(bytes) catch { e => fail invalid(e.format()) }

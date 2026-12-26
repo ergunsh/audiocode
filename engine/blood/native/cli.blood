@@ -69,7 +69,8 @@ priv fn run(c: Command) -> str needs { std.tasks.Tasks, std.sys.Stdio, std.sys.F
     if c.cmd == "cache" { return cache_command(c)? }
     if c.cmd == "import" { return import_sample(c)? }
     if c.cmd.starts_with("companion-") || c.cmd == "build" || c.cmd == "render" || c.cmd == "estimate" || c.cmd == "dev-prepare" || query_method(c.cmd) != "" || c.cmd == "source-info" || c.cmd == "source-slices" {
-        let doc = read_doc(c.arg("--ir")?)?
+        let path = c.arg("--ir")?
+        let doc = if c.cmd.starts_with("companion-") { companion_doc(path)? } else { read_doc(path)? }
         let p = root(doc)
         validate_project(p)?
         if c.cmd.starts_with("companion-") {
