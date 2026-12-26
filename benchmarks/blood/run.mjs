@@ -1,29 +1,39 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync, globSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {arch, availableParallelism, cpus, platform, release} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
+import {join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {hash} from '../../scripts/production-capture.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
-import {enginePair, sha256, verifyArtifacts} from '../../scripts/engine-pair.mjs';
+import {enginePair, sha256} from '../../scripts/engine-pair.mjs';
 import {projectFiles, copyProject, projects, liveProjects, cliRequest} from './projects.mjs';
 import {cases, routingCases} from './cases.mjs';
 import {checkRender, compare, workloadTotals} from './stats.mjs';
+import {checkArtifacts} from './artifacts.mjs';
+import {checkSamples} from './matrix-checks.mjs';
 import {markdown} from './report.mjs';
 import {dashboard} from './dashboard.mjs';
 
 const {values} = parseArgs({allowNegative: true, options: {
   suite: {type: 'string', default: 'e2e'}, case: {type: 'string'}, audit: {type: 'boolean'},
-  output: {type: 'string'}, pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
+  archive: {type: 'string'}, output: {type: 'string'}, pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
 }});
 const {suite} = values;
 if (values.output) assert(!existsSync(values.output), 'Choose a new report directory');
-assert(['pipeline', 'routing', 'e2e', 'live', 'companion', 'web'].includes(suite), 'Use --suite e2e, live, companion, web, pipeline or routing');
+const entries = {
+  e2e: 'node dist/cli.js render', live: 'Node NativeDevSession', companion: 'Companion Play in Chromium',
+  web: 'AudioCode Web renderScore', package: 'Installed SDK and CLI',
+  pipeline: 'audio-engine render', routing: 'audio-engine render',
+};
+assert(Object.hasOwn(entries, suite), 'Use --suite with one of ' + Object.keys(entries).join(', '));
 // Primary end-to-end runs use normal production builds and requests.
 // Stage timers and work counters are opt-in for the SDK and CLI.
 const audit = values.audit ?? (suite === 'pipeline' || suite === 'routing');
 assert(!audit || !['web', 'companion'].includes(suite), 'Use production timings for the browser suites');
+const packaged = suite === 'package';
+assert.equal(packaged, Boolean(values.archive), 'Use --suite package with --archive path/to/audiocode.tgz');
+if (packaged) assert(!audit && !values.case && values.rate === '48000', 'Package tests run the full production workflow at 48 kHz');
 const pairs = Number(values.pairs);
 const sampleRate = Number(values.rate);
 assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0,
@@ -48,19 +58,21 @@ const cpuList = (() => {
   catch { return null; }
 })();
 const metadata = {
-  comparison: 'standalone', entry: suite === 'companion' ? 'Companion Play in Chromium' : suite === 'web' ? 'AudioCode Web renderScore' : suite === 'live' ? 'Node NativeDevSession' : suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
+  comparison: 'standalone', entry: entries[suite],
   date: new Date().toISOString(), revision: command('git', 'rev-parse', 'HEAD'),
   dirty: Boolean(command('git', 'status', '--porcelain')),
   cpuList, glibc: process.report.getReport().header.glibcVersionRuntime ?? null,
-  sdk: sha256(readFileSync('dist/cli.js')),
-  cpuMax: readLimit('cpu.max'), memoryMax: readLimit('memory.max'), rustc: command('rustc', '--version'),
-  bloodc: execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
+  sdk: packaged ? null : sha256(readFileSync('dist/cli.js')),
+  cpuMax: readLimit('cpu.max'), memoryMax: readLimit('memory.max'),
+  rustc: packaged ? 'prebuilt Rust' : command('rustc', '--version'),
+  bloodc: packaged ? 'prebuilt Blood' : execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
   platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model,
   parallelism: availableParallelism(), node: process.version, suite, sampleRate, pairs, warmups, audit,
   bloodThreads: suite === 'web' ? 1 : process.env.BLOOD_THREADS ?? null,
-  cxx: command(process.env.CXX || 'c++', '--version').split('\n')[0],
-  bloodCc: process.env.BLOOD_CC || null,
-  rustFlags: process.env.RUSTFLAGS ?? null, bloodCpu: suite === 'web' ? 'wasm32' : process.env.BLOOD_CPU || 'generic',
+  cxx: packaged ? null : command(process.env.CXX || 'c++', '--version').split('\n')[0],
+  bloodCc: packaged ? null : process.env.BLOOD_CC || null,
+  rustFlags: packaged ? null : process.env.RUSTFLAGS ?? null,
+  bloodCpu: packaged ? 'packaged' : suite === 'web' ? 'wasm32' : process.env.BLOOD_CPU || 'generic',
 };
 // Rotate workload order and balance AB/BA within every case. Warm-ups use
 // independent roots too. Only the explicit hit requests reuse artifacts.
@@ -141,17 +153,8 @@ async function nativeBench() {
     const stdout = execFileSync(bin, args, {...renderOptions, env});
     const elapsedMs = performance.now() - start;
     const result = JSON.parse(stdout);
-    const manifest = verifyArtifacts(result, side);
+    const manifest = checkArtifacts(result, side, engines[side].sha256);
     const {work, ...audio} = checkRender(result, hit, audit ? undefined : manifest.range);
-    // Compare the unquantized samples independently of the manifest,
-    // including for PCM24 exports. All benchmark caches fit the 512 MiB limit.
-    const cache = resolve(dirname(result.path), '../cache');
-    assert.match(result.renderHash, /^sha256:[a-f0-9]{64}$/);
-    const files = globSync('*/*/renders/' + result.renderHash.slice(7) + '/native.pcm', {cwd: cache});
-    assert.equal(files.length, 1, 'Expected one native render object for ' + item.name);
-    const pcm = readFileSync(join(cache, files[0]));
-    assert.equal(pcm.byteLength, audio.frames * 8);
-    assert.equal(sha256(pcm), audio.nativePcmHash, 'Native PCM digest mismatch');
     const signature = {...audio, projectHash: manifest.projectHash, latency: manifest.latency,
       range: manifest.range, tail: manifest.tail, diagnostics: result.diagnostics,
       analysis: result.analysisTaps.map(tap => [tap.address, tap.measurements ?? JSON.parse(tap.measurementsJson)])};
@@ -195,14 +198,25 @@ async function nativeBench() {
   return [...rows.values()];
 }
 
-const results = suite === 'web' ?
-  await (await import('./web.mjs')).browserBench(metadata, values.case, rounds) :
-  await nativeBench();
+async function runSuite() {
+  if (packaged) {
+    const {packageBench} = await import('./package.mjs');
+    return packageBench(metadata, values.archive, scratch.path, rounds);
+  }
+  if (suite === 'web') {
+    const {browserBench} = await import('./web.mjs');
+    return browserBench(metadata, values.case, rounds);
+  }
+  return nativeBench();
+}
+
+const results = await runSuite();
 for (const row of results) {
   row.summary = Object.fromEntries(Object.keys(row.samples[0].rust)
     .filter(key => key !== 'packetTimesMs').map(key => [key, compare(row.samples, key)]));
 }
 const report = {metadata, cases: results, totals: workloadTotals(results)};
+checkSamples(report);
 const output = values.output ? resolve(values.output) : mkdtempSync(join(base, 'run-'));
 if (values.output) mkdirSync(output);
 writeFileSync(join(output, 'results.json'), JSON.stringify(report, null, 2) + '\n');

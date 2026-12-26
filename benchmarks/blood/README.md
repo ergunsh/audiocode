@@ -36,7 +36,7 @@ counters disabled. Add `--audit` for instrumented timings. The native
 `pipeline` and `routing` suites include the audit by default. Use `--no-audit`
 to time them without counters. The browser suites run without execution counters.
 
-For the full matrix, run all suites sequentially. This takes hours.
+The standard matrix runs the six suites above sequentially. This takes hours.
 The native runs cover 48, 44.1 and 96 kHz. Each rate has production CLI
 and live runs, separate profiled CLI and live runs, the native pipeline
 and the routing cases. The Web studio and Companion each run at 48 kHz. Use `--rate 48000`
@@ -82,6 +82,30 @@ Choose a CPU from `Cpus_allowed_list` in `/proc/self/status`.
 BLOOD_THREADS=1 taskset -c 0 npm run bench:blood:matrix -- --rate 48000 --no-web --pairs 20
 ```
 
+## Test a release archive
+
+Run the additional [package workflow](package.mjs) with a trusted npm
+archive containing both engines for the local host. The benchmark installs
+it offline in a private directory. It clears `AUDIOCODE_ENGINE`, switches
+`AUDIOCODE_BACKEND` and verifies the selected executable's digest against
+every output manifest. It uses the SDK and CLI from the install. No local
+engine build is needed for this command.
+
+```sh
+node benchmarks/blood/run.mjs --suite package --archive /path/to/audiocode.tgz --pairs 30
+```
+
+This separate comparison uses the [Stillwater preparation script](../../scripts/prepare-stillwater-example.mjs)
+and the [30-second project](../../examples/stillwater.ts) at 48 kHz. The
+first step renders three sources through the SDK and imports the resulting
+PCM24 files. The second runs the documented CLI export. Each pair uses
+fresh project copies with empty registries. The timer includes both steps
+and their process lifetimes. Installation, copying and verification are
+excluded. The runner compares all four native sample buffers, WAVs,
+measurements, project hashes and the three registry entries. The archive
+digest identifies the tested build. The recorded Git revision describes
+the benchmark code.
+
 ## What the timer includes
 
 | Suite | Start and stop | Workloads |
@@ -93,7 +117,7 @@ BLOOD_THREADS=1 taskset -c 0 npm run bench:blood:matrix -- --rate 48000 --no-web
 | [`pipeline`](cases.mjs) | Spawn `audio-engine render` with canonical IR on disk through process exit | Tone, 24-branch routing, seeded noise, band-limited oscillators, automation, 12 filters, stereo convolution, preview, range with preroll, final export and chord voices. Preview and export also measure a cache hit. |
 | [`routing`](cases.mjs) | The same native boundary, isolating graph operations | The routing workload and chains of 24 nodes for summation, three multiply modes, gain and two pan laws. |
 
-Native benchmarks copy both executables after independent release builds.
+The native matrix copies both executables after independent release builds.
 The Blood build uses `BLOOD_CPU=generic` by default. Keep `RUSTFLAGS` and
 `BLOOD_CPU` unset for portable builds. To study thread scaling, set
 `BLOOD_THREADS` explicitly and record the machine's CPU limits. The benchmark

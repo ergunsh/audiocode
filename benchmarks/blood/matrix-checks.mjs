@@ -37,6 +37,14 @@ export function checkSamples({metadata, cases, totals}) {
       assert.equal(samples.filter(x => x.first === side).length, metadata.pairs / 2, 'Unbalanced ' + row.name);
       for (const pair of samples) {
         assert(pair[side].elapsedMs > 0);
+        if (metadata.suite === 'package') {
+          const {elapsedMs, prepareMs, exportMs} = pair[side];
+          assert(prepareMs > 0 && exportMs > 0);
+          assert(Math.abs(prepareMs + exportMs - elapsedMs) < 1e-6);
+          assert.equal(row.signature.frames, 1440000);
+          assert.equal(row.signature.sources.length, 3);
+          assert.match(metadata.archive, /^sha256:[a-f0-9]{64}$/);
+        }
         if (metadata.suite === 'companion') {
           const {elapsedMs, responseMs, decodeMs, gaps, gapMs} = pair[side];
           assert(elapsedMs >= decodeMs && decodeMs >= responseMs && responseMs > 0);

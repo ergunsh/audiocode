@@ -37,6 +37,30 @@ function roundTotals(totals, suite) {
 
 export function markdown({metadata: m, cases, totals = []}) {
   const sums = roundTotals(totals, m.suite);
+  if (m.suite === 'package') {
+    const row = cases[0];
+    const tracks = row.signature.sources.map(({source, entry}) => [source, entry.frames, entry.logicalName]);
+    return [
+      '# Installed package performance',
+      'The timer starts before running the Stillwater preparation script and stops on CLI exit after the final export. ' +
+      'Each pair starts in two empty projects. The offline npm install, file copies and output verification are outside the timer.',
+      'AudioCode ' + m.version + ' · ' + m.platform + ' ' + m.arch + ' · ' + m.cpu + ' · Node ' + m.node +
+      ' · ' + m.pairs + ' pairs · ' + m.date,
+      'Archive ' + m.archive,
+      'Times are medians. Paired changes use Blood / Rust minus one. Intervals have at least 95% pointwise coverage. ' +
+      'A lower or higher result requires the interval to clear ±5%.',
+      table(['Step', 'Rust ms', 'Blood ms', 'Paired change [interval]'],
+        [['SDK exports and imports', 'prepareMs'], ['Final CLI export', 'exportMs'], ['Whole workflow', 'elapsedMs']]
+          .map(([step, key]) => {
+            const x = row.summary[key];
+            return [step, number(x.rust), number(x.blood), delta(x)];
+          })),
+      'The two installed engines produced matching WAVs, native samples, measurements and registry entries. ' +
+      'Input clips are PCM24. The 30-second master is stereo float32 at 48 kHz.',
+      table(['Source', 'Frames', 'Imported as'], tracks),
+      'Master WAV ' + row.signature.encodedFileHash + '\n',
+    ].join('\n\n');
+  }
   if (m.suite === 'web') return webMarkdown(m, cases, sums);
   if (m.suite === 'companion') return playerMarkdown(m, cases, sums);
   if (m.suite === 'live') return liveMarkdown(m, cases, sums);

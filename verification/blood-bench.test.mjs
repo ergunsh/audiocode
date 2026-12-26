@@ -162,3 +162,36 @@ test('queue pressure counts keep silent intervals and zero-gap sessions visible'
   ]}]});
   assert.deepEqual(player.rows, [['score', 2, 0, 1, '0.00', '64.20']]);
 });
+
+test('A measured render must come from the selected build and match both stored audio files', async () => {
+  const {join} = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  const {mkdirSync, writeFileSync} = await import('node:fs');
+  const {scratchDirectory} = await import('./support/workspace.mjs');
+  const {checkArtifacts} = await import('../benchmarks/blood/artifacts.mjs');
+  const {sha256} = await import('../scripts/engine-pair.mjs');
+  await using scratch = await scratchDirectory(join(tmpdir(), 'audiocode-bench-'));
+  const out = join(scratch.path, 'renders');
+  const renderHash = sha256('render');
+  const engineBuildHash = sha256('engine');
+  const samples = join(scratch.path, 'cache/schema/profile/renders', renderHash.slice(7));
+  mkdirSync(out);
+  mkdirSync(samples, {recursive:true});
+  const pcm = Buffer.alloc(16);
+  const wav = Buffer.alloc(60);
+  const hashes = {nativePcmHash:sha256(pcm), encodedFileHash:sha256(wav)};
+  const result = {...hashes, renderHash, measurements:{}, path:join(out, 'audio.wav'), manifestPath:join(out, 'manifest.json')};
+  const manifest = {engineProfile:{engineBuildHash}, renderHash, output:hashes, range:{startFrame:0, endFrame:2}, measurements:{}};
+  writeFileSync(result.path, wav);
+  writeFileSync(result.manifestPath, JSON.stringify(manifest));
+  writeFileSync(join(samples, 'native.pcm'), pcm);
+  const verify = () => checkArtifacts(result, 'rust', engineBuildHash);
+  assert.deepEqual(verify(), manifest);
+  assert.throws(() => checkArtifacts(result, 'blood', engineBuildHash), /Unexpected renderer/);
+  assert.throws(() => checkArtifacts(result, 'rust', sha256('other build')), /executable/);
+  writeFileSync(result.path, wav.fill(1));
+  assert.throws(verify, /WAV digest/);
+  writeFileSync(result.path, wav.fill(0));
+  writeFileSync(join(samples, 'native.pcm'), pcm.fill(1));
+  assert.throws(verify, /Native PCM digest/);
+});
