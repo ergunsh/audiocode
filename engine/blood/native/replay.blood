@@ -3,8 +3,34 @@ namespace audiocode
 // Bound the history an arbitrary seek or range could need *before* any
 // control advances. Use the same logical owner counts on every machine,
 // independent of how many worker threads actually evaluate the controls.
-@derive(Copy)
-pub struct ReplayBudget { rate: u64, updates: u64 = 0, motion: u64 = 0 }
+pub struct ReplayBudget {
+    rate: u64, updates: u64 = 0, motion: u64 = 0, collect: bool = false, slots: ControlSlots = ControlSlots {},
+}
+
+// Count distinct stream and variable-rate oscillator slots per processor.
+// A repeated expression in one node shares its recurrence, but its lifetime
+// is still included at each occurrence in the project-wide replay limit.
+pub struct ControlSlots {
+    keys: Set<str> = Set.new(), visited: u64 = 0, workspace: u64 = 0, checkpoint: u64 = 0,
+}
+
+priv fn ControlSlots.record(mut s: ControlSlots, kind: str, c: J) fails { EngineError } {
+    s.visited += 1
+    let phase = kind == "lfo-rate"
+    let stream = kind == "random-unipolar" || kind == "random-bipolar" || kind == "sample-hold" || kind == "random-walk"
+    if phase || stream {
+        let hash = c.s("structuralHash")
+        if s.keys.insert(hash.clone()) {
+            // Fixed plan metadata plus a phase and 129 previous sample
+            // positions, or one seeded stream and its identity strings.
+            s.workspace += if phase { 1328 } else { 192 + hash.len() + c.field("parameters").s("randomStreamId").len() }
+            s.checkpoint += if phase { 4096 } else { 512 }
+        }
+    }
+    if s.keys.len() > 256 || (!s.keys.is_empty() && s.visited > 4096) {
+        fail limit("stochastic control plan exceeds bounded traversal or stream slots")
+    }
+}
 
 priv fn replay_limit() -> EngineError {
     limit("stochastic walk lifetime exceeds 1000000 updates or aggregate replay exceeds 10000000 updates")
@@ -17,6 +43,7 @@ priv fn ReplayBudget.phase(mut b: ReplayBudget, frames: u64, owners: u64) fails 
 
 priv fn ReplayBudget.control(mut b: ReplayBudget, c: J, frames: u64, owners: u64) fails { EngineError } {
     let kind = c.s("type")
+    if b.collect { b.slots.record(kind,c)? }
     if kind == "lfo-rate" { b.phase(frames,owners)? }
     if kind == "sample-hold" || kind == "random-walk" {
         // Origin zero bounds the lifetime of every later note. Use the

@@ -118,7 +118,7 @@ priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> P
     part_audio(p,part,s.rate,s.seed,bank,s.total,mut bands)?
 }
 
-priv fn make_frozen(p: J, record: J, s: Frozen, mut cache: Cache)
+priv fn make_frozen(p: J, record: J, s: Frozen, storage: GraphStorage, mut cache: Cache)
     -> Pcm needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let key = "materialization:${s.hash}"
     let dir = "${cache.dir}/materializations/${hex_hash(s.hash)}"
@@ -131,7 +131,7 @@ priv fn make_frozen(p: J, record: J, s: Frozen, mut cache: Cache)
     }
     cache.record(key,false)
     let graph = p.field("dspGraphs").field(record.s("graph"))
-    let child = Bank {}
+    let child = Bank { storage }
     prepare_inputs(p,graph,record.s("root"),s.rate,s.seed,mut child,mut cache)?
     let audio = if record.s("kind") == "instrument" {
         materialized_instrument(p,record,s,mut child)?
@@ -156,7 +156,7 @@ priv fn prepare_frozen(p: J, spec: J, rate: u64, seed: i64, mut bank: Bank, mut 
     let s = frozen_info(p,record,rate,seed,cache.profile_hash)?
     admit_history(p,rate,s.total)?
     if cache.readonly {
-        let _ = bank.store(name,make_frozen(p,record,s,mut cache)?)
+        let _ = bank.store(name,make_frozen(p,record,s,bank.storage,mut cache)?)
         return
     }
     let locks = "${cache.dir}/locks"
@@ -164,7 +164,7 @@ priv fn prepare_frozen(p: J, spec: J, rate: u64, seed: i64, mut bank: Bank, mut 
     let lock = std.os.lock_file_blocking("$locks/materializations-${hex_hash(s.hash)}.lock") catch {
         _ => fail error("IO_ERROR","cannot lock materialization cache")
     }
-    let result = try { make_frozen(p,record,s,mut cache)? }
+    let result = try { make_frozen(p,record,s,bank.storage,mut cache)? }
     std.os.close_quiet(move lock)
     match move result {
         .Ok(audio) => { let _ = bank.store(name,move audio) },
@@ -215,7 +215,7 @@ priv fn prepare_inputs(p: J, g: J, target: str, rate: u64, seed: i64, mut bank: 
 
 priv fn prepare_bank(p: J, r: Request, mut cache: Cache) -> Bank
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
-    let bank = Bank {}
+    let bank = Bank { storage:.Live }
     populate_bank(p,r,mut bank,mut cache)?
     bank
 }

@@ -8,7 +8,7 @@ pub const BLOCK: u64 = 512
 pub struct SampleWindow { slot: u64, offset: u64, frames: u64 }
 
 pub struct Bank {
-    planning_only: bool = false,
+    planning_only: bool = false, storage: GraphStorage = .Offline,
     windows: Map<str,SampleWindow> = Map.new(),
     duration: f64 = 0.0, slots: Map<str, u64> = Map.new(), samples: Vec<Pcm> = [],
     rates: Map<str,u64> = Map.new(), tables: Vec<SincTable> = [], table_bytes: u64 = 0,
@@ -92,7 +92,7 @@ priv fn wave_id(name: str) -> u32 fails { EngineError } {
     }
 }
 
-priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank) -> Kernel needs { Libm } fails { EngineError } {
+priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank, mut budget: GraphBudget) -> Kernel needs { Libm } fails { EngineError } {
     let p = v.field("parameters")
     let kind = v.s("type")
     node_inputs(kind,n.inputs.len())?
@@ -157,7 +157,7 @@ priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank) -> Kernel
             }
             let samples = time.hi / 1000.0 * ctx.rate
             let count = if n.a.literal() { std.num.max(1, samples.round().to_u64()) } else { samples.ceil().to_u64() + 2 }
-            n.history = silence(ctx.rate.to_u64(), count)
+            n.history = silence(ctx.rate.to_u64(), budget.delay(count)?)
             n.cursor = [0]
             n.state = [0.0, 0.0]
             .Delay(p.f("damping").to_f32(), moving)
@@ -188,6 +188,7 @@ priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank) -> Kernel
                 if amount == 0.0 { return .Scalar(1.0) }
                 saturation_curve(saturation_kind(p.s("kind"))?, amount.to_f64())
             }
+            budget.nonlinear(kind == "saturate")?
             n.nonlinear = shaper(32)
             n.latency += 800
             .Shape(curve)
@@ -201,6 +202,9 @@ priv fn compile_graph(graph: J, target: str, ctx: Binding, bank: Bank, duration:
     let rate = ctx.rate.to_u64()
     let g = Graph { rate, spare: silence(rate, BLOCK) }
     let indices: Vec<u64> = []
+    let budget = GraphBudget { storage:bank.storage, workspace:order.len()*GRAPH_BLOCK_BYTES }
+    budget.check()?
+    let replay = ReplayBudget { rate, collect:true }
     let history: u64 = 0
     for slot in order {
         let n = Processor { input_end: duration, admitted: duration }
@@ -210,10 +214,12 @@ priv fn compile_graph(graph: J, target: str, ctx: Binding, bank: Bank, duration:
             n.input_end = std.num.max(n.input_end, g.nodes[i].support)
             n.admitted = std.num.max(n.admitted, g.nodes[i].admitted)
         }
+        if n.input_latency != 0 { budget.alignment(slot.inputs.len())? }
         // Insert delay edges only at joins with unequal path latencies.
         for index in slot.inputs {
             let i = indices[index]
             let difference = n.input_latency - g.nodes[i].latency
+            if n.input_latency != 0 { budget.edge(difference)? }
             if difference == 0 { n.inputs.push(i); continue }
             history += difference
             if history > 33554432 { fail limit("graph alignment history too large") }
@@ -223,7 +229,12 @@ priv fn compile_graph(graph: J, target: str, ctx: Binding, bank: Bank, duration:
         }
         n.latency = n.input_latency
         let v = graph.field("nodes").field(slot.id)
-        let op = setup_kernel(mut n, v, ctx, bank)?
+        if ctx.note.is_empty() && !(bank.storage is .Estimate) {
+            replay.slots = ControlSlots {}
+            replay.parameters(v.field("parameters"),duration,1)?
+            budget.controls(replay.slots)?
+        }
+        let op = setup_kernel(mut n,v,ctx,bank,mut budget)?
         n.op = op
         if op is .UnboundConvolution { g.deferred_convolution = true }
         if op is .UnboundPlayer { g.pending.push((g.nodes.len(),canonical(v.field("parameters")))) }

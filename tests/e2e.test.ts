@@ -139,6 +139,22 @@ test("estimates and renders bound aggregate random walk histories before process
   await assert.rejects(render(over, "master"), {code:"RESOURCE_LIMIT"});
 });
 
+test("offline delay rings share the checkpoint allowance even on short renders", async t => {
+  const root = await mkdtemp(resolve(tmpdir(), "audiocode-delay-capacity-"));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const signal = sine(hz(330));
+  const line = (time: number) => delay(signal, {time:ms(time), feedback:norm(0.4), damping:norm(0.1)});
+  const options = {duration:sec(0.01), executionContext:{projectRoot:root}};
+  const pair = standalone(mix(line(2600), line(2700)), options);
+  // A plan only needs the delay geometry. Executing it also reserves
+  // enough space to save both complete rings at the selected sample rate.
+  assert.equal((await estimate(pair, "master", {sampleRate:48000})).audioSecondsToProcess, 0.01);
+  await assert.rejects(render(pair, "master", {sampleRate:48000}), {code:"RESOURCE_LIMIT"});
+  const accepted = await render(pair, "master", {sampleRate:44100});
+  assert.equal(inspectWav(await readFile(accepted.path)).frames, 441);
+  await render(standalone(line(5250), options), "master", {sampleRate:48000});
+});
+
 test("estimate previews cold, partial, analysis, and warm render work without publishing audio", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-e2e-estimate-"));
   const authored = standalone(sine(hz(440)).gain(dB(-12)).id("estimated-tone"), {

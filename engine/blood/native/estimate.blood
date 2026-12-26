@@ -6,7 +6,7 @@ namespace audiocode
 // With a fixed tail, a verified master needs no impulse, even for an estimate.
 priv fn timing_inputs(p: J, r: Request, mut cache: Cache) -> Bank
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
-    let bank = Bank { planning_only:true }
+    let bank = Bank { planning_only:true, storage:if cache.readonly { .Estimate } else { .Offline } }
     if p.field("assets").len() == 0 { return bank }
     let graphs = p.field("dspGraphs")
     if !timeline(p) {

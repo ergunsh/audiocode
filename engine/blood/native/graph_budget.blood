@@ -1,0 +1,83 @@
+namespace audiocode
+
+// The offline protocol bounds the maximum serialized state even when a
+// particular render never writes a checkpoint. Live seeks reset their rings
+// and only reserve resident storage. Estimates never process the samples.
+@derive(Copy)
+pub enum GraphStorage { Offline, Live, Estimate }
+
+@derive(Copy)
+pub struct GraphBudget {
+    storage: GraphStorage, workspace: u64, checkpoint: u64 = 0, delays: u64 = 0,
+}
+
+priv const GRAPH_BLOCK_BYTES: u64 = BLOCK*8 + 48
+priv const SATURATION_BATCH_BYTES: u64 = (32*32*3 + 2048)*16 + 32*(32+16) + 256
+
+pub fn GraphBudget.check(b: GraphBudget) fails { EngineError } {
+    if b.workspace > 64*MIB || (b.storage is .Offline && b.checkpoint > 16*MIB) {
+        fail limit("graph nonlinear/alignment storage exceeds its 64 MiB workspace or 16 MiB checkpoint bound")
+    }
+}
+
+pub fn GraphBudget.delay(mut b: GraphBudget, count: u64) -> u64 fails { EngineError } {
+    // The portable snapshot allows up to 66 bytes for two decimal
+    // samples plus separators. Live delay cells are two in-memory f32s.
+    let bytes = if b.storage is .Live { 8u64 } else { 66u64 }
+    b.delays += count*bytes + 1024
+    if b.storage is .Estimate && b.delays > 16*MIB { return 0 }
+    if b.storage is .Offline && b.delays > 16*MIB {
+        fail limit("aggregate graph delay state exceeds 16 MiB")
+    }
+    if b.storage is .Live && b.delays > 256*MIB { fail limit("graph history too large") }
+    count
+}
+
+pub fn GraphBudget.alignment(mut b: GraphBudget, inputs: u64) fails { EngineError } {
+    b.workspace += (inputs+1)*GRAPH_BLOCK_BYTES
+    b.checkpoint += 1024
+    b.check()?
+}
+
+pub fn GraphBudget.edge(mut b: GraphBudget, delay: u64) fails { EngineError } {
+    b.workspace += delay*8+64
+    b.checkpoint += delay*24+128
+    b.check()?
+}
+
+pub fn GraphBudget.nonlinear(mut b: GraphBudget, saturate: bool) fails { EngineError } {
+    // Allow for filter histories, work buffers and the oversampled batch.
+    let batch = if saturate { SATURATION_BATCH_BYTES } else { 0u64 }
+    b.workspace += 128*1024+batch
+    b.checkpoint += 80*1024+batch
+    b.check()?
+}
+
+pub fn GraphBudget.controls(mut b: GraphBudget, slots: ControlSlots) fails { EngineError } {
+    if slots.keys.is_empty() { return }
+    b.workspace += slots.workspace + 128
+    b.checkpoint += slots.checkpoint + 256
+    b.check()?
+}
+
+test "delay admission counts all lines and distinguishes resident and serialized state" {
+    let offline = GraphBudget { storage:.Offline, workspace:0 }
+    let live = GraphBudget { storage:.Live, workspace:0 }
+    let estimate = GraphBudget { storage:.Estimate, workspace:0 }
+    let cap = (16*MIB - 1024)/66
+    assert offline.delay(cap)? == cap
+    assert (try { offline.delay(1)? }) is .Err(_)
+    assert live.delay(cap+1)? == cap+1
+    assert estimate.delay(cap+1)? == 0
+}
+
+test "a zero latency edge still has accounting overhead in an aligned join" {
+    let b = GraphBudget { storage:.Offline, workspace:0 }
+    b.alignment(2)?
+    b.edge(0)?
+    assert b.workspace == 3*GRAPH_BLOCK_BYTES+64 && b.checkpoint == 1152
+    b.edge(800)?
+    b.nonlinear(true)?
+    assert b.checkpoint == 1152+800*24+128+80*1024+SATURATION_BATCH_BYTES
+    assert (try { b.edge(700000)? }) is .Err(_)
+}
