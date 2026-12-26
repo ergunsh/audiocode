@@ -18,8 +18,7 @@ priv fn live_band_count(p: J, perf: Performance) -> u64 {
         let pitches: Vec<f64> = []
         for i in 0..std.num.min(64,part.notes.len()) {
             let pitch = part.notes[i].pitch
-            let seen = false
-            for hz in pitches { if pitch == hz { seen = true; break } }
+            let seen = for hz in pitches { if pitch == hz { break true } } else { false }
             if !seen { pitches.push(pitch) }
             if pitches.len() == 6 { break }
         }

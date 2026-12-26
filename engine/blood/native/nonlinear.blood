@@ -206,8 +206,8 @@ priv fn half_band_pass(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut d
 // The caller supplies one curve per base-rate sample or a singleton.
 pub fn Shaper.batch(mut s: Shaper, count: u64, curves: [Drive]) needs { Libm } {
     let n = count
-    for i in 0..s.up.len() {
-        half_band_pass(mut s.up[i], s.a[0..n], mut s.b, mut s.prefix, false)
+    for stage in mut s.up {
+        half_band_pass(mut stage, s.a[0..n], mut s.b, mut s.prefix, false)
         std.mem.swap(mut s.a, mut s.b)
         n *= 2
     }
@@ -219,8 +219,8 @@ pub fn Shaper.batch(mut s: Shaper, count: u64, curves: [Drive]) needs { Libm } {
             s.a[j] = Pair { l, r: if input.l.to_bits() == input.r.to_bits() { l } else { curve.apply(input.r) } }
         }
     }
-    for i in 0..s.down.len() {
-        half_band_pass(mut s.down[i], s.a[0..n], mut s.b, mut s.prefix, true)
+    for stage in mut s.down {
+        half_band_pass(mut stage, s.a[0..n], mut s.b, mut s.prefix, true)
         std.mem.swap(mut s.a, mut s.b)
         n /= 2
     }

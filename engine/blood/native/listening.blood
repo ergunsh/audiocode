@@ -201,11 +201,11 @@ pub fn Listening.select(mut x: Listening, mix: Mixer, frame: u64, length: u64) {
 }
 pub fn Listening.settle(mut x: Listening, anchor: u64, target: u64) {
     x.start = std.num.max(anchor,target-target%x.step)
-    for i in 0..x.rows.len() {
-        x.rows[i].peaks = Vec.filled<f32>(x.bins,0.0)
-        x.rows[i].trim.end = 0
-        x.rows[i].selection.end = 0
-        for j in 0..x.rows[i].edges.len() { x.rows[i].edges[j].end = 0 }
+    for row in mut x.rows {
+        row.peaks = Vec.filled<f32>(x.bins,0.0)
+        row.trim.end = 0
+        row.selection.end = 0
+        for edge in mut row.edges { edge.end = 0 }
     }
 }
 

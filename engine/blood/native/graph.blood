@@ -266,9 +266,9 @@ priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch
         .Band(index,start) => {
             let data = cache.bands[index].samples
             let offset = first-start
-            let n = std.num.min(frames,data.len().saturating_sub(offset))
-            if n < frames { out.clear(frames) }
-            for i in 0..n { out.left[i] = data[offset+i]; out.right[i] = data[offset+i] }
+            let available = std.num.min(frames,data.len().saturating_sub(offset))
+            if available < frames { out.clear(frames) }
+            for i in 0..available { out.left[i] = data[offset+i]; out.right[i] = data[offset+i] }
         },
         .Noise(kind) => {
             let _ = noise(kind, mut n.cursor, mut n.state, mut out.left[0..frames], mut out.right[0..frames])

@@ -1,7 +1,7 @@
 namespace audiocode
 
 @derive(Copy)
-pub struct SampleEvent { source: u64, step: Fraction, window: Region, sinc: bool }
+pub struct SampleEvent { source: u32, sinc: bool, step: Fraction, window: Region }
 
 priv fn table_id(f: Fraction, enabled: bool) -> str {
     if !enabled || f.d == f.n { return "bypass" }
@@ -19,7 +19,9 @@ priv fn sample_event(t: J, bank: Bank, index: u64, pitch: f32, rate: u64, pitche
     if pitched && t.field("rootNote").empty() { fail error("INVALID_PITCH","pitched sample requires rootNote") }
     let step = if pitched { playback_rate(src,rate,pitch,t.f("rootNote").to_f32())? }
         else { playback_rate(src,rate,1.0,1.0)? }
-    SampleEvent { source:slot,step,window,sinc:t.s("interpolation") == "sinc" }
+    // Keep live sample descriptors at 64 bytes.
+    if slot > std.u32.MAX.to_u64() { fail limit("sample bank index is too large") }
+    SampleEvent { source:slot.to_u32(),step,window,sinc:t.s("interpolation") == "sinc" }
 }
 
 pub fn Bank.admit(mut bank: Bank, event: SampleEvent) needs { Libm } fails { EngineError } {
@@ -63,7 +65,7 @@ priv fn sample_note(p: J, part: Part, note: ScheduledNote, rate: u64, bank: Bank
 priv fn sample_region_audio(event: SampleEvent, table: u64, bank: Bank, note: ScheduledNote,
                             envelope: Envelope, one_shot: bool, rate: u64, first: u64, count: u64)
     -> Pcm needs { Libm } fails { EngineError } {
-    let out = convert_region(bank.samples[event.source],rate,event.window,event.step,bank.tables[table],first,count)?
+    let out = convert_region(bank.samples[event.source.to_u64()],rate,event.window,event.step,bank.tables[table],first,count)?
     out.channels = 2
     let hz = rate.to_f64()
     let choke: f32 = (0.003f32 * rate.to_f32()).ceil()

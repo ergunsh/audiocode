@@ -17,6 +17,7 @@ pub struct Synth {
     saturation: f32 = -1.0, low: f32 = 0.0, band: f32 = 0.0,
     noise: NoiseState = NoiseState {},
 }
+@derive(Copy)
 pub struct NoiseState { seed: u64 = 1, pink: f32 = 0.0, previous: f32 = 0.0 }
 
 pub fn NoiseState.next(mut x: NoiseState, kind: u32) -> f32 needs { Libm } {

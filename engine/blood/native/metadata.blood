@@ -41,8 +41,8 @@ pub fn Page.include(mut page: Page, v: Viewport, start: u64, end: u64) -> bool f
     page.found > v.offset && page.rows.len() < v.size
 }
 priv fn optional_id(id: str) -> str { if id == "" { "null" } else { quote(id) } }
-pub fn Page.span(mut page: Page, c: MusicalClock, v: Viewport, kind: str, id: str, instance: str, base: str,
-                 start: Fraction, end: Fraction) fails { EngineError } {
+pub fn Page.span(mut page: Page, c: MusicalClock, v: Viewport, kind: str, id: str,
+                 start: Fraction, end: Fraction, instance: str = "", base: str = "") fails { EngineError } {
     let a = c.frame(start,v.rate)?
     let b = c.frame(end,v.rate)?
     let ordinal = page.index
@@ -56,7 +56,7 @@ priv fn timeline_page(p: J, c: MusicalClock, v: Viewport, mut page: Page) fails 
     page.fields.push(("graphExtentFromPreparedPlan",std.json.encode(!timeline(p))))
     if source_kind(p) == "playable" {
         for source in p.field("standalone").field("playable").field("sources").items() {
-            page.span(c,v,"pattern",source.s("pattern"),"","",whole(0),exact_beat(source.field("durationBeats"))?)?
+            page.span(c,v,"pattern",source.s("pattern"),whole(0),exact_beat(source.field("durationBeats"))?)?
         }
     }
     if source_kind(p) != "arrangement" { return }
@@ -66,7 +66,7 @@ priv fn timeline_page(p: J, c: MusicalClock, v: Viewport, mut page: Page) fails 
     for item in items {
         if item.s("kind") == "clip" { continue }
         let section = layout.sections[i]
-        page.span(c,v,"section",section.name,section.instance,item.s("section"),section.start,section.end)?
+        page.span(c,v,"section",section.name,section.start,section.end,section.instance,item.s("section"))?
         i += 1
     }
     i = 0
@@ -77,14 +77,14 @@ priv fn timeline_page(p: J, c: MusicalClock, v: Viewport, mut page: Page) fails 
             let section = layout.sections[i]
             let data = p.field("sections").field(section.name)
             for source in data.field("sources").items() {
-                page.span(c,v,"pattern",source.s("pattern"),section.instance,item.s("section"),section.start,section.end)?
+                page.span(c,v,"pattern",source.s("pattern"),section.start,section.end,section.instance,item.s("section"))?
             }
             count = data.field("clips").len()
             i += 1
         }
         for _ in 0..count {
             let clip = layout.clips[j]
-            page.span(c,v,"clip",clip.name,"","",clip.start_beat,clip.end_beat)?
+            page.span(c,v,"clip",clip.name,clip.start_beat,clip.end_beat)?
             j += 1
         }
     }

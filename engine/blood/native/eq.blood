@@ -116,8 +116,8 @@ priv fn equalize(mut audio: Pcm, effect: J, ctx: Binding, latency_frames: u64) n
 priv fn process_eq(mut audio: Pcm, mut filters: [EqBand], latency_frames: u64, first: u64)
     needs { Libm } fails { EngineError } {
     let rate = audio.rate.to_f64()
-    for index in 0..filters.len() {
-        filters[index].process_filter(mut audio,rate,latency_frames,first)?
+    for band in mut filters {
+        band.process_filter(mut audio,rate,latency_frames,first)?
     }
 }
 pub fn EqBand.process_filter(mut band: EqBand, mut audio: Pcm, rate: f64, latency_frames: u64, first: u64)

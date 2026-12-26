@@ -94,12 +94,11 @@ priv fn prepare_bands(p: J, part: Part, rate: u64, seed: i64, stop: u64, mut cac
     needs { std.tasks.Tasks, Libm } fails { EngineError } {
     if part.notes.len() < 2 || cache.bands.len() >= 64 || cache.frames >= 2097152 { return }
     let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
-    let eligible = false
-    for id in nodes.keys() {
+    let eligible = for id in nodes.keys() {
         let v = nodes.field(id)
         if v.s("type") == "oscillator" && v.field("parameters").field("antialias").flag() &&
-            v.field("parameters").s("wave") != "sine" { eligible = true; break }
-    }
+            v.field("parameters").s("wave") != "sine" { break true }
+    } else { false }
     if !eligible { return }
     let uses: Vec<WaveUse> = []
     for i in 0..std.num.min(64,part.notes.len()) {
@@ -113,15 +112,13 @@ priv fn prepare_bands(p: J, part: Part, rate: u64, seed: i64, stop: u64, mut cac
         for key in keys {
             if cached_index(cache,key) != std.u64.MAX { continue }
             missing = true
-            let seen = false
-            for j in 0..uses.len() {
-                if uses[j].key == key {
-                    uses[j].uses += 1
-                    uses[j].frames = std.num.max(uses[j].frames,n)
-                    seen = true
-                    break
+            let seen = for item in mut uses {
+                if item.key == key {
+                    item.uses += 1
+                    item.frames = std.num.max(item.frames,n)
+                    break true
                 }
-            }
+            } else { false }
             if !seen && uses.len() < 64 { uses.push(WaveUse { key,frames:n }) }
         }
         if i == 0 && !missing { return }

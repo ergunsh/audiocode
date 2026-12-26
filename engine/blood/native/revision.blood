@@ -1,6 +1,7 @@
 namespace audiocode
 
 pub const EVENT_POLICY: str = "retain-unique-bindings-retire-changed-no-retroactive-noteons-v1"
+@derive(Copy)
 pub struct Migration { keep: u64 = 0, retire: u64 = 0 }
 pub struct VoiceMove { index: u64, sample: Option<SampleEvent> = .None, table: u64 = 0 }
 

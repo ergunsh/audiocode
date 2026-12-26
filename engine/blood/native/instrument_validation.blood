@@ -127,9 +127,8 @@ priv fn note_parameters(v: J, instrument: J) fails { EngineError } {
         "invalid parameter binding")?
     if !v.field("variant").empty() {
         let name = v.s("variant")
-        let found = false
-        for variant in instrument.field("variants").items() { if variant.s("name") == name { found = true; break } }
-        if !found { fail error("UNKNOWN_VARIANT_NAME","unknown variant: $name") }
+        for variant in instrument.field("variants").items() { if variant.s("name") == name { break } }
+        else { fail error("UNKNOWN_VARIANT_NAME","unknown variant: $name") }
     }
     validate_parameter_values(v.field("values"),instrument)?
 }
@@ -195,11 +194,9 @@ priv fn validate_pattern(p: J, id: str, pattern: J) -> PatternExtent needs { Lib
         let expected = 440.0f32 * Libm.powf(2.0,(midi.to_f32()-69.0)/12.0)
         if ((hz-expected)/expected).abs() > 0.00001 { fail error("INVALID_NOTE","frequency disagrees with MIDI pitch") }
         if !event.field("articulation").empty() {
-            let found = false
             for art in inst.field("articulations").items() {
-                if art.text() == event.s("articulation") { found = true; break }
-            }
-            if !found { fail error("UNKNOWN_ARTICULATION","undeclared articulation") }
+                if art.text() == event.s("articulation") { break }
+            } else { fail error("UNKNOWN_ARTICULATION","undeclared articulation") }
         }
         note_parameters(event.field("parameters"),inst)?
         let selection = event.field("sampleIndex")

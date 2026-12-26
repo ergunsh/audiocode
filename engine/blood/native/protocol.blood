@@ -125,10 +125,11 @@ priv fn session_budget(c: Command) -> u64 fails { EngineError } {
 priv fn session_loop(c: Command)
     needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let budget = session_budget(c)?
-    let profile = engine_profile(build_digest()?)
-    let session = session_open(c.arg("--ir")?,c.arg("--options")?,c.arg("--target")?,c.dir("--artifact-root")?,profile,budget,0)?
+    let spec = SessionSpec { ir:c.arg("--ir")?,options:c.arg("--options")?,target:c.arg("--target")?,
+        artifact:c.dir("--artifact-root")?,profile:engine_profile(build_digest()?),budget }
+    let session = session_open(spec)?
     wire_write(Packet { header:session.opened(0) })?
-    session_tasks(mut session,profile,c.dir("--artifact-root")?)?
+    session_tasks(mut session,spec.profile,spec.artifact)?
 }
 
 priv fn session_tasks(mut session: Session, profile: str, artifact: str)

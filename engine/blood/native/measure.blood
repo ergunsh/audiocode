@@ -57,6 +57,7 @@ priv fn frame_peak(table: PeakTable, channel: [f32], i: u64) -> f64 {
     std.num.max(std.num.max(a[0].abs(), a[1].abs()), std.num.max(a[2].abs(), a[3].abs()))
 }
 
+@derive(Copy)
 pub struct Levels {
     peak: f32 = 0.0, true_peak: f32 = 0.0, squares: f64 = 0.0,
     clips: u64 = 0, first_clip: u64 = std.u64.MAX,

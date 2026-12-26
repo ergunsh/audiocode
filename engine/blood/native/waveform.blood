@@ -17,6 +17,7 @@ priv fn extrema(points: [f32], count: u64) -> str fails { EngineError } {
     array(bins)
 }
 
+@derive(Copy)
 pub struct WaveBudget { placements: u64 = 0, frames: u64 = 0, work: u64 = 0 }
 pub fn WaveBudget.admit(mut b: WaveBudget, count: u64, nodes: u64, rate: u64) fails { EngineError } {
     b.placements += 1

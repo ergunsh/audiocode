@@ -28,6 +28,13 @@ priv fn published(path: str, bytes: [u8]) -> bool needs { std.sys.Fs, std.os.Lib
     (fd.read(mut buffer[0..1]) ?? 1) == 0
 }
 
+// Eviction order is best effort. A readable, verified object can still
+// satisfy a render when the caller cannot change its timestamp. Estimates
+// never touch timestamps, and a replaced directory must not redirect us.
+priv fn refresh_recency(dir: str) needs { std.sys.Fs } {
+    std.sys.Fs.set_times_nofollow(dir,.Omit,.Now) catch { std.sys.IoError { .. } => return }
+}
+
 priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { EngineError } {
     let v = read_file(path)?
     v.to_str() catch { _ => fail invalid("invalid UTF-8 in $path") }

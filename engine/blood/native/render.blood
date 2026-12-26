@@ -112,11 +112,7 @@ priv fn commit_render(p: J, r: Request, mut cache: Cache, mut result: ResultAudi
     mkdir(renders)?
     if !hit || !published(path,result.wav) { publish(path,result.wav)? }
     if !hit || !published(manifest_path,bytes) { publish(manifest_path,bytes)? }
-    if hit {
-        // Best effort, as for the original engine. Read-only estimates never
-        // advance eviction order or write published artifacts.
-        let _ = try { std.sys.Fs.set_times_nofollow(dir,.Omit,.Now)? }
-    }
+    if hit { refresh_recency(dir) }
     for warning in cache.warnings { result.diagnostics.push(warning.clone()) }
     let report = cache.report()
     let fields: Vec<(str,str)> = [
@@ -150,7 +146,7 @@ priv fn bind_render(p: J, r: Request, mut bank: Bank, mut source: RenderPlan, mu
 }
 
 priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, mut bank: Bank, mut source: RenderPlan, mut route: EffectRoute,
-                        mut audit: RenderAudit) -> str needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
+                        mut audit: RenderAudit) -> str needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let dir = "${cache.dir}/renders/${hex_hash(hash)}"
     let key = "render:$hash"
     if exists(dir) {

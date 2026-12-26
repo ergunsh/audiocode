@@ -316,14 +316,14 @@ pub fn Param.sample(mut x: Param, frame: u64, rate: f64) -> f64 needs { Libm } f
 
 pub fn Param.fill(mut x: Param, first: u64, rate: f64, mut out: [f32]) needs { Libm } fails { EngineError } {
     if x.op is .Literal(v) {
-        for i in 0..out.len() { out[i] = v.to_f32() }
+        for sample in mut out { sample = v.to_f32() }
         return
     }
     for i in 0..out.len() { out[i] = x.sample(first + i, rate)?.to_f32() }
 }
 pub fn Param.fill64(mut x: Param, first: u64, rate: f64, mut out: [f64]) needs { Libm } fails { EngineError } {
     if x.op is .Literal(v) {
-        for i in 0..out.len() { out[i] = v }
+        for sample in mut out { sample = v }
         return
     }
     for i in 0..out.len() { out[i] = x.sample(first + i, rate)? }

@@ -5,6 +5,7 @@ pub const LIVE_PROFILE: str = "interactive-audition-v3"
 pub const LIVE_POLICY: str = "interactive-reset-v3"
 pub const MIB: u64 = 1048576
 
+@derive(Copy)
 pub struct LiveReservation {
     state: u64 = 0, preparation: u64 = 0, pending: u64 = 0,
     pcm: u64 = 0, kernels: u64 = 0, budget: u64,
@@ -54,16 +55,20 @@ pub struct Session {
     ir: Vec<u8>, identity: RevisionIdentity, request: Request, plan: RenderPlan, bank: Bank, live: Playback,
     engine: str, profile: str, capability: str, mem: LiveReservation,
 }
-priv fn session_open(ir: str, options: str, target: str, artifact: str, profile: str, budget: u64, active: u64)
+
+pub struct SessionSpec { ir: str, options: str, target: str, artifact: str, profile: str, budget: u64, active: u64 = 0 }
+
+priv fn session_open(spec: SessionSpec)
     -> Session needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
-    let mem = LiveReservation { budget }
-    let available = budget.saturating_sub(active)
-    let input = std.sys.Fs.read_regular_bounded(ir,available) catch { e => {
+    let active = spec.active
+    let mem = LiveReservation { budget:spec.budget }
+    let available = spec.budget.saturating_sub(active)
+    let input = std.sys.Fs.read_regular_bounded(spec.ir,available) catch { e => {
         if e.kind is .Invalid {
             mem.preparation = available+1
             mem.check_budget(active)?
         }
-        fail error("IO_ERROR","cannot read $ir")
+        fail error("IO_ERROR","cannot read ${spec.ir}")
     } }
     let bytes = std.bytes.Bytes.into_vec(move input)
     let usage = json_usage(bytes,available)?
@@ -75,14 +80,14 @@ priv fn session_open(ir: str, options: str, target: str, artifact: str, profile:
     doc.parse_bytes_into(bytes) catch { e => fail invalid(e.format()) }
     let p = root(doc)
     validate_project(p)?
-    let opts = read_doc(options)?
+    let opts = read_doc(spec.options)?
     let o = root(opts)
-    if target != master_id(p) || o.s("quality") != "preview" || o.s("intent") != "preview" ||
+    if spec.target != master_id(p) || o.s("quality") != "preview" || o.s("intent") != "preview" ||
         o.s("encoding") != "wav-f32" || o.s("tail") != "auto" || o.s("range") != "all" {
         fail error("UNSUPPORTED_DEV_SESSION","expected an interactive master preview")
     }
-    let r = request(p,o,target,digest(canonical(p)))?
-    let cache = cache_at(artifact,profile,true)
+    let r = request(p,o,spec.target,digest(canonical(p)))?
+    let cache = cache_at(spec.artifact,spec.profile,true)
     admit_clips(p,r.rate)?
     let bank = prepare_bank(p,r,mut cache)?
     prepare_clips(p,r.rate,mut bank,mut cache,true)?

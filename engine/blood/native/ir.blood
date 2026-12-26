@@ -24,9 +24,8 @@ priv fn summarize(p: J, hash: str) -> str {
 priv fn expect_fields(v: J, names: [str], code: str) fails { EngineError } {
     check(v.object(), "expected an object")?
     for k in v.keys() {
-        let known = false
-        for key in names { if k == key { known = true; break } }
-        if !known { fail error(code, "unknown field $k") }
+        for key in names { if k == key { break } }
+        else { fail error(code, "unknown field $k") }
     }
 }
 

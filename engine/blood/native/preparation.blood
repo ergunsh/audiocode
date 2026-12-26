@@ -2,10 +2,7 @@ namespace audiocode
 
 // One preparation owner, one waiting revision. Replacing a request drops
 // its abandoned response. The audio thread only polls completed owners.
-pub struct Prepare {
-    generation: u64, hash: str, ir: str, options: str, target: str,
-    artifact: str, profile: str, budget: u64, active: u64,
-}
+pub struct Prepare { generation: u64, hash: str, spec: SessionSpec }
 pub enum Candidate { Empty, Ready(Session), Failed(EngineError) }
 pub struct Prepared { generation: u64, value: Candidate }
 pub struct Revisions {
@@ -13,7 +10,7 @@ pub struct Revisions {
 }
 priv fn stale_revision() -> EngineError { error("STALE_REVISION","candidate was superseded") }
 priv fn prepare_job(job: Prepare) -> Prepared needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } {
-    let result = try { session_open(job.ir,job.options,job.target,job.artifact,job.profile,job.budget,job.active)? }
+    let result = try { session_open(job.spec)? }
     let value: Candidate = match move result {
         .Ok(session) => {
             if session.request.project_hash == job.hash { Candidate.Ready(session) }
@@ -45,8 +42,9 @@ pub fn Revisions.queue(mut state: Revisions, session: Session, q: J, inbox: std.
                        results: std.sync.Channel<Prepared>) -> Packet needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let generation = wire_index(q,"generation")?
     if generation <= state.latest { fail stale_revision() }
-    let job = Prepare { generation,hash:q.s("projectHash"),ir:q.s("ir"),options:q.s("options"),target:q.s("target"),
+    let spec = SessionSpec { ir:q.s("ir"),options:q.s("options"),target:q.s("target"),
         artifact:state.artifact.clone(),profile:state.profile.clone(),budget:session.mem.budget,active:session.mem.total() }
+    let job = Prepare { generation,hash:q.s("projectHash"),spec }
     state.latest = generation
     state.pending = .Empty
     if state.parallel {

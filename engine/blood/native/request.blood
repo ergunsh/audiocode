@@ -107,6 +107,7 @@ priv fn project_duration(p: J, rate: f64, buffer_frames: u64) -> f64 fails { Eng
     fail bad_value("unbounded signal requires duration")
 }
 
+@derive(Copy)
 pub struct RangeBounds { a: f64, b: f64, start: u64, end: u64 }
 priv fn time_frame(seconds: f64, rate: u64) -> u64 fails { EngineError } {
     let n = seconds * rate.to_f64()

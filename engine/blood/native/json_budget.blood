@@ -3,6 +3,7 @@ namespace audiocode
 // Bound the decoded tree before allocating a Doc. A small input such as an
 // array of zeros can still contain millions of values. Pull walks it once,
 // borrowing clean strings and reusing a scratch buffer for escapes.
+@derive(Copy)
 priv struct JsonUsage {
     budget: u64,
     transient: u64 = 0,
