@@ -115,7 +115,14 @@ priv fn voice_capacity(part: Part, rate: u64, sample: bool) -> u64 {
 // Allocate in event order, then sum by physical slot. That order is observable
 // in the least significant bits of chords, even for mathematically equal sums.
 priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) needs { Libm } fails { EngineError } {
-    let sample = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player"
+    let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
+    let sample = nodes.field(part.root_id).s("type") == "voice-sample-player"
+    // A gate controls note-off. A fully decaying source can independently
+    // retire at -80 dB, even when the instrument accepts ordinary note-offs.
+    let decaying = false
+    for id in nodes.keys() {
+        if nodes.field(id).s("type") == "voice-envelope" { decaying = true; break }
+    }
     let used = Vec.filled<u64>(voice_capacity(part, rate, sample), std.u64.MAX)
     for i in 0..part.notes.len() {
         let frame = part.notes[i].start
@@ -138,7 +145,7 @@ priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) ne
                 let length = event.step.extent(event.window.end - event.window.start)?
                 part.notes[i].end = std.num.min(part.notes[i].end,frame.saturating_add(length))
             }
-        } else if part.one_shot {
+        } else if decaying {
             let ctx = note_binding(p, part, part.notes[i], rate.to_f64(), seed)?
             let synth = prepare_synth(p, part, ctx)?
             if !synth.parts.is_empty() {

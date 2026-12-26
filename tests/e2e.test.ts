@@ -3667,6 +3667,22 @@ test("every exported Milestone 3 built-in lowers to a native-accepted voice temp
   }
 });
 
+test("gated percussion retires at the source decay threshold before note-off", async () => {
+  const projectRoot = await mkdtemp(resolve(tmpdir(), "audiocode-e2e-decay-"));
+  const brush = perc({ noise: { type: "pink", decay: ms(32), filter: { frequency: hz(4200) } } });
+  const piece = standalone(s(brush).pattern("x").id("brush"), { executionContext: { projectRoot } });
+  for (const sampleRate of [44_100, 48_000, 96_000] as const) {
+    const { path } = await render(piece, "master", { range: sec(0, 0.4), sampleRate });
+    const samples = channel(inspectWav(await readFile(path)));
+    // No earlier gate release clips this interval. exp(-age / 32 ms)
+    // first reaches the -80 dB cutoff at this frame for all three rates.
+    const stop = Math.ceil(0.032 * Math.log(10_000) * sampleRate);
+    assert.ok(samples.length > stop);
+    assert.notEqual(samples[stop - 1], 0);
+    assert.ok(samples.subarray(stop).every(value => value === 0));
+  }
+});
+
 test("a per-event parameter binding is audible through the whole pipeline", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "audiocode-e2e-parameters-"));
   const context = { projectRoot: root };
