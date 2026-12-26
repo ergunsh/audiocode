@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
 import {promisify} from 'node:util';
+import {playbackTiming} from './player-timing.mjs';
 import {startWorkspaceServer} from '../../dist/dev/workspace-server.js';
 
 const run = promisify(execFile);
@@ -32,7 +33,7 @@ async function install() {
   }, {capture: true, once: true});
   return true;
 }
-async function capture() {
+async function capture(timing) {
   const before = window.benchPlay;
   if (!before) throw Error('Missing Play click');
   const observer = window.__productionBrowserObserver;
@@ -55,7 +56,7 @@ async function capture() {
     if (fragments.some((spans, i) => !spans.length || spans.some(s => !s.ended) ||
         Math.round((spans.at(-1).args[1] + spans.at(-1).args[2]) * context.rate) < decodes[i].length)) continue;
     const played = [];
-    let frame = 0, responseMs, decodeMs;
+    let frame = 0, responseMs, decodeMs, engineProfileHash;
     for (const [i, d] of decodes.entries()) {
       const request = rows.requests.find(r => r.id === d.requestId);
       const e = request?.excerpt;
@@ -63,6 +64,8 @@ async function capture() {
           request.wavHash !== d.wavHash || d.decodedPcmHash !== d.nativePcmHash || !d.decodedPcmHash ||
           d.maxNativeDifference !== 0 || d.channels !== 2 || d.length !== e.frames ||
           e.startFrame !== frame) throw Error('Invalid decoded packet');
+      engineProfileHash ??= e.engineProfileHash;
+      if (!engineProfileHash || engineProfileHash !== e.engineProfileHash) throw Error('Playback engine changed');
       if (i === 0) {
         responseMs = request.respondedAt - before.at;
         decodeMs = d.readyAt - before.at;
@@ -71,36 +74,24 @@ async function capture() {
       for (const span of fragments[i]) {
         const [when, offset, duration] = span.args;
         if (span.state !== 'running' || span.stopped || Math.round(offset * context.rate) !== next ||
-            context.audioTime + 1 / context.rate < when + duration) throw Error('Invalid playback span');
+            context.audioTime + 1 / context.rate < Math.max(when, span.audioTime) + duration) throw Error('Invalid playback span');
         const count = Math.round(duration * context.rate);
         const first = frame + next;
         const end = Math.min(frames, first + count);
-        if (first < frames) played.push({first, last: end, start: Math.max(when, span.audioTime),
-          end: when + (end - first) / context.rate, at: span.at, clock: span.audioTime, when});
+        if (first < frames) played.push({first, last: end, at: span.at, clock: span.audioTime, when});
         next += count;
       }
       if (next !== e.frames) throw Error('Expected to hear every frame');
       frame += e.frames;
     }
-    let cursor = played[0].start, gapMs = 0, gaps = 0;
-    for (const r of played) {
-      if (r.start - cursor > 1 / context.rate) {
-        gapMs += 1000 * (r.start - cursor);
-        gaps++;
-      }
-      cursor = Math.max(cursor, r.end);
-    }
     const pcm = observer.pcmPrefix;
     const onset = Math.floor(pcm.findIndex(sample => Math.abs(sample) >= 0.0001) / 2);
-    const sound = played.find(p => onset >= p.first && onset < p.last);
-    if (!sound || rows.failures.length || rows.requests.some(r => r.error || r.request?.playbackMode === 'offline')) {
+    if (rows.failures.length || rows.requests.some(r => r.error || r.request?.playbackMode === 'offline')) {
       throw Error('Companion playback failed');
     }
-    const elapsedMs = sound.at - before.at +
-      1000 * Math.max(0, sound.when + (onset - sound.first) / context.rate - sound.clock);
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pcm.buffer));
     const pcmHash = 'sha256:' + [...digest].map(n => n.toString(16).padStart(2, '0')).join('');
-    return {metrics: {elapsedMs, responseMs, decodeMs, gaps, gapMs},
+    return {engineProfileHash, metrics: {...timing(played, onset, before.at, context.rate), responseMs, decodeMs},
       signature: {userAgent, rate: context.rate, frames, onset, pcmHash}};
   }
   throw Error('Did not hear two seconds of playback');
@@ -113,7 +104,7 @@ try {
   await evaluate(await readFile('scripts/production-browser-observer.js', 'utf8'));
   await evaluate('(' + install.toString() + ')()');
   await browser('click', '#play');
-  const result = await evaluate('(' + capture.toString() + ')()');
+  const result = await evaluate('(' + capture.toString() + ')(' + playbackTiming.toString() + ')');
   assert.equal(result.signature.rate, 48000);
   assert.equal(result.signature.frames, 96000);
   assert.match(result.signature.pcmHash, /^sha256:[a-f0-9]{64}$/);

@@ -95,6 +95,22 @@ async function nativeBench() {
   const {rust, blood} = engines;
   metadata.rust = rust.sha256;
   metadata.blood = blood.sha256;
+  // Establish both profile hashes from renders with verified executable
+  // digests. Native session packets identify their renderer by profile.
+  // Never reuse the probe's output tree for a timed request.
+  metadata.engineProfiles = {};
+  for (const [side, engine] of Object.entries(engines)) {
+    const root = join(scratch.path, 'probe-' + side);
+    mkdirSync(root);
+    const settings = join(root, 'options.json');
+    writeFileSync(settings, JSON.stringify({range: 'all', quality: 'preview', intent: 'preview',
+      seed: 0, sampleRate, encoding: 'wav-f32', tail: 'auto'}));
+    const result = JSON.parse(execFileSync(engine.bin, ['render', '--ir', 'engine/tests/fixtures/tone-project.ir.json',
+      '--target', 'master', '--project-root', root, '--artifact-root', root, '--options', settings], renderOptions));
+    const {engineProfile} = checkArtifacts(result, side, engine.sha256);
+    metadata.engineProfiles[side] = sha256(JSON.stringify(engineProfile));
+  }
+  assert.notEqual(metadata.engineProfiles.rust, metadata.engineProfiles.blood);
   const importImpulse = (bin, file, root) => JSON.parse(command(bin, 'import', '--source', file,
     '--as', 'bench/ir', '--project-root', root, '--artifact-root', root));
 
@@ -122,7 +138,8 @@ async function nativeBench() {
 
   function companion(item, side, {path, env}) {
     const stdout = execFileSync(process.execPath, ['benchmarks/blood/player.mjs', path], {...renderOptions, env});
-    const {signature, metrics} = JSON.parse(stdout);
+    const {signature, metrics, engineProfileHash} = JSON.parse(stdout);
+    assert.equal(engineProfileHash, metadata.engineProfiles[side], 'Wrong Companion renderer');
     const row = rows.get(item.name);
     metadata.browser ??= signature.userAgent;
     assert.equal(signature.userAgent, metadata.browser);
@@ -136,7 +153,8 @@ async function nativeBench() {
     const start = process.hrtime.bigint();
     const stdout = execFileSync(process.execPath, [...args, String(start)], {...renderOptions, env});
     const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
-    const {signature, metrics, packetTimesMs} = JSON.parse(stdout);
+    const {signature, metrics, packetTimesMs, engineProfileHash} = JSON.parse(stdout);
+    assert.equal(engineProfileHash, metadata.engineProfiles[side], 'Wrong live renderer');
     assert.equal(signature.packets.length, 23);
     assert.equal(packetTimesMs.length, 20);
     assert(packetTimesMs.every(ms => Number.isFinite(ms) && ms > 0));
@@ -156,6 +174,7 @@ async function nativeBench() {
     const elapsedMs = performance.now() - start;
     const result = JSON.parse(stdout);
     const manifest = checkArtifacts(result, side, engines[side].sha256);
+    assert.equal(sha256(JSON.stringify(manifest.engineProfile)), metadata.engineProfiles[side]);
     const {work, ...audio} = checkRender(result, hit, audit ? undefined : manifest.range);
     const signature = {...audio, projectHash: manifest.projectHash, latency: manifest.latency,
       range: manifest.range, tail: manifest.tail, diagnostics: result.diagnostics,

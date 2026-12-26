@@ -20,7 +20,7 @@ const openMs = ms(openStart);
 const packets = [];
 const packetTimesMs = [];
 let peakRssBytes = null;
-const {projectHash, capability, durationFrames, firstAdvanceFrames, maxAdvanceFrames} = session.opened;
+const {projectHash, capability, durationFrames, firstAdvanceFrames, maxAdvanceFrames, engineProfileHash} = session.opened;
 const signature = {projectHash, capability, durationFrames, packets};
 
 async function advance(count) {
@@ -61,6 +61,7 @@ try {
   assert.equal(status.state, 'ready', JSON.stringify(status.error));
   const applied = await session.applyRevision(1);
   assert.equal(applied.session.projectHash, next.projectHash);
+  assert.equal(session.opened.engineProfileHash, engineProfileHash);
   assert.notEqual(applied.classification, 'no-op');
   await advance(maxAdvanceFrames);
   const editToAudioMs = ms(save);
@@ -74,7 +75,7 @@ try {
   const sorted = packetTimesMs.toSorted((a, b) => a - b);
   const metrics = {firstAudioMs, openMs, packetMedianMs: (sorted[9] + sorted[10]) / 2,
     packetP95Ms: sorted[18], packetTotalMs: packetTimesMs.reduce((a, b) => a + b, 0), editToAudioMs, seekToAudioMs, peakRssBytes};
-  process.stdout.write(JSON.stringify({signature, packetTimesMs, metrics}));
+  process.stdout.write(JSON.stringify({signature, packetTimesMs, metrics, engineProfileHash}));
 } finally {
   await session.close();
 }

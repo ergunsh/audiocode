@@ -75,7 +75,10 @@ export function checkSamples({metadata, cases, totals}) {
 export function checkPairing(first, report) {
   const keys = ['revision', 'dirty', 'node', 'arch', 'cpu', 'platform', 'release', 'bloodc', 'rustc',
     'sdk', 'glibc', 'cpuList', 'cxx', 'cpuMax', 'memoryMax', 'parallelism', 'pairs', 'warmups', 'rustFlags', 'bloodCc'];
-  if (report.metadata.suite !== 'web') keys.push('bloodCpu', 'bloodThreads', 'rust', 'blood');
+  if (report.metadata.suite !== 'web') {
+    keys.push('bloodCpu', 'bloodThreads', 'rust', 'blood');
+    assert.deepEqual(report.metadata.engineProfiles, first.metadata.engineProfiles, 'Renderer profiles changed');
+  }
   for (const key of keys) {
     assert.equal(report.metadata[key], first.metadata[key], 'Benchmark environment changed at ' + key);
   }

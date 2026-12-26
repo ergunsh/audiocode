@@ -127,8 +127,11 @@ The native matrix copies both executables after independent release builds.
 The Blood build uses `BLOOD_CPU=generic` by default. Keep `RUSTFLAGS` and
 `BLOOD_CPU` unset for portable builds. To study thread scaling, set
 `BLOOD_THREADS` explicitly and record the machine's CPU limits. The benchmark
-selects each binary by absolute path. It leaves the normal backend selection
-unchanged.
+selects each binary by absolute path. Before timing, the runner renders a
+short tone in a private directory with each executable. It verifies the
+build digest in the resulting manifest and records the engine profile hash.
+Each timed render, SDK session and observed Companion excerpt must match
+the selected profile. The probes never populate a timed project's cache.
 
 Every cold request gets its own project and empty render cache. A hit repeats
 the whole request in that same project. Cold refers to the application cache.
@@ -162,8 +165,9 @@ and runs in a fresh browser session with the default playback policy.
   adapt to queue conditions. The first 96,000 contiguous stereo frames and
   the first sample at or above −80 dBFS must match across engines. Each
   source must run to completion. The reported onset uses its scheduled
-  start and the offset of that sample. Uncovered intervals longer than one
-  sample are reported separately. These measurements include observation
+  start and the offset of that sample. If a scheduled start is already
+  in the past, the interval begins at the observed audio clock. Uncovered
+  intervals longer than one sample are reported separately. These measurements include observation
   overhead and exclude physical output latency.
 * Web renders must have matching metadata, deterministic hashes within
   each backend and finite samples. The WAV and each planar output must be

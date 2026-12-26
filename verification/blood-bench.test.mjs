@@ -110,6 +110,9 @@ test('Matrix keeps production timings separate, checks balanced pairs and recomp
   const report = {metadata: {suite: 'e2e', pairs: 6, rust:'reference', blood:'candidate'}, totals: [],
     cases: [{name: 'sample', signature: {frames: 1024}, samples, summary: {elapsedMs: compare(samples, 'elapsedMs')}}]};
   checkSamples(report);
+  assert.throws(() => checkPairing(report, {
+    ...report, metadata: {...report.metadata, engineProfiles: {blood: 'unexpected'}},
+  }), /Renderer profiles changed/);
   const audit = structuredClone(report);
   audit.metadata.audit = true;
   audit.cases[0].signature.processingStart = 0;
@@ -239,4 +242,21 @@ test('Loading saved matrices verifies every digest and keeps the single-CPU cont
   assert.equal((page.match(/each of the 4 production workloads/g) ?? []).length, 2);
   appendFileSync(join(scratch.path, '1', control.index[0].id, 'results.json'), '\n');
   assert.throws(() => readMatrix(join(scratch.path, '1')), /recorded digests/);
+});
+
+test('Companion onset follows the running audio clock, including late starts, splits and gaps', async () => {
+  const {playbackTiming} = await import('../benchmarks/blood/player-timing.mjs');
+  const rate = 48000;
+  const first = {at: 195, when: 1, clock: 1.01, first: 0, last: 4800};
+  const split = {at: 199, when: 1.11 + 1 / rate, clock: 1.014, first: 4800, last: 9600};
+  const next = {at: 240, when: 1.23 + 1 / rate, clock: 1.055, first: 9600, last: 14400};
+  const late = playbackTiming([first,split], 480, 100, rate);
+  assert.equal(late.elapsedMs, 105);
+  assert.equal(late.gaps, 0);
+  assert.equal(late.gapMs, 0);
+  const resumed = playbackTiming([first,split,next], 10560, 100, rate);
+  assert(Math.abs(resumed.elapsedMs - (140 + 175 + 1000 / rate + 20)) < 1e-8);
+  assert.equal(resumed.gaps, 1);
+  assert(Math.abs(resumed.gapMs - 20) < 1e-8);
+  assert.throws(() => playbackTiming([first], -1, 100, rate), /signal onset/);
 });
