@@ -74,7 +74,7 @@ priv fn session_open(ir: str, options: str, target: str, artifact: str, profile:
     let cache = cache_at(artifact,profile,true)
     admit_clips(p,r.rate)?
     let bank = prepare_bank(p,r,mut cache)?
-    prepare_clips(p,r.rate,mut bank,mut cache)?
+    prepare_clips(p,r.rate,mut bank,mut cache,true)?
     for pcm in bank.samples { mem.pcm += pcm.frames()*8 }
     mem.kernels = bank.table_bytes
     if mem.pcm > 512 * MIB || mem.kernels > 64 * MIB { fail limit("Interactive asset budget exceeded") }

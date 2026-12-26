@@ -171,22 +171,22 @@ priv fn cached_clip(src: Pcm, config: J, frames: u64, rate: u64, mut cache: Cach
     match move result { .Ok(audio) => audio, .Err(e) => fail e }
 }
 
-priv fn prepare_clips(p: J, rate: u64, mut bank: Bank, mut cache: Cache)
+priv fn prepare_clips(p: J, rate: u64, mut bank: Bank, mut cache: Cache, interactive: bool = false)
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     if source_kind(p) != "arrangement" || p.field("clips").len() == 0 { return }
     let layout = arrangement_layout(p,musical_clock(p)?,rate)?
     for item in layout.clips {
-        prepare_clip(p,item,rate,mut bank,mut cache)?
+        prepare_clip(p,item,rate,mut bank,mut cache,interactive)?
     }
 }
 
-priv fn prepare_clip(p: J, item: Clip, rate: u64, mut bank: Bank, mut cache: Cache)
+priv fn prepare_clip(p: J, item: Clip, rate: u64, mut bank: Bank, mut cache: Cache, interactive: bool = false)
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let clip = p.field("clips").field(item.name)
     let config = clip.field("adaptation")
     if config.empty() { return }
     let name = clip_key(item.name,item.original)
-    if bank.slots.lookup(name) is .Some(_) { return }
+    if bank.slots.lookup(name) is .Some(_) || bank.windows.lookup(name) is .Some(_) { return }
     let graph = p.field("dspGraphs").field(clip.s("graph"))
     let node = graph.field("nodes").field(clip.s("root"))
     let args = node.field("parameters")
@@ -196,6 +196,15 @@ priv fn prepare_clip(p: J, item: Clip, rate: u64, mut bank: Bank, mut cache: Cac
         key = object([("buffer",canonical(args))])
     }
     let slot = bank.find(key)?
+    // A native-rate slice needs neither a transform nor a cache entry
+    // in the live player. The graph supplies silence after the selection.
+    if interactive && bank.samples[slot].rate == rate && config.f("rate") == 1.0 &&
+        !config.field("reverse").flag() && !config.field("stretch").flag() &&
+        config.f("transpose") == 0.0 && config.f("fadeInMs") == 0.0 && config.f("fadeOutMs") == 0.0 {
+        let (offset,end) = clip_selection(bank.samples[slot],config)?
+        bank.windows.insert(name,SampleWindow { slot,offset,frames:std.num.min(end-offset,item.original) })
+        return
+    }
     let audio = cached_clip(bank.samples[slot],config,item.original,rate,mut cache)?
     let _ = bank.store(name,move audio)
 }

@@ -171,14 +171,22 @@ priv fn prepare_frozen(p: J, spec: J, rate: u64, seed: i64, mut bank: Bank, mut 
 
 priv fn prepare_buffer(p: J, spec: J, rate: u64, voice: bool, mut bank: Bank, mut cache: Cache)
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
-    let name = if voice { object([("buffer",canonical(spec))]) } else { canonical(spec) }
+    let graph_key = canonical(spec)
+    let source_key = object([("buffer",graph_key.clone())])
+    let name = if voice { source_key.clone() } else { graph_key.clone() }
     if bank.slots.lookup(name) is .Some(_) { return }
     let a = p.field("assets").field(spec.s("logicalName"))
     let audio = load_asset(a,mut cache)?
     transforms(mut audio,spec.field("transforms"))?
     if source_kind(p) == "buffer" { bank.duration = audio.frames().to_f64() / audio.rate.to_f64() }
-    if !voice && audio.rate != rate { audio = resample(audio,rate)? }
-    let _ = bank.store(name,move audio)
+    let native = audio.rate == rate
+    if !voice && !native { audio = resample(audio,rate)? }
+    let index = bank.store(name,move audio)
+    // Graph players resample on load. The clip/voice source is identical
+    // when the original rate matches, so keep only one decoded allocation.
+    if native {
+        bank.slots.insert(if voice { graph_key } else { source_key },index)
+    }
 }
 
 priv fn prepare_inputs(p: J, g: J, target: str, rate: u64, seed: i64, mut bank: Bank, mut cache: Cache)

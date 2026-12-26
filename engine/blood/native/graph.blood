@@ -4,7 +4,11 @@ pub const BLOCK: u64 = 512
 
 // Owned, decoded sample buffers. Compiled graph nodes retain only indices.
 // This keeps asset lookup and parsing out of the processing loop.
+@derive(Copy)
+pub struct SampleWindow { slot: u64, offset: u64, frames: u64 }
+
 pub struct Bank {
+    windows: Map<str,SampleWindow> = Map.new(),
     duration: f64 = 0.0, slots: Map<str, u64> = Map.new(), samples: Vec<Pcm> = [],
     rates: Map<str,u64> = Map.new(), tables: Vec<SincTable> = [], table_bytes: u64 = 0,
 }
@@ -18,9 +22,15 @@ pub fn Bank.store(mut bank: Bank, key: str, move data: Pcm) -> u64 {
     index
 }
 
+pub fn Bank.player(bank: Bank, key: str) -> Kernel fails { EngineError } {
+    if bank.windows.lookup(key) is .Some(window) { return .Player(window) }
+    let slot = bank.find(key)?
+    .Player(SampleWindow { slot, offset:0, frames:bank.samples[slot].frames() })
+}
+
 @derive(Copy)
 pub enum Kernel {
-    DC(f32), Impulse, Oscillator(u32, u32), Noise(u32), Player(u64),
+    DC(f32), Impulse, Oscillator(u32, u32), Noise(u32), Player(SampleWindow),
     Sum, Multiply, Scalar(f32), Decay(u64, f32), MultiplyControl, Gain, Pan(u32), Filter(u32),
     Delay(f32, bool), Convolve(u64, f32), Shape(Drive), Align,
 }
@@ -151,7 +161,7 @@ priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank) -> Kernel
             n.state = [0.0, 0.0]
             .Delay(p.f("damping").to_f32(), moving)
         },
-        "sample-player" | "materialization-player" => .Player(bank.find(canonical(p))?),
+        "sample-player" | "materialization-player" => bank.player(canonical(p))?,
         "convolve" => {
             let slot = bank.find(canonical(p.field("impulse")))?
             let len = bank.samples[slot].frames()
@@ -250,10 +260,10 @@ priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch
         .Noise(kind) => {
             let _ = noise(kind, mut n.cursor, mut n.state, mut out.left[0..frames], mut out.right[0..frames])
         },
-        .Player(slot) => {
-            let num = std.num.min(frames, bank.samples[slot].frames().saturating_sub(first))
+        .Player(window) => {
+            let num = std.num.min(frames, window.frames.saturating_sub(first))
             if num < frames { out.clear(frames) }
-            out.copy_from(0, bank.samples[slot], first, num)
+            if num != 0 { out.copy_from(0, bank.samples[window.slot], window.offset + first, num) }
         },
         .Sum => {
             out.clear(count)

@@ -117,7 +117,7 @@ priv fn live_reset(p: J, r: Request, mut plan: RenderPlan, bank: Bank, anchor: u
         let definition = p.field("clips").field(clip.name)
         let g = p.field("dspGraphs").field(definition.s("graph"))
         let graph = compile_graph(g,definition.s("root"),ctx,bank,clip.end-clip.start)?
-        if !definition.field("adaptation").empty() { graph.nodes[0].op = .Player(bank.find(clip_key(clip.name,clip.original))?) }
+        if !definition.field("adaptation").empty() { graph.nodes[0].op = bank.player(clip_key(clip.name,clip.original))? }
         graph.cursor = std.num.min(local.saturating_sub(clip.start),clip.end-clip.start)
         plan.clips[i] = move graph
     }
