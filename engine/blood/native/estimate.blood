@@ -1,0 +1,74 @@
+namespace audiocode
+
+// Planning a render must never synthesize a frozen instrument, pitch a
+// sample or stretch a clip. Only a buffer's duration and an impulse's
+// support need actual audio before looking up the target in the cache.
+priv fn timing_inputs(p: J, r: Request, mut cache: Cache) -> Bank
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let bank = Bank { planning_only:true }
+    let graphs = p.field("dspGraphs")
+    for id in graphs.keys() {
+        let nodes = graphs.field(id).field("nodes")
+        for key in nodes.keys() {
+            let node = nodes.field(key)
+            let spec = node.field("parameters")
+            if node.s("type") == "sample-player" && source_kind(p) == "buffer" {
+                prepare_buffer(p,spec,r.rate,false,mut bank,mut cache)?
+            }
+            if node.s("type") == "convolve" {
+                prepare_buffer(p,spec.field("impulse"),r.rate,false,mut bank,mut cache)?
+            }
+        }
+    }
+    bank
+}
+
+priv fn inspect_sample(p: J, name: str, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let asset = p.field("assets").field(name)
+    let key = "decoded-asset:${asset_hash(asset)}"
+    for hit in cache.hits { if hit == key { return } }
+    for miss in cache.misses { if miss == key { return } }
+    let _ = load_asset(asset,mut cache)?
+}
+
+priv fn inspect_frozen(p: J, record: J, r: Request, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let s = frozen_info(p,record,r.rate,r.seed,cache.profile_hash)?
+    let path = "${cache.dir}/materializations/${hex_hash(s.hash)}"
+    let hit = exists(path) && (try { read_frozen(s,path)? }) is .Ok(_)
+    cache.record("materialization:${s.hash}",hit)
+    if !hit {
+        let deps = Dependencies {}
+        dependency_graph(p,record.s("id"),mut deps)?
+        for name in p.field("assets").keys() {
+            if deps.names.contains(name) { inspect_sample(p,name,mut cache)? }
+        }
+    }
+}
+
+// Estimate v1 counts graph dependencies, including a frozen subtree's
+// source assets on a miss. Runtime-selected voice samples and adaptation
+// workspaces are outside this public cost model.
+priv fn inspect_dependencies(p: J, r: Request, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let records = p.field("materializations")
+    if records.len() == 0 && p.field("assets").len() == 0 { return }
+    let frozen: Set<str> = Set.new()
+    for id in records.keys() { let _ = frozen.insert(records.field(id).s("graph")) }
+    let graphs = p.field("dspGraphs")
+    for id in graphs.keys() {
+        if frozen.contains(id) { continue }
+        let nodes = graphs.field(id).field("nodes")
+        for key in nodes.keys() {
+            let node = nodes.field(key)
+            let spec = node.field("parameters")
+            match node.s("type") {
+                "sample-player" => inspect_sample(p,spec.s("logicalName"),mut cache)?,
+                "convolve" => inspect_sample(p,spec.field("impulse").s("logicalName"),mut cache)?,
+                "materialization-player" => inspect_frozen(p,records.field(spec.s("materialization")),r,mut cache)?,
+                _ => {},
+            }
+        }
+    }
+}

@@ -116,7 +116,10 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Ban
             .Ok(result) => {
                 if restore_taps(r,mut result,mut cache)? {
                     cache.record(key,true)
-                    if cache.readonly { return estimate(p,r,cache,true,r.addresses.len())? }
+                    if cache.readonly {
+                        if cache.playback_estimate && p.field("clips").len() != 0 { inspect_dependencies(p,r,mut cache)? }
+                        return estimate(p,r,cache,true,r.addresses.len())?
+                    }
                     return commit_render(p,r,mut cache,mut result,dir,true,source,mut audit)?
                 }
             },
@@ -129,6 +132,7 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Ban
             let t = tap_info(r,i,cache.profile_hash,hash)
             cache.record(t.key,false)
         }
+        inspect_dependencies(p,r,mut cache)?
         return estimate(p,r,cache,false,r.addresses.len())?
     }
     audit.begin_dsp()
@@ -163,6 +167,7 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
     let artifact = c.dir("--artifact-root")?
     let r = request(p, o, c.arg("--target")?, digest(canonical(p)))?
     let cache = cache_at(artifact, engine_profile(build_digest()?), c.cmd != "render")
+    cache.playback_estimate = c.cmd == "dev-prepare"
     if !cache.readonly { cache.budget = render_budget()? }
     admit_clips(p,r.rate)?
     // A non-buffer duration is already known. Reject a bad range before
@@ -172,9 +177,9 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
         let duration = project_duration(p,r.hz(),0)?
         resolve_range(mut r,p,o.field("range"),duration)?
     }
-    let bank = prepare_bank(p,r,mut cache)?
+    let bank = if cache.readonly { timing_inputs(p,r,mut cache)? } else { prepare_bank(p,r,mut cache)? }
     if buffer { resolve_range(mut r,p,o.field("range"),bank.duration)? }
-    prepare_clips(p,r.rate,mut bank,mut cache)?
+    if !cache.readonly { prepare_clips(p,r.rate,mut bank,mut cache)? }
     let source = prepare_render(p, mut r, bank)?
     audit.global = source.mix.result.global
     let tail = source.mix.result.tail

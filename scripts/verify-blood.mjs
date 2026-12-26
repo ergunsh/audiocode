@@ -2,7 +2,7 @@
 // artifact trees so one engine can never satisfy a query from the other's cache.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scratchDirectory } from '../verification/support/workspace.mjs';
@@ -69,7 +69,7 @@ function audio(side, root, result) {
 }
 
 const rejectedProjects = verifyErrors(invoke, scratch.path);
-const totals = { rejectedProjects, projects: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
+const totals = { rejectedProjects, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
 for (const path of fixturePaths) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
@@ -83,10 +83,19 @@ for (const path of fixturePaths) {
     const opts = join(workspace.path, 'options.json');
     writeFileSync(opts, JSON.stringify(options));
     const roots = {};
-    const render = side => invoke(side, ['render', '--ir', path, '--target', ir.roots.master,
+    const render = (side, command = 'render') => invoke(side, [command, '--ir', path, '--target', ir.roots.master,
       '--project-root', process.cwd(), '--artifact-root', roots[side], '--options', opts]);
     for (const side of ['rust', 'blood']) mkdirSync(roots[side] = join(workspace.path, side));
+    const verifyEstimate = () => {
+      const expected = render('rust', 'estimate');
+      const actual = render('blood', 'estimate');
+      if (expected.error) assert.equal(actual.error?.code, expected.error.code);
+      else assert.deepEqual(actual, expected, 'Estimate mismatch');
+    };
     try {
+      verifyEstimate();
+      for (const root of Object.values(roots)) assert.deepEqual(readdirSync(root), [], 'Estimate wrote cache files');
+      totals.coldEstimates++;
       const expected = render('rust');
       const actual = render('blood');
       if (expected.error) {
@@ -109,6 +118,8 @@ for (const path of fixturePaths) {
       assert.deepEqual(audio('blood', roots.blood, actual), reference);
       totals.taps += reference.taps.length;
       totals.renders++;
+      verifyEstimate();
+      totals.warmEstimates++;
       if (options === instructions) {
         for (const [side, first] of [['rust', expected], ['blood', actual]]) {
           const hit = render(side);

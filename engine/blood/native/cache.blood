@@ -13,6 +13,7 @@ priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { EngineError } {
 }
 
 pub struct Cache {
+    playback_estimate: bool = false,
     root: str, dir: str, profile: str, profile_hash: str, readonly: bool, budget: u64 = 536870912,
     hits: Vec<str> = [], misses: Vec<str> = [], warnings: Vec<str> = [],
 }

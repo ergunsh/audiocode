@@ -3,12 +3,13 @@ namespace audiocode
 // A materialized subtree has its own seed, finite excitation window and tail.
 // The descriptor binds the complete dependency closure without rendering it.
 pub struct Dependencies {
-    assets: Vec<str> = [], graphs: Vec<(str,str)> = [],
+    assets: Vec<str> = [], names: Set<str> = Set.new(), graphs: Vec<(str,str)> = [],
     seen: Set<str> = Set.new(), active: Set<str> = Set.new(),
 }
 priv fn dependency_asset(p: J, reference: J, mut d: Dependencies) fails { EngineError } {
     let a = p.field("assets").field(reference.s("logicalName"))
     if !a.object() { fail error("MISSING_SAMPLE","unknown source in materialization") }
+    let _ = d.names.insert(reference.s("logicalName"))
     let hash = a.s("pcmHash")
     if d.seen.insert(hash.clone()) { d.assets.push(hash) }
 }

@@ -70,5 +70,18 @@ export function verifyErrors(invoke, directory) {
   chord('unsupported steal mode', 'INVALID_INSTRUMENT', (_, p) => p.instruments.synth.steal = 'bad');
   chord('invalid voice capacity', 'INVALID_INSTRUMENT', (_, p) => p.instruments.synth.maxVoices = 0);
   chord('forged release tail', 'INVALID_IR', (_, p) => p.standalone.playable.tailSeconds += 1);
+  const frozen = (name, code, change) => rejects(name, 'materialization-project', code,
+    p => change(Object.values(p.materializations)[0]));
+  frozen('altered excitation window', 'INVALID_IR', m => m.durationMs = 100);
+  frozen('invalid seed', 'INVALID_UNIT_VALUE', m => m.seed = 'random');
+  frozen('missing source graph', 'INVALID_IR', m => m.graph = 'missing');
+  frozen('unexpected pitch', 'INVALID_IR', m => m.noteHz = 440);
+  frozen('negative frozen tail', 'INVALID_UNIT_VALUE', m => m.tailMs = -1);
+  const instrument = (name, code, change) => rejects(name, 'instrument-materialization-project', code,
+    p => change(Object.values(p.materializations)[0]));
+  instrument('negative frozen pitch', 'INVALID_PITCH', m => m.noteHz = -1);
+  instrument('excessive frozen velocity', 'INVALID_UNIT_VALUE', m => m.velocity = 1.125);
+  instrument('unbound oscillator pitch', 'UNBOUND_RELATIVE_CONTROL', m => m.noteHz = null);
+  instrument('missing frozen instrument', 'INVALID_IR', m => m.instrument = 'missing');
   return tested;
 }
