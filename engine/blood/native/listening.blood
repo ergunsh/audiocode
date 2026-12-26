@@ -1,0 +1,255 @@
+namespace audiocode
+
+@derive(Copy)
+pub struct Ramp { initial: f32 = 1.0, goal: f32 = 1.0, start: u64 = 0, end: u64 = 0 }
+
+pub fn Ramp.at(x: Ramp, frame: u64) -> f32 {
+    if frame >= x.end { return x.goal }
+    let amount = frame.saturating_sub(x.start).to_f32() / (x.end - x.start).to_f32()
+    x.initial + (x.goal - x.initial) * amount
+}
+pub fn Ramp.toward(x: Ramp, goal: f32, frame: u64, length: u64) -> Ramp {
+    if length == 0 { return Ramp { initial:goal,goal } }
+    if goal == x.goal { return x }
+    Ramp { initial:x.at(frame),goal,start:frame,end:frame+length }
+}
+pub fn Ramp.apply(x: Ramp, mut out: Pcm, first: u64) {
+    if x.goal == 1.0 && (x.initial == 1.0 || first >= x.end) { return }
+    for i in 0..out.frames() {
+        let factor = x.at(first+i)
+        out.left[i] *= factor
+        out.right[i] *= factor
+    }
+}
+
+@derive(Copy)
+pub struct Adjustment { db: f64 = 0.0, mute: bool = false, solo: bool = false }
+pub fn Adjustment.neutral(x: Adjustment) -> bool { x.db == 0.0 && !x.mute && !x.solo }
+pub struct ListenRow {
+    kind: str, id: str, key: str, value: Adjustment = Adjustment {},
+    trim: Ramp = Ramp {}, selection: Ramp = Ramp {}, edges: Vec<Ramp> = [], peaks: Vec<f32>,
+}
+pub struct Listening {
+    rows: Vec<ListenRow> = [], indices: Map<str,u64> = Map.new(), order: Vec<u64> = [],
+    graph: str = "null", step: u64, start: u64 = 0, bins: u64, sources: u64 = 0,
+    generation: u64 = 0, hash: str = "", adjustments: str = "[]",
+}
+
+pub fn Listening.add_row(mut x: Listening, kind: str, id: str, edges: u64) {
+    let key = "$kind:$id"
+    if x.indices.lookup(key) is .Some(_) { return }
+    let index = x.rows.len()
+    x.indices.insert(key.clone(),index)
+    if kind == "bus" { x.indices.insert("pre:$id",index); x.indices.insert("post:$id",index) }
+    if kind == "graph" { x.indices.insert("sum",index) }
+    x.rows.push(ListenRow { kind:kind.clone(),id:id.clone(),key,
+        edges:Vec.filled<Ramp>(edges,Ramp {}),peaks:Vec.filled<f32>(x.bins,0.0) })
+}
+
+pub fn Listening.identify(mut x: Listening, hash: str) {
+    let records: Vec<str> = []
+    for i in x.order {
+        let row = x.rows[i]
+        let v = row.value
+        if v.neutral() { continue }
+        records.push(object([("id",quote(row.id)),("kind",quote(row.kind)),("mute","${v.mute}"),
+            ("solo","${v.solo}"),("trimDb",num(v.db))]))
+    }
+    x.adjustments = array(records)
+    x.hash = digest(object([("adjustments",x.adjustments.clone()),("kind",quote("audition-mix")),
+        ("projectHash",quote(hash)),("version",quote("1"))]))
+}
+pub fn Listening.state(x: Listening) -> str {
+    object([("generation","${x.generation}"),("hash",quote(x.hash)),("adjustments",x.adjustments.clone()),
+        ("graphIdentity",x.graph.clone())])
+}
+priv fn listening(p: J, r: Request, plan: RenderPlan) -> Listening fails { EngineError } {
+    let step = r.rate / 50
+    let x = Listening { step,bins:(r.rate / 10 + r.latency + step-1)/step + 1 }
+    if x.bins > 65536 { fail limit("lookahead exceeds the live meter window") }
+    if !timeline(p) {
+        let g = p.field("dspGraphs").field(r.graph_id)
+        let names: Vec<str> = []
+        for id in g.field("aliases").keys() {
+            if g.field("aliases").s(id) == g.s("root") { names.push(quote(id)) }
+        }
+        let identity = if names.is_empty() { object([("generatedRoot",quote(g.s("root")))]) }
+            else { object([("authoredRoots",array(names))]) }
+        x.graph = quote(digest(identity))
+        x.add_row("graph",r.graph_id,0)
+    }
+    for part in plan.performance.parts { x.add_row("pattern",part.id,0) }
+    for clip in plan.layout.clips { x.add_row("clip",clip.name,0) }
+    x.sources = x.rows.len()
+    for bus in plan.mix.steps { x.add_row("bus",bus.id,bus.inputs.len()) }
+    let sorted: Vec<(str,u64)> = []
+    for i in 0..x.rows.len() {
+        let row = x.rows[i]
+        let kind = match row.kind { "bus" => "0", "pattern" => "1", "clip" => "2", _ => "3" }
+        sorted.push(("$kind${row.id}",i))
+    }
+    sorted.sort_by(|a:(str,u64),b:(str,u64)| -> std.Ordering { a.0.cmp(b.0) })
+    for entry in sorted { x.order.push(entry.1) }
+    x.identify(r.project_hash)
+    x
+}
+
+pub fn Listening.record(mut x: Listening, index: u64, audio: Pcm, first: u64, latency: u64) {
+    let at = (x.start+latency).saturating_sub(first)
+    let solo = x.rows[index].selection
+    while at < audio.frames() {
+        let frame = first + at - latency
+        let bin = frame/x.step - x.start/x.step
+        let end = std.num.min(audio.frames(),at+x.step-frame%x.step)
+        let peak = x.rows[index].peaks[bin]
+        for j in at..end {
+            let sample = std.num.max(audio.left[j].abs(),audio.right[j].abs())
+            peak = std.num.max(peak,sample * solo.at(first+j))
+        }
+        x.rows[index].peaks[bin] = peak
+        at = end
+    }
+}
+pub fn Listening.peaks(mut x: Listening, end: u64) -> str needs { Libm } {
+    let count = (end+x.step-1)/x.step-x.start/x.step
+    let completed = end/x.step-x.start/x.step
+    let measured: Vec<(i64,str)> = []
+    for i in x.order {
+        let bins = x.rows[i].peaks
+        let audible = false
+        for j in 0..count { if bins[j] > 0.001 { audible = true } }
+        if audible {
+            let values: Vec<str> = []
+            let highest: i64 = -60
+            for j in 0..count {
+                let db: i64 = if bins[j] <= 0.001 { -60 } else {
+                    (20.0f32 * Libm.log10(bins[j].to_f64()).to_f32()).round().to_i64()
+                }
+                values.push("$db")
+                highest = std.num.max(highest,db)
+            }
+            measured.push((highest,array([quote(x.rows[i].kind),quote(x.rows[i].id),array(values)])))
+        }
+        for j in 0..x.bins {
+            let value = if j+completed < x.bins { x.rows[i].peaks[j+completed] } else { 0.0 }
+            x.rows[i].peaks[j] = value
+        }
+    }
+    x.start = end
+    if measured.len() > 256 {
+        measured.sort_by(|a:(i64,str),b:(i64,str)| -> std.Ordering { b.0.cmp(a.0) })
+    }
+    let rows: Vec<str> = []
+    for i in 0..std.num.min(256,measured.len()) { rows.push(measured[i].1.clone()) }
+    array(rows)
+}
+
+// Edges are in topological order, including sidechain dependencies. Selecting
+// a return includes all its ancestors. A detector used by an audible bus
+// still runs even when its own output is excluded from the selected mix.
+pub fn Listening.select(mut x: Listening, mix: Mixer, frame: u64, length: u64) {
+    let count = x.rows.len()
+    let full = Vec.filled<bool>(count,false)
+    let down = Vec.filled<bool>(count,false)
+    let any = false
+    for i in 0..count {
+        let solo = x.rows[i].value.solo
+        full[i] = solo
+        down[i] = solo
+        any = any || solo
+    }
+    let at = count
+    while at > x.sources {
+        at -= 1
+        if !full[at] { continue }
+        for name in mix.steps[at-x.sources].inputs {
+            if name == "sum" { for j in 0..x.sources { full[j] = true } }
+            else if x.indices.lookup(name) is .Some(j) { full[j] = true }
+        }
+    }
+    for i in x.sources..count {
+        for name in mix.steps[i-x.sources].inputs {
+            if name == "sum" { for j in 0..x.sources { if down[j] { down[i] = true } } }
+            else if x.indices.lookup(name) is .Some(j) { if down[j] { down[i] = true } }
+        }
+    }
+    let needed = Vec.filled<bool>(count,false)
+    for i in 0..count { needed[i] = !any || full[i] || down[i] }
+    for i in 0..x.sources {
+        let goal = if needed[i] { 1.0f32 } else { 0.0f32 }
+        x.rows[i].selection = x.rows[i].selection.toward(goal,frame,length)
+    }
+    at = count
+    while at > x.sources {
+        at -= 1
+        let route = mix.steps[at-x.sources]
+        let inherit = !any || full[at] || (needed[at] && !down[at])
+        for i in 0..route.inputs.len() {
+            let name = route.inputs[i]
+            let active = inherit || name == "sum"
+            if x.indices.lookup(name) is .Some(j) {
+                active = active || down[j]
+                if needed[at] && active { needed[j] = true }
+            }
+            let goal = if active { 1.0f32 } else { 0.0f32 }
+            x.rows[at].edges[i] = x.rows[at].edges[i].toward(goal,frame,length)
+        }
+        if needed[at] {
+            for name in route.detector { if x.indices.lookup(name) is .Some(j) { needed[j] = true } }
+        }
+    }
+}
+pub fn Listening.settle(mut x: Listening, anchor: u64, target: u64) {
+    x.start = std.num.max(anchor,target-target%x.step)
+    for i in 0..x.rows.len() {
+        x.rows[i].peaks = Vec.filled<f32>(x.bins,0.0)
+        x.rows[i].trim.end = 0
+        x.rows[i].selection.end = 0
+        for j in 0..x.rows[i].edges.len() { x.rows[i].edges[j].end = 0 }
+    }
+}
+
+priv fn invalid_mix() -> EngineError { error("INVALID_MIX","invalid temporary listening adjustment") }
+pub fn Listening.configure(mut x: Listening, mix: Mixer, hash: str, generation: u64, adjustments: J, identity: str,
+                           restore: bool, frame: u64, length: u64) -> str needs { Libm } fails { EngineError } {
+    if generation == 0 || generation > 9007199254740991 || !adjustments.array() || adjustments.len() > 64 { fail invalid_mix() }
+    let changes = Vec.filled<Adjustment>(x.rows.len(),Adjustment {})
+    let seen: Set<str> = Set.new()
+    let removed: Vec<str> = []
+    for item in adjustments.items() {
+        expect_fields(item,["kind","id","trimDb","mute","solo"],"INVALID_MIX")?
+        let kind = item.s("kind")
+        let id = item.s("id")
+        public_id(id) catch { _ => fail invalid_mix() }
+        let key = "$kind:$id"
+        if !seen.insert(key.clone()) || (kind != "bus" && kind != "pattern" && kind != "clip" && kind != "graph") { fail invalid_mix() }
+        if !item.field("trimDb").number() || !item.field("mute").boolean() || (!item.field("solo").missing() && !item.field("solo").boolean()) {
+            fail invalid_mix()
+        }
+        let change = Adjustment { db:item.f("trimDb"),mute:item.field("mute").flag(),solo:item.field("solo").flag() }
+        if !change.db.is_finite() || change.db < -24.0 || change.db > 12.0 || (restore && change.neutral()) { fail invalid_mix() }
+        let i = x.indices.get(key) ?? x.rows.len()
+        if i >= x.rows.len() || (restore && kind == "graph" && x.graph != identity) {
+            if !restore { fail error("UNKNOWN_MIX_TARGET","target is absent from the prepared native route") }
+            let reason = if i >= x.rows.len() { "missing" } else { "incompatible" }
+            removed.push(object([("kind",quote(kind)),("id",quote(id)),("reason",quote(reason))]))
+        } else { changes[i] = change }
+    }
+    // Commit the validated snapshot together. A failed command leaves every
+    // ramp and the generation of the active owner untouched.
+    let gains: Vec<Ramp> = []
+    let retained: u64 = 0
+    for i in 0..x.rows.len() {
+        let v = changes[i]
+        let goal = if v.mute { 0.0f32 } else if v.db == 0.0 { 1.0f32 } else { Libm.powf(10.0,v.db.to_f32()/20.0) }
+        let gain = x.rows[i].trim.toward(goal,frame,length)
+        if i < x.sources && (gain.goal != 1.0 || gain.at(frame) != 1.0) { retained += 1 }
+        gains.push(gain)
+    }
+    if retained > 128 { fail limit("source transitions exceed 128 targets") }
+    for i in 0..x.rows.len() { x.rows[i].value = changes[i]; x.rows[i].trim = gains[i] }
+    x.generation = generation
+    x.identify(hash)
+    x.select(mix,frame,length)
+    array(removed)
+}

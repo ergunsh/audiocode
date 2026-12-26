@@ -1,0 +1,173 @@
+namespace audiocode
+
+pub struct Packet { header: str, payload: Vec<u8> = [] }
+
+priv fn session_frame_error() -> EngineError { error("INVALID_SESSION_FRAME","invalid native session frame") }
+priv fn wire_read(length: u64, eof: bool) -> Vec<u8> needs { std.sys.Stdio } fails { EngineError } {
+    let b = std.bytes.Bytes.with_capacity(length)
+    while b.len() < length {
+        let remain = length-b.len()
+        let count = std.sys.Stdio.read_in_max(mut b,remain) catch { _ => fail session_frame_error() }
+        if count == 0 {
+            if eof && b.len() == 0 { return [] }
+            fail session_frame_error()
+        }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+priv fn wire_command() -> Vec<u8> needs { std.sys.Stdio } fails { EngineError } {
+    let length = wire_read(4,true)?
+    if length.len() == 0 { return [] }
+    let size = std.bytes.load_u32_be(length,0).to_u64()
+    if size == 0 || size > 65536 { fail limit("session header exceeds 64 KiB") }
+    let frame = wire_read(size,false)?
+    let payload = wire_read(4,false)?
+    if std.bytes.load_u32_be(payload,0) != 0 { fail session_frame_error() }
+    frame
+}
+priv fn wire_write(packet: Packet) needs { std.sys.Stdio } fails { EngineError } {
+    if packet.header.len() == 0 || packet.header.len() > 65536 || packet.payload.len() > MIB {
+        fail limit("session response exceeds frame bounds")
+    }
+    let b = std.bytes.Bytes.with_capacity(packet.header.len()+packet.payload.len()+8)
+    b.push_u32_be(packet.header.len().to_u32())
+    b.push_str(packet.header)
+    b.push_u32_be(packet.payload.len().to_u32())
+    b.push_bytes(packet.payload)
+    std.sys.Stdio.write_out(b.view_of()) catch { _ => fail session_frame_error() }
+}
+priv fn wire_error(e: EngineError) -> str {
+    object([("code",quote(e.code)),("message",quote(e.message)),("details",e.details.clone())])
+}
+priv fn session_error(id: str, e: EngineError) -> Packet {
+    Packet { header:object([("ok","false"),("protocol",quote(LIVE_PROTOCOL)),("type",quote("error")),
+        ("requestId",quote(id)),("error",wire_error(e))]) }
+}
+priv fn reply(id: str, kind: str, pairs: [(str,str)]) -> Packet {
+    let fields: Vec<(str,str)> = [("ok","true"),("protocol",quote(LIVE_PROTOCOL)),("type",quote(kind)),("requestId",quote(id))]
+    for pair in pairs { fields.push((pair.0.clone(),pair.1.clone())) }
+    Packet { header:object(fields) }
+}
+priv fn auditing() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("AUDIOCODE_EXECUTION_AUDIT") is .Some(v) { return v == "1" }
+    false
+}
+pub fn Session.audio_packet(mut s: Session, p: J, id: str, start: u64, end: u64)
+    -> Packet needs { std.sys.Clock, std.sys.Env, Libm } fails { EngineError } {
+    if start != s.live.cursor { fail error("SESSION_DISCONTINUITY","advance must start at the playback cursor") }
+    if end <= start || end > s.request.stop() || end-start > s.max_advance(start) { fail bad_range() }
+    let started = std.sys.Clock.now()
+    let w = LiveWork {}
+    let audio = s.live.advance(p,s.request,mut s.plan,s.bank,end,true,mut w)?
+    let encoding_start = std.sys.Clock.now()
+    let wave = audio.wav("wav-f32")?
+    let audit = "null"
+    if auditing() {
+        let times = object([("advance",num(elapsed_ms(started))),("encoding",num(elapsed_ms(encoding_start)))])
+        let counters = object([("peakPlayableVoices","${w.playable_peak}"),("peakGhostVoices","${w.ghost_peak}"),("scopeMs",times)])
+        audit = object([("version",quote("execution-audit-v1")),("peakRssBytes","null"),("work",counters)])
+    }
+    let work = object([("sourceFrames","${w.source}"),("timelineFrames","${w.timeline}"),("clipFrames","${w.clips}"),
+        ("limiterFrames","${w.limiters}"),("limiterRetainedFrames","${w.limiter_retained}"),("effectFrames","${w.effects}"),
+        ("effectRetainedFrames","${w.retained}"),("effectStateBytesBound","${s.live.mixer.state}")])
+    let fields = s.common()
+    let more: Vec<(str,str)> = [("startFrame","$start"),("endFrame","$end"),("frames","${end-start}"),
+        ("processedFromFrame","$start"),("processedToFrame","$end"),("payloadBytes","${wave.len()}"),
+        ("encoding",quote("wav-f32")),("contentHash",quote(digest(wave))),("work",work),("executionAudit",audit),
+        ("channelPeaks",s.live.listening.peaks(end))]
+    for item in more { fields.push((item.0.clone(),item.1.clone())) }
+    let packet = reply(id,"audio-ready",fields)
+    packet.payload = move wave
+    packet
+}
+pub fn Session.adjust(mut s: Session, q: J, restore: bool) -> str needs { Libm } fails { EngineError } {
+    let generation = q.field("generation").uint()
+    let previous = s.live.listening.generation
+    let frame = s.live.processing
+    if q.s("projectHash") != s.request.project_hash || (restore && (previous != 0 || frame > 0)) ||
+        (!restore && q.field("expectedGeneration").uint() != previous) {
+        fail error("STALE_MIX","temporary mix owner or generation is stale")
+    }
+    if !restore && generation != previous+1 { fail invalid_mix() }
+    let length = if frame == 0 { 0 } else { (s.request.rate*3+999)/1000 }
+    let removed = s.live.listening.configure(s.plan.mix,s.request.project_hash,generation,q.field("adjustments"),
+        q.field("graphIdentity").raw(),restore,frame,length)?
+    s.live.take = digest("interactive-mix-take:${s.live.take}:${s.live.listening.hash}:$generation:$frame:${s.live.cursor}")
+    object([("projectHash",quote(s.request.project_hash)),("mixHash",quote(s.live.listening.hash)),("mixGeneration","$generation"),
+        ("applicationFrame","${s.live.cursor}"),("processingFrame","$frame"),("transitionFrames","$length"),
+        ("downstreamLatencyFrames","${s.request.latency}"),("takeId",quote(s.live.take)),("mixState",s.live.listening.state()),
+        ("removedMixTargets",removed)])
+}
+
+priv fn wire_index(q: J, name: str) -> u64 fails { EngineError } {
+    let v = q.field(name)
+    if !v.number() || v.num() < 0.0 || v.num() > 9007199254740991.0 || v.uint().to_f64() != v.num() { fail session_frame_error() }
+    v.uint()
+}
+
+pub fn Session.handle(mut s: Session, p: J, q: J) -> Packet needs { std.sys.Env, std.sys.Clock, Libm } fails { EngineError } {
+    if q.s("protocol") != LIVE_PROTOCOL { fail error("INVALID_SESSION_PROTOCOL","native session protocol mismatch") }
+    let id = q.s("requestId")
+    let cursor = s.live.cursor
+    match q.s("type") {
+        "advance" => s.audio_packet(p,id,wire_index(q,"startFrame")?,wire_index(q,"endFrame")?)?,
+        "normalize-range" => {
+            let a = q.f("startSeconds")
+            let b = q.f("endSeconds")
+            if !q.field("startSeconds").number() || !q.field("endSeconds").number() || a < 0.0 || b <= a ||
+                !a.is_finite() || !b.is_finite() || b > 3601.0 { fail bad_range() }
+            let start = round_even(a*s.request.hz()).to_u64()
+            let end = round_even(b*s.request.hz()).to_u64()
+            if end <= start || end > s.request.stop() || end-start > s.max_advance(start) { fail bad_range() }
+            reply(id,"range-normalized",[("startFrame","$start"),("endFrame","$end"),("frames","${end-start}"),
+                ("sampleRate","${s.request.rate}"),("durationFrames","${s.request.stop()}"),("cursorFrame","$cursor")])
+        },
+        "seek" => {
+            let target = wire_index(q,"targetFrame")?
+            s.live.seek(p,s.request,mut s.plan,s.bank,target,s.request.rate/4)?
+            reply(id,"seeked",[("takeId",quote(s.live.take)),("transportPolicy",quote(LIVE_POLICY)),
+                ("initialization",s.live.initialization.clone()),("targetFrame","$target"),("cursorFrame","$target")])
+        },
+        "apply-mix" => reply(id,"mix-applied",[("applied",s.adjust(q,false)?)]),
+        "restore-mix" => reply(id,"mix-restored",[("applied",s.adjust(q,true)?)]),
+        "cancel" => reply(id,"cancelled",[("cursorFrame","$cursor"),("targetRequestId",quote(q.s("targetRequestId")))]),
+        "close" => reply(id,"closed",[("cursorFrame","$cursor")]),
+        _ => fail session_frame_error(),
+    }
+}
+
+priv fn session_budget(c: Command) -> u64 fails { EngineError } {
+    if c.arg("--playback-mode")? != "interactive" { fail error("INVALID_PLAYBACK_MODE","native sessions require interactive playback") }
+    if c.arg("--playback-profile")? != LIVE_PROFILE { fail error("INVALID_PLAYBACK_PROFILE","incompatible playback profile") }
+    let raw = c.args.get("--resource-budget-bytes") ?? "268435456"
+    let budget = std.num.parse_u64(raw) ?? 0
+    if budget == 0 || budget > 1024*MIB { fail error("INVALID_COMMAND","playback budget must be positive and at most 1 GiB") }
+    let _ = c.dir("--project-root")?
+    budget
+}
+
+priv fn session_loop(c: Command)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    let profile = engine_profile(build_digest()?)
+    let budget = session_budget(c) catch { e => { wire_write(session_error("",e))?; return } }
+    let session = session_open(c.arg("--ir")?,c.arg("--options")?,c.arg("--target")?,c.dir("--artifact-root")?,profile,budget,0) catch { e => { wire_write(session_error("",e))?; return } }
+    let project = std.json.Doc.new()
+    project.parse_bytes_into(session.ir) catch { _ => fail invalid("invalid project") }
+    wire_write(Packet { header:session.opened(0) })?
+    loop {
+        let bytes = wire_command() catch { e => { wire_write(session_error("",e))?; return } }
+        if bytes.is_empty() { break }
+        if serve_command(mut session,root(project),bytes)? { break }
+    }
+}
+
+priv fn serve_command(mut session: Session, p: J, bytes: [u8]) -> bool
+    needs { std.sys.Stdio,std.sys.Clock,std.sys.Env,Libm } fails { EngineError } {
+    let doc = std.json.Doc.new()
+    doc.parse_bytes_into(bytes) catch { _ => fail session_frame_error() }
+    let q = root(doc)
+    let packet = session.handle(p,q) catch { e => session_error(q.s("requestId"),e) }
+    wire_write(packet)?
+    if q.s("type") == "close" { return true }
+    false
+}

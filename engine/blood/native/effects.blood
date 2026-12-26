@@ -12,49 +12,58 @@ priv fn truncate_pcm(mut x: Pcm, stop: u64) {
 }
 priv fn distort(mut audio: Pcm, kind: Transfer, mut drive: Param, mut mix: Param, start: u64, end: u64)
     needs { Libm } fails { EngineError } {
+    let fx = distortion(kind)
+    fx.run_distortion(mut audio,mut drive,mut mix,0,start,end)?
+}
+
+pub struct Distortion {
+    dry: Pcm, curves: Vec<Drive>, kernel: Shaper, kind: Transfer, amount:f64 = -1.0, curve:Drive = Drive {},
+}
+priv fn distortion(kind: Transfer) -> Distortion needs { Libm } {
+    Distortion { dry:silence(48000,800),curves:Vec.filled<Drive>(32,Drive {}),kind,
+        kernel:shaper(if kind is .Fold { 512 } else { 32 }) }
+}
+pub fn Distortion.run_distortion(mut s: Distortion, mut audio: Pcm, mut drive: Param, mut mix: Param,
+                                 first: u64, start: u64, end: u64) needs { Libm } fails { EngineError } {
     let n = audio.frames()
-    if start >= n || start >= end { audio.clear(n); return }
+    if start >= first + n || start >= end || first >= end + 800 { audio.clear(n); return }
     let rate = audio.rate.to_f64()
     let last = end - start - 1
-    let stop = std.num.min(n, end + 800)
-    let dry = silence(audio.rate,800)
-    let curves = Vec.filled<Drive>(32,Drive {})
-    let s = shaper(if kind is .Fold { 512 } else { 32 })
-    let at = start
-    let amount = -1.0
-    let curve = Drive {}
-    audio.clear(start)
+    let stop = std.num.min(first + n,end + 800)
+    let at = std.num.max(start,first)
+    audio.clear(at - first)
     while at < stop {
-        let count = std.num.min(32, stop - at)
+        let count = std.num.min(32,stop - at)
         for i in 0..count {
             let frame = at + i
-            let src = std.num.min(end - 1, frame)
-            if frame < end { s.last = Pair { l: audio.left[src].to_f64(), r: audio.right[src].to_f64() } }
-            s.a[i] = s.last
+            let src = frame - first
+            if frame < end { s.kernel.last = Pair { l:audio.left[src].to_f64(),r:audio.right[src].to_f64() } }
+            s.kernel.a[i] = s.kernel.last
             let value = drive.sample(std.num.min(last,frame.saturating_sub(start + 272)),rate)?
-            if amount != value { amount = value; curve = saturation_curve(kind, value) }
-            curves[i] = curve
+            if s.amount != value { s.amount = value; s.curve = saturation_curve(s.kind,value) }
+            s.curves[i] = s.curve
         }
-        s.batch(count, curves)
+        s.kernel.batch(count,s.curves)
         for i in 0..count {
             let frame = at + i
+            let j = frame - first
             let k = frame % 800
-            let l = dry.left[k]
-            let r = dry.right[k]
-            dry.left[k] = audio.left[frame]
-            dry.right[k] = audio.right[frame]
+            let l = s.dry.left[k]
+            let r = s.dry.right[k]
+            s.dry.left[k] = audio.left[j]
+            s.dry.right[k] = audio.right[j]
             if frame < start + 800 {
-                audio.left[frame] = 0.0
-                audio.right[frame] = 0.0
+                audio.left[j] = 0.0
+                audio.right[j] = 0.0
             } else {
-                let w = mix.sample(std.num.min(last, frame - start - 800),rate)?.to_f32()
-                audio.left[frame] = blend(l,s.a[i].l.to_f32(),w)
-                audio.right[frame] = blend(r,s.a[i].r.to_f32(),w)
+                let w = mix.sample(std.num.min(last,frame-start-800),rate)?.to_f32()
+                audio.left[j] = blend(l,s.kernel.a[i].l.to_f32(),w)
+                audio.right[j] = blend(r,s.kernel.a[i].r.to_f32(),w)
             }
         }
         at += count
     }
-    truncate_pcm(mut audio,stop)
+    truncate_pcm(mut audio,stop - first)
 }
 
 // The planner and processor share one definition of effect latency, active

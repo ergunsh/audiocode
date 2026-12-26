@@ -37,6 +37,15 @@ priv fn process_width(mut audio: Pcm, mut amount: Param, split: bool, alpha: f64
 }
 
 priv fn duck(mut program: Pcm, mut detector: Pcm, config: J) needs { Libm } {
+    let state = DuckState {}
+    state.apply(mut program,mut detector,config)
+}
+pub struct DuckState {
+    high_l: FilterMemory = FilterMemory {},high_r: FilterMemory = FilterMemory {},
+    low_l: FilterMemory = FilterMemory {},low_r: FilterMemory = FilterMemory {},
+    level: f64 = 0.0,remaining: u64 = 0,
+}
+pub fn DuckState.apply(mut state: DuckState,mut program: Pcm,mut detector: Pcm,config: J) needs { Libm } {
     let rate = program.rate.to_f64()
     let attack = time_coefficient(config.f("attackMs"), rate)
     let release = time_coefficient(config.f("releaseMs"), rate)
@@ -45,11 +54,11 @@ priv fn duck(mut program: Pcm, mut detector: Pcm, config: J) needs { Libm } {
     let rms = config.s("detector") == "rms"
     let band = config.field("band")
     if !band.empty() {
-        fixed_band(mut detector, eq_fixed(.High, band.f("lowHz"), 0.0, 0.7071067811865476, rate))
-        fixed_band(mut detector, eq_fixed(.Low, band.f("highHz"), 0.0, 0.7071067811865476, rate))
+        filter_block(mut detector,eq_fixed(.High,band.f("lowHz"),0.0,0.7071067811865476,rate),mut state.high_l,mut state.high_r)
+        filter_block(mut detector,eq_fixed(.Low,band.f("highHz"),0.0,0.7071067811865476,rate),mut state.low_l,mut state.low_r)
     }
-    let level: f64 = 0.0
-    let remaining: u64 = 0
+    let level = state.level
+    let remaining = state.remaining
     for i in 0..program.frames() {
         let detected = stereo_level(detector.left[i], detector.right[i], rms)
         if detected >= level {
@@ -61,6 +70,8 @@ priv fn duck(mut program: Pcm, mut detector: Pcm, config: J) needs { Libm } {
         program.left[i] = (program.left[i].to_f64() * factor).to_f32()
         program.right[i] = (program.right[i].to_f64() * factor).to_f32()
     }
+    state.level = level
+    state.remaining = remaining
 }
 
 priv fn gain_reduction(level: f64, threshold: f64, ratio: f64, knee: f64) -> f64 {
@@ -74,33 +85,42 @@ priv fn gain_reduction(level: f64, threshold: f64, ratio: f64, knee: f64) -> f64
 
 priv fn compress(mut audio: Pcm, effect: J, ctx: Binding, upstream: u64, lookahead: u64)
     needs { Libm } fails { EngineError } {
-    let threshold = param(effect.field("threshold"), ctx)?
-    let makeup = param(effect.field("makeup"), ctx)?
-    let ratio = effect.f("ratio")
-    let knee = effect.f("knee")
-    let attack = time_coefficient(effect.f("attack"), ctx.rate)
-    let release = time_coefficient(effect.f("release"), ctx.rate)
-    let rms = effect.s("detector") == "rms"
-    let delay = silence(audio.rate, lookahead)
-    let level: f64 = 0.0
+    let s = compressor(effect,ctx,lookahead)?
+    s.apply(mut audio,0,upstream)?
+}
+pub struct Compressor {
+    threshold: Param, makeup: Param, ratio: f64, knee: f64, attack:f64, release:f64,
+    rms: bool, lookahead: u64, delay:Pcm = Pcm {}, level:f64 = 0.0,
+}
+priv fn compressor(effect: J, ctx: Binding, lookahead: u64) -> Compressor needs { Libm } fails { EngineError } {
+    Compressor { threshold:param(effect.field("threshold"),ctx)?,makeup:param(effect.field("makeup"),ctx)?,
+        ratio:effect.f("ratio"),knee:effect.f("knee"),attack:time_coefficient(effect.f("attack"),ctx.rate),
+        release:time_coefficient(effect.f("release"),ctx.rate),rms:effect.s("detector") == "rms",lookahead }
+}
+pub fn Compressor.apply(mut s: Compressor, mut audio: Pcm, first: u64, upstream: u64) needs { Libm } fails { EngineError } {
+    let level = s.level
+    let lookahead = s.lookahead
+    let rate = audio.rate.to_f64()
+    if s.delay.frames() != lookahead { s.delay = silence(audio.rate,lookahead) }
     for i in 0..audio.frames() {
-        let frame = i.saturating_sub(upstream + lookahead)
+        let frame = (first+i).saturating_sub(upstream + lookahead)
         let l = audio.left[i]
         let r = audio.right[i]
-        let detected = stereo_level(l, r, rms)
-        let c = if detected > level { attack } else { release }
+        let detected = stereo_level(l, r, s.rms)
+        let c = if detected > level { s.attack } else { s.release }
         level = c * level + (1.0 - c) * detected
         let db = 20.0 * Libm.log10(std.num.max(level, 1.0e-30))
-        let reduction = gain_reduction(db, threshold.sample(frame, ctx.rate)?, ratio, knee)
-        let factor = Libm.pow(10.0, (reduction + makeup.sample(frame, ctx.rate)?) / 20.0)
+        let reduction = gain_reduction(db, s.threshold.sample(frame, rate)?, s.ratio, s.knee)
+        let factor = Libm.pow(10.0, (reduction + s.makeup.sample(frame, rate)?) / 20.0)
         if lookahead > 0 {
-            let at = i % lookahead
-            std.mem.swap(mut delay.left[at], mut l)
-            std.mem.swap(mut delay.right[at], mut r)
+            let at = (first+i) % lookahead
+            std.mem.swap(mut s.delay.left[at], mut l)
+            std.mem.swap(mut s.delay.right[at], mut r)
         }
         audio.left[i] = (l.to_f64() * factor).to_f32()
         audio.right[i] = (r.to_f64() * factor).to_f32()
     }
+    s.level = level
 }
 
 priv fn peak_maximum(table: PeakTable, left: [f32], right: [f32]) -> f64 {

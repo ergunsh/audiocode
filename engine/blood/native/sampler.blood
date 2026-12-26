@@ -57,16 +57,22 @@ priv fn sample_note(p: J, part: Part, note: ScheduledNote, rate: u64, bank: Bank
     needs { Libm } fails { EngineError } {
     let event = sample_for(p,part,note,rate,bank)?
     let table = bank.rates.get(table_id(event.step,event.sinc)) catch { _ => fail invalid("sample rate not prepared") }
-    let out = convert_region(bank.samples[event.source],rate,event.window,event.step,bank.tables[table],0,count)?
+    sample_region_audio(event,table,bank,note,part.envelope,part.one_shot,rate,0,count)?
+}
+
+priv fn sample_region_audio(event: SampleEvent, table: u64, bank: Bank, note: ScheduledNote,
+                            envelope: Envelope, one_shot: bool, rate: u64, first: u64, count: u64)
+    -> Pcm needs { Libm } fails { EngineError } {
+    let out = convert_region(bank.samples[event.source],rate,event.window,event.step,bank.tables[table],first,count)?
     out.channels = 2
     let hz = rate.to_f64()
     let choke: f32 = (0.003f32 * rate.to_f32()).ceil()
     for i in 0..count {
-        let frame = note.start + i
-        let env = gate_level(note,part.envelope,frame,hz).to_f32()
+        let frame = note.start + first + i
+        let env = gate_level(note,envelope,frame,hz).to_f32()
         if note.choked && frame >= note.release {
-            let at = if !part.one_shot && note.off > note.start && note.off < note.release { note.off } else { std.u64.MAX }
-            env = part.envelope.sample(frame,note.start,at,hz).to_f32()
+            let at = if !one_shot && note.off > note.start && note.off < note.release { note.off } else { std.u64.MAX }
+            env = envelope.sample(frame,note.start,at,hz).to_f32()
             env *= std.num.max(0.0,1.0 - (frame + 1 - note.release).to_f32() / choke)
         }
         let gain = env * note.velocity

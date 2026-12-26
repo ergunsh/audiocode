@@ -1,0 +1,163 @@
+namespace audiocode
+
+// The timeline is scheduled once. Synth, filter and resampler state belongs
+// to the sounding voice and crosses packet boundaries, including a partial
+// 512-frame block. No note samples or full-song stems are retained.
+pub enum LiveProgram { Synthesizer(Synth,Shaper), Ordered(Graph), Sampler(SampleEvent,u64), Idle }
+pub struct Sounding {
+    note: ScheduledNote, program: LiveProgram, envelope: Envelope, one_shot: bool, cursor: u64,
+}
+pub struct PlayingPart { next: u64 = 0, voices: Vec<Sounding> = [], longest: u64 = 0 }
+pub struct Voices { layers: Vec<PlayingPart> = [], ghosts: Vec<PlayingPart> = [] }
+
+priv fn copy_event(n: ScheduledNote) -> ScheduledNote {
+    ScheduledNote { id:n.id.clone(),index:n.index,start:n.start,off:n.off,end:n.end,slot:n.slot,pitch:n.pitch,
+        velocity:n.velocity,midi:n.midi,glide_from:n.glide_from,release:n.release,release_level:n.release_level,
+        release_seconds:n.release_seconds,choked:n.choked,onset:n.onset,gate_end:n.gate_end,sample_index:n.sample_index }
+}
+
+priv fn sound_note(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64, bank: Bank, start: u64)
+    -> Sounding needs { Libm } fails { EngineError } {
+    let ir = p.field("dspGraphs").field(part.graph)
+    let program = LiveProgram.Idle
+    if ir.field("nodes").field(part.root_id).s("type") == "voice-sample-player" {
+        let event = sample_for(p,part,note,rate,bank)?
+        let table = bank.rates.get(table_id(event.step,event.sinc)) catch { _ => fail invalid("sample rate not prepared") }
+        program = .Sampler(event,table)
+    } else {
+        let binding = note_binding(p,part,note,rate.to_f64(),seed)?
+        let synth = prepare_synth(p,part,binding)?
+        if synth.parts.is_empty() {
+            let g = compile_graph(ir,part.root_id,binding,bank,note.end)?
+            g.cursor = start
+            program = .Ordered(g)
+        } else {
+            let shape = if synth.saturation > 0.0 { shaper(32) } else { Shaper {} }
+            program = .Synthesizer(synth,shape)
+        }
+    }
+    Sounding { note:copy_event(note),program,envelope:part.envelope,one_shot:part.one_shot,cursor:start }
+}
+
+priv fn synth_block(mut synth: Synth, mut shape: Shaper, note: ScheduledNote, rate: u64, first: u64,
+                    end: u64, mut cursor: u64, mut out: Pcm) needs { Libm } fails { EngineError } {
+    let hz = rate.to_f64()
+    let wet = synth.saturation > 0.0
+    if !wet {
+        for frame in first..end {
+            let value = synth.sample(frame,frame - note.start,hz)?
+            out.left[frame - first] = value
+            out.right[frame - first] = value
+        }
+        cursor = end
+        return
+    }
+    let curve = saturation_curve(.Soft,synth.saturation.to_f64())
+    let stop = end + 800
+    while cursor < stop {
+        let count = std.num.min(stop - cursor,32)
+        for i in 0..count {
+            let at = cursor + i
+            if at < note.end {
+                let x = synth.sample(at,at - note.start,hz)?.to_f64()
+                shape.last = Pair { l:x,r:x }
+            }
+            shape.a[i] = shape.last
+        }
+        shape.batch(count,[curve])
+        for i in 0..count {
+            let at = cursor + i
+            if at < first + 800 { continue }
+            let sample = shape.a[i].l.to_f32()
+            out.left[at-first-800] = sample
+            out.right[at-first-800] = sample
+        }
+        cursor += count
+    }
+}
+pub fn Sounding.render_voice(mut voice: Sounding, rate: u64, bank: Bank, first: u64, end: u64, mut output: Pcm)
+    needs { Libm } fails { EngineError } {
+    let a = std.num.max(first,voice.note.start)
+    let b = std.num.min(end,voice.note.end)
+    if a >= b { return }
+    let program = std.mem.replace(mut voice.program,.Idle)
+    let out = Pcm {}
+    let volume = true
+    voice.program = match move program {
+        .Sampler(event,table) => {
+            out = sample_region_audio(event,table,bank,voice.note,voice.envelope,voice.one_shot,rate,a-voice.note.start,b-a)?
+            volume = false
+            .Sampler(event,table)
+        },
+        .Ordered(g) => {
+            out = g.render(bank,a,b)?
+            .Ordered(g)
+        },
+        .Synthesizer(synth,shape) => {
+            out = silence(rate,b-a)
+            synth_block(mut synth,mut shape,voice.note,rate,a,b,mut voice.cursor,mut out)?
+            .Synthesizer(synth,shape)
+        },
+        .Idle => fail invalid("missing active voice"),
+    }
+    if volume {
+        for i in 0..out.frames() {
+            let gain = gate_level(voice.note,voice.envelope,a+i,rate.to_f64()).to_f32() * voice.note.velocity
+            out.left[i] *= gain
+            out.right[i] *= gain
+        }
+    }
+    output.add(a-first,out,0,b-a)
+}
+
+priv fn live_layers(p: J, mut perf: Performance, bank: Bank) -> Vec<PlayingPart> needs { Libm } fails { EngineError } {
+    let parts: Vec<PlayingPart> = []
+    for i in 0..perf.parts.len() {
+        allocate_part(p,mut perf.parts[i],perf.rate,perf.seed,bank)?
+        let longest: u64 = 0
+        for note in perf.parts[i].notes { longest = std.num.max(longest,note.end.saturating_sub(note.start)) }
+        parts.push(PlayingPart { longest })
+    }
+    parts
+}
+pub fn PlayingPart.position(mut live: PlayingPart, part: Part, frame: u64, chase: bool) -> u64 {
+    live.voices.clear()
+    let from = if chase { frame.saturating_sub(live.longest) } else { frame }
+    let lo: u64 = 0
+    let hi = part.notes.len()
+    let visited: u64 = 0
+    while lo < hi {
+        visited += 1
+        let mid = (lo + hi) / 2
+        if part.notes[mid].start < from { lo = mid + 1 } else { hi = mid }
+    }
+    live.next = lo
+    visited
+}
+
+pub fn PlayingPart.block(mut live: PlayingPart, p: J, part: Part, rate: u64, seed: i64, bank: Bank,
+                         first: u64, end: u64) -> Pcm needs { Libm } fails { EngineError } {
+    let out = silence(rate,end-first)
+    let changed = false
+    while live.next < part.notes.len() && part.notes[live.next].start < end {
+        let note = part.notes[live.next]
+        live.next += 1
+        let at = std.num.max(note.start,first)
+        if at >= note.end { continue }
+        live.voices.push(sound_note(p,part,note,rate,seed,bank,at)?)
+        changed = true
+    }
+    if changed && live.voices.len() > 1 {
+        live.voices.sort_by(|x: Sounding,y: Sounding| -> std.Ordering {
+            x.note.slot.cmp(y.note.slot).then(x.note.start.cmp(y.note.start))
+        })
+    }
+    for i in 0..live.voices.len() { live.voices[i].render_voice(rate,bank,first,end,mut out)? }
+    live.voices.retain(|voice: Sounding| -> bool { voice.note.end > end })
+    for i in 0..out.frames() {
+        let envelope = part.window.gain(first + i)
+        out.left[i] = out.left[i] * part.gain * envelope
+        out.right[i] = out.right[i] * part.gain * envelope
+    }
+    out
+}

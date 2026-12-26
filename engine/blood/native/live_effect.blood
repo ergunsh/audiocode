@@ -1,0 +1,143 @@
+namespace audiocode
+
+// A packet may end at any sample, including inside the interpolator. Keep the
+// last 23 raw samples for the four-phase detector and the delayed program in
+// one ring. Seek starts with silence up to the new absolute origin.
+pub struct LiveLimiter {
+    gain: f64 = 1.0, ceiling: f64, release: f64, latency: u64,
+    history: Pcm = Pcm {}, table: PeakTable,
+}
+pub fn LiveLimiter.process_limiter(mut s: LiveLimiter, mut audio: Pcm, first: u64) {
+    let n = audio.frames()
+    let keep = std.num.max(23,s.latency)
+    if s.history.frames() == 0 { s.history = silence(audio.rate,keep) }
+    let prior = std.num.min(23,first)
+    let raw = silence(audio.rate,prior + n)
+    for i in 0..prior {
+        let j = (first - prior + i) % keep
+        raw.left[i] = s.history.left[j]
+        raw.right[i] = s.history.right[j]
+    }
+    raw.copy_from(prior,audio,0,n)
+    for i in 0..n {
+        let peak = if prior + i < 12 { 0.0 } else {
+            let at = prior + i - 12
+            std.num.max(frame_peak(s.table,raw.left,at),frame_peak(s.table,raw.right,at))
+        }
+        let desired = if peak > s.ceiling && peak > 0.0 { s.ceiling / peak } else { 1.0 }
+        s.gain = if desired < s.gain { desired } else { s.release * s.gain + (1.0 - s.release) * desired }
+        s.gain = std.num.clamp(s.gain,0.0,1.0)
+        let j = (first + i + keep - s.latency) % keep
+        let l = s.history.left[j]
+        let r = s.history.right[j]
+        let to = (first + i) % keep
+        s.history.left[to] = audio.left[i]
+        s.history.right[to] = audio.right[i]
+        audio.left[i] = (l.to_f64() * s.gain).to_f32()
+        audio.right[i] = (r.to_f64() * s.gain).to_f32()
+    }
+}
+
+pub struct LiveWork {
+    source: u64 = 0, timeline: u64 = 0, clips: u64 = 0, effects: u64 = 0, limiters: u64 = 0,
+    playable_peak: u64 = 0, ghost_peak: u64 = 0,
+    retained: u64 = 0, limiter_retained: u64 = 0,
+}
+pub enum LiveInsert {
+    Common(Stage), Dynamic(Compressor), Limiting(LiveLimiter), Color(Distortion,Param,Param), Bypass,
+}
+pub struct LiveEffect { op: LiveInsert, input: u64, active: u64, history: u64 = 0 }
+pub struct LiveChain {
+    stages: Vec<LiveEffect> = [], state: u64 = 256, workspace: u64 = 0, elapsed: u64 = 0,
+}
+
+priv fn stage_storage(stage: Stage) -> u64 {
+    match stage.insert {
+        .Delay(e) => 8 * e.length,
+        .Reverb(room) => {
+            let bytes = 8 * room.predelay
+            for tap in room.taps { bytes += 4 * tap.length }
+            bytes + 2048
+        },
+        .Equalizer(bands) => 2048 * bands.len(),
+        .Width(_,_,_) => 512,
+    }
+}
+
+priv fn live_chain(p: J, chain: J, r: Request, clock: MusicalClock, timing: Timing) -> LiveChain
+    needs { Libm } fails { EngineError } {
+    let ctx = Binding { rate:r.hz(),seed:r.seed }
+    let t = timing
+    let out = LiveChain {}
+    for id in chain.items() {
+        let e = p.field("effects").field(id.text())
+        let kind = e.s("type")
+        let input = t.latency
+        let history: u64 = 0
+        out.state += 2048
+        let op: LiveInsert = match kind {
+            "eq" | "delay" | "reverb" => {
+                let s = effect_stage(e,ctx,clock)?
+                t.tail += s.tail
+                out.state += stage_storage(s)
+                LiveInsert.Common(s)
+            },
+            "compressor" => {
+                history = milliseconds_frames(e.f("lookahead"),ctx.rate)
+                t.latency += history
+                .Dynamic(compressor(e,ctx,history)?)
+            },
+            "limiter" => {
+                let latency = 12 + milliseconds_frames(e.f("lookahead"),ctx.rate)
+                t.latency += latency
+                history = std.num.max(latency,23)
+                .Limiting(LiveLimiter { latency,ceiling:Libm.pow(10.0,e.f("ceiling") / 20.0),
+                    release:time_coefficient(e.f("release"),ctx.rate),table:peak_table() })
+            },
+            "distortion" => {
+                if static_zero(e.field("drive")) || static_zero(e.field("mix")) { LiveInsert.Bypass }
+                else {
+                    t.latency += 800
+                    let transfer = saturation_kind(e.s("kind"))?
+                    out.state += 65536
+                    out.workspace += if transfer is .Fold { 1048576 } else { 65536 }
+                    .Color(distortion(transfer),param(e.field("drive"),ctx)?,param(e.field("mix"),ctx)?)
+                }
+            },
+            _ => fail error("INVALID_EFFECT","unknown processor $kind"),
+        }
+        out.state += 8 * history
+        let active = if kind == "eq" { std.u64.MAX } else { r.frames + t.tail + input }
+        out.stages.push(LiveEffect { op, input, active, history })
+    }
+    out
+}
+
+pub fn LiveChain.block(mut chain: LiveChain, mut audio: Pcm, first: u64, clock: MusicalClock, mut work: LiveWork)
+    needs { Libm } fails { EngineError } {
+    let n = audio.frames()
+    work.effects += n * chain.stages.len()
+    chain.elapsed += n
+    for i in 0..chain.stages.len() {
+        let input = chain.stages[i].input
+        let active = chain.stages[i].active
+        let kept = std.num.min(chain.stages[i].history,chain.elapsed)
+        work.retained += kept
+        let op = std.mem.replace(mut chain.stages[i].op,.Bypass)
+        chain.stages[i].op = match move op {
+            .Common(s) => { s.run_effect(mut audio,clock,input,first,active)?; .Common(s) },
+            .Dynamic(c) => { c.apply(mut audio,first,input)?; .Dynamic(c) },
+            .Limiting(s) => {
+                work.limiters += n
+                work.limiter_retained += kept
+                s.process_limiter(mut audio,first)
+                .Limiting(s)
+            },
+            .Color(d,drive,mix) => {
+                d.run_distortion(mut audio,mut drive,mut mix,first,input,active)?
+                .Color(d,drive,mix)
+            },
+            .Bypass => .Bypass,
+        }
+    }
+}

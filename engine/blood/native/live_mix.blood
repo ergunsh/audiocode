@@ -1,0 +1,161 @@
+namespace audiocode
+
+pub struct Alignment { frames: u64 = 0, ring: Pcm = Pcm {} }
+pub fn Alignment.shift(mut line: Alignment, mut audio: Pcm, first: u64) {
+    if line.frames == 0 { return }
+    if line.ring.frames() == 0 { line.ring = silence(audio.rate,line.frames) }
+    for i in 0..audio.frames() {
+        let j = (first+i) % line.frames
+        std.mem.swap(mut audio.left[i],mut line.ring.left[j])
+        std.mem.swap(mut audio.right[i],mut line.ring.right[j])
+    }
+}
+@derive(Copy)
+pub struct Coefficients { gain: f32, left: f32 = 1.0, right: f32 = 1.0 }
+pub struct LiveFader {
+    db: Param, balance: Param, identity: str, initial: Coefficients = Coefficients { gain:1.0 },
+    start: u64 = 0, end: u64 = 0,
+}
+pub fn LiveFader.at(mut f: LiveFader, frame: u64, rate: f64) -> Coefficients needs { Libm } fails { EngineError } {
+    let pan = f.balance.sample(frame,rate)?.to_f32()
+    let db = f.db.sample(frame,rate)?
+    if pan.abs() > 1.0 || !db.is_finite() { fail bad_value("invalid route gain or balance") }
+    let c = Coefficients { gain:Libm.powf(10.0,db.to_f32()/20.0) }
+    if pan < 0.0 { c.right = Libm.cosf(-pan * std.f32.HALF_PI) }
+    else { c.left = Libm.cosf(pan * std.f32.HALF_PI) }
+    if frame < f.end {
+        let amount = frame.saturating_sub(f.start).to_f32()/(f.end-f.start).to_f32()
+        c.gain = f.initial.gain + (c.gain-f.initial.gain)*amount
+        c.left = f.initial.left + (c.left-f.initial.left)*amount
+        c.right = f.initial.right + (c.right-f.initial.right)*amount
+    }
+    c
+}
+pub fn LiveFader.process(mut f: LiveFader, mut audio: Pcm, first: u64, latency: u64) needs { Libm } fails { EngineError } {
+    let rate = audio.rate.to_f64()
+    let start = first.saturating_sub(latency)
+    let coeff = f.at(start,rate)?
+    let moving = !f.db.literal() || !f.balance.literal() || start < f.end
+    for i in 0..audio.frames() {
+        if i > 0 && moving { coeff = f.at((first+i).saturating_sub(latency),rate)? }
+        audio.left[i] *= coeff.gain * coeff.left
+        audio.right[i] *= coeff.gain * coeff.right
+    }
+}
+
+pub struct LiveBus {
+    inputs: Vec<Alignment> = [], detector: Vec<Alignment> = [], program: Alignment, sends: Vec<Param> = [],
+    chain: LiveChain, fader: LiveFader, duck: DuckState = DuckState {},
+    width: Param = Param {}, stereo: bool = false, alpha: f64 = 0.0, low: f64 = 0.0,
+}
+pub struct LiveMix { buses: Vec<LiveBus> = [], master: LiveChain, state: u64 = 0, workspace: u64 = 0 }
+
+priv fn live_mix(p: J, r: Request, plan: RenderPlan) -> LiveMix needs { Libm } fails { EngineError } {
+    let ctx = Binding { rate:r.hz(),seed:r.seed }
+    let routing = plan.mix
+    let at = routing.steps[routing.steps.len()-1].output
+    let master = live_chain(p,p.field("masters").field(r.target).field("chain"),r,plan.clock,at)?
+    let out = LiveMix { state:master.state,workspace:master.workspace,master }
+    for step in routing.steps {
+        let bus = p.field("buses").field(step.id)
+        let chain = live_chain(p,bus.field("chain"),r,plan.clock,step.before)?
+        let fader = LiveFader { db:param(bus.field("gainDb"),ctx)?,balance:param(bus.field("pan"),ctx)?,
+            identity:array([canonical(bus.field("gainDb")),canonical(bus.field("pan"))]) }
+        let program = Alignment { frames:step.output.latency-step.after.latency }
+        out.state += chain.state + 8 * program.frames + 1024
+        out.workspace += chain.workspace
+        let live = LiveBus { chain,fader,program }
+        for i in 0..step.inputs.len() {
+            let timing = routing.timing.get(step.inputs[i]) ?? routing.source
+            let frames = step.before.latency-timing.latency
+            live.inputs.push(Alignment { frames })
+            out.state += 8*frames
+            if step.sends[i] == std.u64.MAX { live.sends.push(Param {}) }
+            else { live.sends.push(param(bus.field("inputs").at(step.sends[i]).field("levelDb"),ctx)?) }
+        }
+        for name in step.detector {
+            let timing = routing.timing.get(name) ?? routing.source
+            let frames = step.output.latency-timing.latency
+            live.detector.push(Alignment { frames })
+            out.state += 8*frames
+        }
+        let w = bus.field("width")
+        if !w.empty() {
+            live.stereo = true
+            live.width = param(w.field("amount"),ctx)?
+            if !w.field("monoBelowHz").empty() {
+                let cutoff = std.num.clamp(w.f("monoBelowHz"),1.0,ctx.rate*0.499)
+                live.alpha = 1.0 - Libm.exp(-std.f64.TAU * cutoff / ctx.rate)
+            }
+        }
+        out.buses.push(live)
+    }
+    out
+}
+
+priv fn live_send(mut layer: Pcm, mut db: Param, first: u64, latency: u64) needs { Libm } fails { EngineError } {
+    let gain = Libm.powf(10.0,db.constant().to_f32()/20.0)
+    for i in 0..layer.frames() {
+        if !db.literal() { gain = Libm.powf(10.0,db.sample((first+i).saturating_sub(latency),layer.rate.to_f64())?.to_f32()/20.0) }
+        layer.left[i] *= gain
+        layer.right[i] *= gain
+    }
+}
+
+priv fn live_layer(tracks: Bank, name: str, rate: u64, n: u64) -> Pcm {
+    if tracks.slots.lookup(name) is .Some(i) { return tracks.samples[i].excerpt(0,n) }
+    silence(rate,n)
+}
+pub fn LiveBus.block(mut s: LiveBus, bus: J, routing: Mixer, index: u64, row: ListenRow, clock: MusicalClock,
+                     mut tracks: Bank, first: u64, rate: u64, n: u64, mut work: LiveWork)
+    -> Pcm needs { Libm } fails { EngineError } {
+    let step = routing.steps[index]
+    let output = Pcm {}
+    for i in 0..step.inputs.len() {
+        let name = step.inputs[i]
+        let layer = live_layer(tracks,name,rate,n)
+        row.edges[i].apply(mut layer,first)
+        if step.sends[i] != std.u64.MAX {
+            let t = routing.timing.get(name) ?? routing.source
+            live_send(mut layer,mut s.sends[i],first,t.latency)?
+        }
+        s.inputs[i].shift(mut layer,first)
+        if i == 0 { output = move layer } else { output.add(0,layer,0,n) }
+    }
+    if output.frames() != n { fail invalid("empty live bus input") }
+    s.chain.block(mut output,first,clock,mut work)?
+    if !step.detector.is_empty() {
+        let detector = silence(rate,n)
+        for i in 0..step.detector.len() {
+            let layer = live_layer(tracks,step.detector[i],rate,n)
+            s.detector[i].shift(mut layer,first)
+            detector.add(0,layer,0,n)
+        }
+        s.program.shift(mut output,first)
+        s.duck.apply(mut output,mut detector,bus.field("duck"))
+    }
+    if s.stereo {
+        process_width(mut output,mut s.width,s.alpha > 0.0,s.alpha,mut s.low,step.output.latency,first)?
+    }
+    let name = "pre:${step.id}"
+    if routing.last.lookup(name) is .Some(_) { let _ = tracks.store(name,output.excerpt(0,n)) }
+    s.fader.process(mut output,first,step.output.latency)?
+    row.trim.apply(mut output,first)
+    output
+}
+
+pub fn LiveMix.render_mix(mut x: LiveMix, p: J, plan: RenderPlan, mut tracks: Bank, mut mix: Listening,
+                          first: u64, rate: u64, n: u64, mut work: LiveWork)
+    -> Pcm needs { Libm } fails { EngineError } {
+    for i in 0..x.buses.len() {
+        let id = plan.mix.steps[i].id.clone()
+        let row = mix.sources+i
+        let out = x.buses[i].block(p.field("buses").field(id),plan.mix,i,mix.rows[row],plan.clock,
+            mut tracks,first,rate,n,mut work)?
+        mix.record(row,out,first,plan.mix.steps[i].output.latency)
+        let _ = tracks.store("post:$id",move out)
+    }
+    let out = tracks.take(plan.mix.target)?
+    x.master.block(mut out,first,plan.clock,mut work)?
+    out
+}

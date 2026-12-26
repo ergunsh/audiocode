@@ -1,0 +1,151 @@
+namespace audiocode
+
+// The source clock includes its own compensation prefix. Timeline voices
+// expose project-time blocks, so a partially overlapping block is padded on
+// the left. Retain the tap only for the current routing pass.
+priv fn live_parts(p: J, perf: Performance, mut parts: [PlayingPart], bank: Bank,
+                   mix: Listening, first: u64, a: u64, b: u64, offset: u64, mut tracks: Bank, mut sum: Pcm, mut peak: u64)
+    needs { Libm } fails { EngineError } {
+    if a >= b { return }
+    let active: u64 = 0
+    for i in 0..parts.len() {
+        let part = perf.parts[i]
+        if parts[i].voices.is_empty() && (parts[i].next >= part.notes.len() || part.notes[parts[i].next].start >= b) { continue }
+        let name = if part.ghost { "ghost:${part.id}" } else { "pattern:${part.id}" }
+        let sounding = parts[i].voices.len()
+        let next = parts[i].next
+        let data = parts[i].block(p,part,perf.rate,perf.seed,bank,a,b)?
+        active += sounding + parts[i].next - next
+        if part.ghost { tracks.accumulate(name,offset,data,sum.frames()); continue }
+        let j = mix.indices.get(name) catch { _ => fail invalid("missing pattern tap") }
+        mix.rows[j].trim.apply(mut data,first+offset)
+        tracks.accumulate(name,offset,data,sum.frames())
+        mix.rows[j].selection.apply(mut data,first+offset)
+        sum.add(offset,data,0,b-a)
+    }
+    peak = std.num.max(peak,active)
+}
+
+priv fn live_tracks(p: J, r: Request, mut plan: RenderPlan, bank: Bank, mut voices: Voices, mut mix: Listening,
+                    first: u64, n: u64, mut work: LiveWork) -> Bank needs { Libm } fails { EngineError } {
+    let tracks = Bank {}
+    let sum = silence(r.rate,n)
+    let latency = plan.mix.source.latency
+    let stop = r.frames+latency+plan.mix.source.tail
+    let count = std.num.min(n,stop.saturating_sub(first))
+    work.source += count
+    if timeline(p) && count > 0 {
+        work.timeline += count
+        let a = first.saturating_sub(latency)
+        let b = (first+count).saturating_sub(latency)
+        let offset = latency.saturating_sub(first)
+        live_parts(p,plan.performance,mut voices.layers,bank,mix,first,a,b,offset,mut tracks,mut sum,mut work.playable_peak)?
+        live_parts(p,plan.ghosts,mut voices.ghosts,bank,mix,first,a,b,offset,mut tracks,mut sum,mut work.ghost_peak)?
+        for i in 0..plan.layout.clips.len() {
+            let clip = plan.layout.clips[i]
+            let from = std.num.max(clip.start,a)
+            let to = std.num.min(clip.end,b)
+            if from >= to { continue }
+            let name = "clip:${clip.name}"
+            let gain = Libm.powf(10.0,p.field("clips").field(clip.name).f("gainDb").to_f32()/20.0)
+            let layer = plan.clips[i].render(bank,from-clip.start,to-clip.start)?
+            work.clips += to-from
+            for j in 0..layer.frames() {
+                let w = clip.window.gain(from+j)
+                layer.left[j] = layer.left[j]*gain*w
+                layer.right[j] = layer.right[j]*gain*w
+            }
+            let j = mix.indices.get(name) catch { _ => fail invalid("missing clip tap") }
+            let dest = offset + from-a
+            mix.rows[j].trim.apply(mut layer,first+dest)
+            tracks.accumulate(name,dest,layer,n)
+            mix.rows[j].selection.apply(mut layer,first+dest)
+            sum.add(dest,layer,0,to-from)
+        }
+        for i in 0..mix.sources {
+            let key = mix.rows[i].key.clone()
+            if tracks.slots.lookup(key) is .Some(j) { mix.record(i,tracks.samples[j],first,latency) }
+        }
+    } else if count > 0 {
+        if plan.graph.cursor != first { fail error("SESSION_DISCONTINUITY","graph cursor diverged from live source") }
+        plan.graph.process(bank,count)?
+        sum.copy_from(0,plan.graph.outputs[plan.graph.outputs.len()-1],0,count)
+        mix.rows[0].trim.apply(mut sum,first)
+        mix.record(0,sum,first,latency)
+    }
+    let _ = tracks.store("sum",move sum)
+    tracks
+}
+
+pub struct Playback {
+    voices: Voices, mixer: LiveMix, listening: Listening, cursor: u64 = 0, processing: u64 = 0,
+    take: str, initialization: str = "null",
+}
+
+pub fn Playback.advance(mut live: Playback, p: J, r: Request, mut plan: RenderPlan, bank: Bank, end: u64,
+                        emit: bool, mut work: LiveWork) -> Pcm needs { Libm } fails { EngineError } {
+    let audio = if emit { silence(r.rate,end-live.cursor) } else { Pcm {} }
+    let start = live.cursor + r.latency
+    let stop = end + r.latency
+    while live.processing < stop {
+        let first = live.processing
+        let n = std.num.min(BLOCK,stop-first)
+        let tracks = live_tracks(p,r,mut plan,bank,mut live.voices,mut live.listening,first,n,mut work)?
+        work.retained = 0
+        work.limiter_retained = 0
+        let block = live.mixer.render_mix(p,plan,mut tracks,mut live.listening,first,r.rate,n,mut work)?
+        live.processing += n
+        if emit && live.processing > start {
+            let a = std.num.max(first,start)
+            audio.copy_from(a-start,block,a-first,live.processing-a)
+        }
+    }
+    live.cursor = end
+    audio
+}
+
+priv fn live_reset(p: J, r: Request, mut plan: RenderPlan, bank: Bank, anchor: u64) needs { Libm } fails { EngineError } {
+    let ctx = Binding { rate:r.hz(),seed:r.seed }
+    if !timeline(p) {
+        let g = p.field("dspGraphs").field(r.graph_id)
+        plan.graph = compile_graph(g,r.node,ctx,bank,r.frames)?
+        plan.graph.cursor = std.num.min(anchor,r.frames+plan.graph.tail+plan.graph.latency)
+    }
+    let local = anchor.saturating_sub(plan.mix.source.latency)
+    for i in 0..plan.layout.clips.len() {
+        let clip = plan.layout.clips[i]
+        let definition = p.field("clips").field(clip.name)
+        let g = p.field("dspGraphs").field(definition.s("graph"))
+        let graph = compile_graph(g,definition.s("root"),ctx,bank,clip.end-clip.start)?
+        if !definition.field("adaptation").empty() { graph.nodes[0].op = .Player(bank.find(clip_key(clip.name,clip.original))?) }
+        graph.cursor = std.num.min(local.saturating_sub(clip.start),clip.end-clip.start)
+        plan.clips[i] = move graph
+    }
+}
+pub fn Playback.seek(mut live: Playback, p: J, r: Request, mut plan: RenderPlan, bank: Bank, target: u64,
+                     history: u64) needs { Libm } fails { EngineError } {
+    if target > r.stop() { fail bad_range() }
+    live.initialization = "null"
+    if live.cursor == target { return }
+    let anchor = target.saturating_sub(history)
+    let source = anchor.saturating_sub(plan.mix.source.latency)
+    let visited: u64 = 0
+    for i in 0..live.voices.layers.len() {
+        visited += live.voices.layers[i].position(plan.performance.parts[i],source,true)
+    }
+    for i in 0..live.voices.ghosts.len() {
+        visited += live.voices.ghosts[i].position(plan.ghosts.parts[i],source,true)
+    }
+    live_reset(p,r,mut plan,bank,anchor)?
+    live.mixer = live_mix(p,r,plan)?
+    live.listening.settle(anchor,target)
+    live.cursor = anchor
+    live.processing = anchor
+    let work = LiveWork {}
+    if target > anchor { let _ = live.advance(p,r,mut plan,bank,target,false,mut work)? }
+    live.initialization = object([("anchorFrame","$anchor"),("destinationFrame","$target"),
+        ("warmupFrames","${target-anchor}"),("lookaheadFrames","${r.latency}"),
+        ("sourceFrames","${work.source}"),("effectFrames","${work.effects}"),("timelineFrames","${work.timeline}"),
+        ("clipFrames","${work.clips}"),("limiterFrames","${work.limiters}"),("indexNodesVisited","$visited")])
+    live.take = digest("interactive-reset-v3:${live.take}:$target:$anchor")
+}

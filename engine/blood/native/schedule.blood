@@ -81,7 +81,11 @@ priv fn schedule_part(mut perf: Performance, p: J, source: J, clock: MusicalCloc
     // A synth's lookahead continues beyond a section cut. The window
     // mutes its output, while sample voices retire at the section edge.
     let sample = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player"
-    let limit_frame = if sample { std.num.min(perf.frames, part.window.cut) } else { perf.frames }
+    let limit_frame = perf.frames
+    if sample && placement.instance != "" {
+        let boundary = clock.frame(placement.offset.add_time(placement.length)?,perf.rate)?
+        limit_frame = std.num.min(boundary,perf.frames)
+    }
     while events.len() > 0 {
         let offset = whole(cycle).times(placement.cycle)?
         if placement.ghost {

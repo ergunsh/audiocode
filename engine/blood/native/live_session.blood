@@ -1,0 +1,139 @@
+namespace audiocode
+
+pub const LIVE_PROTOCOL: str = "native-dev-session-v21"
+pub const LIVE_PROFILE: str = "interactive-audition-v3"
+pub const LIVE_POLICY: str = "interactive-reset-v3"
+pub const MIB: u64 = 1048576
+
+pub struct LiveReservation {
+    state: u64 = 0, preparation: u64 = 0, pending: u64 = 0,
+    pcm: u64 = 0, kernels: u64 = 0, budget: u64,
+}
+pub fn LiveReservation.private_bytes(mem: LiveReservation) -> u64 { mem.state + mem.preparation + mem.pending }
+pub fn LiveReservation.total(mem: LiveReservation) -> u64 { mem.private_bytes() + mem.pcm + mem.kernels }
+pub fn LiveReservation.check_budget(mem: LiveReservation, active: u64) fails { EngineError } {
+    let requested = active + mem.total()
+    if requested > mem.budget {
+        fail EngineError { code:"RESOURCE_LIMIT",message:"Interactive session exceeds the listener memory budget",
+            details:object([("reason",quote("session-state-limit")),("limitBytes","${mem.budget}"),
+                ("requestedBytes","$requested"),("activeBytes","$active"),("completeStateBytesBound","${mem.state}"),
+                ("preparationBytesBound","${mem.preparation}"),("pendingPcmBytesBound","${mem.pending}")]) }
+    }
+}
+
+priv fn graph_storage(graph: Graph) -> u64 {
+    let bytes = 16384 + graph.nodes.len() * (BLOCK * 8 + 1536)
+    for node in graph.nodes {
+        bytes += node.history.frames() * 8 + node.state.len() * 4 + (node.phase.len()+node.weights.len()+node.cursor.len()) * 8
+        if node.nonlinear.factor > 1 { bytes += 160 * 1024 }
+    }
+    bytes
+}
+// Count reachable voice slots separately from the immutable score. Only a
+// sounding slot owns oscillators, filters and nonlinear history. Instrument
+// definitions and the sample pool remain shared across placements.
+priv fn reserve_performance(p: J, perf: Performance, mut mem: LiveReservation) {
+    for part in perf.parts {
+        let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
+        let sample = nodes.field(part.root_id).s("type") == "voice-sample-player"
+        let capacity = voice_capacity(part,perf.rate,sample)
+        let state: u64 = if sample { 1536 } else { 3840 }
+        let preparation: u64 = if sample { 2048 } else { 4096 }
+        if part.latency > 0 {
+            state += 57344
+            mem.preparation += 98304 * capacity
+            preparation += 8192
+        }
+        mem.state += 2048 + state * capacity
+        mem.preparation += 2048 + part.notes.len()*preparation
+    }
+}
+
+pub struct Session {
+    ir: Vec<u8>, request: Request, plan: RenderPlan, bank: Bank, live: Playback,
+    engine: str, profile: str, capability: str, mem: LiveReservation,
+}
+priv fn session_open(ir: str, options: str, target: str, artifact: str, profile: str, budget: u64, active: u64)
+    -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    let mem = LiveReservation { budget }
+    let bytes = read_file(ir)?
+    mem.preparation = bytes.len() * 5 + 65536
+    mem.check_budget(active)?
+    let doc = std.json.Doc.new()
+    doc.parse_bytes_into(bytes) catch { e => fail invalid(e.format()) }
+    let p = root(doc)
+    validate_project(p)?
+    let opts = read_doc(options)?
+    let o = root(opts)
+    if target != master_id(p) || o.s("quality") != "preview" || o.s("intent") != "preview" ||
+        o.s("encoding") != "wav-f32" || o.s("tail") != "auto" || o.s("range") != "all" {
+        fail error("UNSUPPORTED_DEV_SESSION","expected an interactive master preview")
+    }
+    let r = request(p,o,target,digest(canonical(p)))?
+    let cache = cache_at(artifact,profile,true)
+    admit_clips(p,r.rate)?
+    let bank = prepare_bank(p,r,mut cache)?
+    prepare_clips(p,r.rate,mut bank,mut cache)?
+    for pcm in bank.samples { mem.pcm += pcm.frames()*8 }
+    mem.kernels = bank.table_bytes
+    if mem.pcm > 512 * MIB || mem.kernels > 64 * MIB { fail limit("Interactive asset budget exceeded") }
+    mem.check_budget(active)?
+    let duration = if source_kind(p) == "buffer" { bank.duration } else { project_duration(p,r.hz(),0)? }
+    resolve_range(mut r,p,o.field("range"),duration)?
+    let plan = prepare_render(p,mut r,bank)?
+    resolve_tail(mut r,o.field("tail"),plan.mix.result.tail)?
+    let capability = match source_kind(p) {
+        "arrangement" => "arrangement-timeline-v1", "playable" => "playable-timeline-v1", _ => "standalone-graph-v2",
+    }
+    let mixer = live_mix(p,r,plan)?
+    if mixer.workspace > 64*MIB { fail limit("Interactive effect workspace exceeds 64 MiB") }
+    mem.state = mixer.state + 69632
+    mem.preparation += mixer.workspace
+    if !timeline(p) { mem.state += graph_storage(plan.graph) }
+    for g in plan.clips { mem.state += graph_storage(g) }
+    reserve_performance(p,plan.performance,mut mem)
+    reserve_performance(p,plan.ghosts,mut mem)
+    mem.check_budget(active)?
+    let listen = listening(p,r,plan)?
+    mem.state += listen.rows.len() * (544+4*listen.bins)
+    mem.pending = 3*MIB + (listen.sources+8)*(BLOCK*8+256)
+    if mem.pending > 16*MIB {
+        fail EngineError { code:"RESOURCE_LIMIT",message:"Interactive output workspace exceeds 16 MiB",
+            details:object([("reason",quote("session-output-limit")),("limitBytes","${16*MIB}"),
+                ("pendingPcmBytesBound","${mem.pending}")]) }
+    }
+    mem.check_budget(active)?
+    let voices = Voices { layers:live_layers(p,mut plan.performance,bank)?,ghosts:live_layers(p,mut plan.ghosts,bank)? }
+    let engine = cache.profile_hash.clone()
+    let identity = digest(object([("auditionAlgorithm",quote(LIVE_PROFILE)),("engineProfileHash",quote(engine)),
+        ("kind",quote("dev-playback-profile")),("playbackMode",quote("interactive")),("version",quote("1"))]))
+    let take = digest("interactive-reset-v3:${r.project_hash}:$identity:${r.rate}:${o.field("seed").int()}:initialize")
+    let live = Playback { voices,mixer,listening:listen,take }
+    Session { ir:bytes,request:r,plan,bank,live,engine,profile:identity,capability,mem }
+}
+
+pub fn Session.max_advance(s: Session, start: u64) -> u64 {
+    if start == 0 { (s.request.rate*75+999)/1000 } else { s.request.rate/10 }
+}
+pub fn Session.common(s: Session) -> Vec<(str,str)> {
+    let r = s.request
+    [("playbackMode",quote("interactive")),("playbackProfile",quote(LIVE_PROFILE)),
+        ("takeId",quote(s.live.take)),("transportPolicy",quote(LIVE_POLICY)),("sampleRate","${r.rate}"),("channels","2"),
+        ("sourceDurationFrames","${r.frames}"),("durationFrames","${r.stop()}"),("cursorFrame","${s.live.cursor}"),
+        ("profileHash",quote(s.profile)),("engineProfileHash",quote(s.engine))]
+}
+pub fn Session.opened(s: Session, active: u64) -> str {
+    let fields = s.common()
+    let mem = s.mem
+    let r = s.request
+    let extra: Vec<(str,str)> = [("ok","true"),("protocol",quote(LIVE_PROTOCOL)),("type",quote("opened")),
+        ("projectHash",quote(r.project_hash)),("mixState",s.live.listening.state()),("capability",quote(s.capability)),
+        ("maxAdvanceFrames","${r.rate/10}"),("firstAdvanceFrames","${s.max_advance(s.live.cursor)}"),
+        ("routeLatencyFrames","${r.latency}"),("routeTailFrames","${r.tail}"),
+        ("effectStateBytesBound","${s.live.mixer.state}"),("completeStateBytesBound","${mem.state}"),
+        ("effectWorkspaceBytesBound","${s.live.mixer.workspace}"),("preparationBytesBound","${mem.preparation}"),
+        ("pendingPcmBytesBound","${mem.pending}"),("preparedPcmBytes","${mem.pcm}"),("preparedKernelBytes","${mem.kernels}"),
+        ("resourceBudgetBytes","${mem.budget}"),("reservedResourceBytes","${active+mem.total()}")]
+    for pair in extra { fields.push((pair.0.clone(),pair.1.clone())) }
+    object(fields)
+}
