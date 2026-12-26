@@ -67,8 +67,9 @@ Live and Companion reports include tables of packet overruns and gaps.
 An individual run prints the path to a new
 `.audio/benchmarks/blood/run-*/` directory containing `results.json`, a
 Markdown report and a self-contained HTML report. The JSON retains each
-observation, which backend ran first, input and binary hashes, settings,
-versions, revision and host information. Combine saved results offline.
+observation, which backend ran first, input and binary hashes,
+executable or module sizes in bytes, settings, versions, revision and host
+information. Combine saved results offline.
 The command accepts results files, individual run directories and full matrix
 directories. It verifies each matrix, keeps its statistics independent and
 adds an experiment selector when comparing multiple matrices or a package.

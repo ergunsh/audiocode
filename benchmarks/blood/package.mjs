@@ -2,7 +2,7 @@
 // this suite. Score imports, the SDK and the CLI must all use the install.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {sha256} from '../../scripts/engine-pair.mjs';
@@ -80,7 +80,11 @@ export async function packageBench(metadata, archive, scratch, rounds) {
   metadata.version = json(join(pkg, 'package.json')).version;
   metadata.sdk = digest(join(dist, 'cli.js'));
   const {packagedEnginePath} = await import(pathToFileURL(join(dist, 'native-engine.js')));
-  for (const side of ['rust','blood']) metadata[side] = digest(packagedEnginePath(pkg, side));
+  for (const side of ['rust','blood']) {
+    const binary = packagedEnginePath(pkg, side);
+    metadata[side] = digest(binary);
+    metadata[side + 'Bytes'] = statSync(binary).size;
+  }
   assert.notEqual(metadata.blood, metadata.rust);
   const row = {name:'stillwater', hit:false, settings:{sampleRate:48000, range:'seconds:0..30',
     tail:'truncate', intent:'export', encoding:'wav-f32'}, samples:[],

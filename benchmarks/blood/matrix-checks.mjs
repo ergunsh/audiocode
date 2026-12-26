@@ -86,7 +86,7 @@ export function checkPairing(first, report) {
   const keys = ['revision', 'dirty', 'node', 'arch', 'cpu', 'platform', 'release', 'bloodc', 'rustc',
     'sdk', 'glibc', 'cpuList', 'cxx', 'cpuMax', 'memoryMax', 'parallelism', 'pairs', 'warmups', 'rustFlags', 'bloodCc'];
   if (report.metadata.suite !== 'web') {
-    keys.push('bloodCpu', 'bloodThreads', 'rust', 'blood');
+    keys.push('bloodCpu', 'bloodThreads', 'rust', 'blood', 'rustBytes', 'bloodBytes');
     assert.deepEqual(report.metadata.engineProfiles, first.metadata.engineProfiles, 'Renderer profiles changed');
   }
   for (const key of keys) {

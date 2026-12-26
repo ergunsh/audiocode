@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {arch, availableParallelism, cpus, platform, release} from 'node:os';
 import {join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
@@ -95,6 +95,8 @@ async function nativeBench() {
   const {rust, blood} = engines;
   metadata.rust = rust.sha256;
   metadata.blood = blood.sha256;
+  metadata.rustBytes = statSync(rust.bin).size;
+  metadata.bloodBytes = statSync(blood.bin).size;
   // Establish both profile hashes from renders with verified executable
   // digests. Native session packets identify their renderer by profile.
   // Never reuse the probe's output tree for a timed request.
