@@ -21,6 +21,10 @@ priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { L
             let definition = p.field("clips").field(clip.name)
             let g = p.field("dspGraphs").field(definition.s("graph"))
             let graph = compile_graph(g,definition.s("root"),ctx,bank,clip.end - clip.start)?
+            if !definition.field("adaptation").empty() {
+                check(graph.nodes.len() == 1,"clip adaptation requires a single player")?
+                graph.nodes[0].op = .Player(bank.find(clip_key(clip.name,clip.original))?)
+            }
             timing.latency = std.num.max(timing.latency,graph.latency)
             source.clips.push(graph)
         }

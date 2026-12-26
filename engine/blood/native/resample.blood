@@ -1,0 +1,201 @@
+namespace audiocode
+
+@derive(Copy)
+pub struct Fraction { n: u64, d: u64 }
+
+priv fn gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y > 0 { let r = x % y; x = y; y = r }
+    x
+}
+priv fn ratio(a: u64, b: u64) -> Fraction {
+    let g = gcd(a,b)
+    Fraction { n:a / g, d:b / g }
+}
+priv fn mul_div(a: u64, b: u64, divisor: u64) -> (u64,u64) fails { EngineError } {
+    let product = std.u64.mul_wide(a,b)
+    std.u64.div_rem_wide(product,divisor) catch { _ => fail limit("playback coordinate exceeds supported range") }
+}
+pub fn Fraction.extent(f: Fraction, count: u64) -> u64 fails { EngineError } {
+    if count == 0 { return 0 }
+    let (q,r) = mul_div(count,f.d,f.n)?
+    if q == std.u64.MAX { fail limit("converted sample is too long") }
+    std.num.max(1, if r >= f.n - f.n / 2 { q + 1 } else { q })
+}
+
+// Convert actual binary32 pitch bindings to an integer source-frame step.
+// The integer remainder is carried across output frames to avoid phase drift.
+priv fn pitch_parts(value: f32) -> (u64,i64) fails { EngineError } {
+    if !value.is_finite() || value <= 0.0 { fail instrument_error("invalid sample pitch") }
+    let bits = value.to_bits()
+    let exp = (bits >> 23).to_i64()
+    let low = (bits & 0x7FFFFF).to_u64()
+    if exp == 0 { (low, -149) } else { (low + 8388608,exp - 150) }
+}
+priv fn playback_rate(src: u64, dst: u64, note: f32, base: f32) -> Fraction fails { EngineError } {
+    if src == 0 || dst == 0 || src > 4294967295 || dst > 4294967295 { fail invalid_asset("invalid sample rate") }
+    let (a,e) = pitch_parts(note)?
+    let (b,g) = pitch_parts(base)?
+    let f = ratio(src * a,dst * b)
+    let shift = e - g
+    while shift != 0 {
+        if shift > 0 {
+            if f.d % 2 == 0 { f.d /= 2 } else { f.n = f.n.saturating_mul(2) }
+            shift -= 1
+        } else {
+            if f.n % 2 == 0 { f.n /= 2 } else { f.d = f.d.saturating_mul(2) }
+            shift += 1
+        }
+        if f.n >= 1u64 << 62 || f.d >= 1u64 << 62 { fail limit("sample pitch exceeds coordinate bounds") }
+    }
+    f
+}
+
+@derive(Copy)
+pub struct Region {
+    start: u64 = 0, end: u64, repeat: u64 = 0, stop: u64 = 0, fade: u64 = 0,
+}
+pub fn Region.read(r: Region, input: [f32], at: u64) -> f32 {
+    if r.start == r.end { return 0.0 }
+    if r.stop == 0 { return input[r.start + std.num.min(at,r.end - r.start - 1)] }
+    let position = if at < r.stop { at } else { r.repeat + r.fade + (at - r.stop) % (r.stop - r.repeat - r.fade) }
+    let out = input[r.start + position]
+    if position < r.stop - r.fade { return out }
+    let j = position - (r.stop - r.fade)
+    let incoming = input[r.start + r.repeat + j].to_f64()
+    (out.to_f64() + (incoming - out.to_f64()) * j.to_f64() / r.fade.to_f64()).to_f32()
+}
+priv fn sample_region(t: J, frames: u64, rate: u64) -> Region fails { EngineError } {
+    let window = Region { end:frames }
+    let hz = rate.to_f64()
+    let v = t.field("region")
+    if !v.empty() {
+        window.start = round_even(v.f("start") * hz).to_u64()
+        window.end = round_even(v.f("end") * hz).to_u64()
+        if window.end > frames || window.start >= window.end { fail bad_range() }
+    }
+    let repeat = t.field("loop")
+    if !repeat.empty() {
+        if t.s("mode") != "gated" { fail instrument_error("a sample loop requires gated playback") }
+        window.repeat = round_even(repeat.field("range").f("start") * hz).to_u64()
+        window.stop = round_even(repeat.field("range").f("end") * hz).to_u64()
+        window.fade = round_even(repeat.f("crossfade") / 1000.0 * hz).to_u64()
+        if window.repeat >= window.stop || window.stop > window.end - window.start
+            || window.fade > (window.stop - window.repeat) / 2 { fail bad_range() }
+    }
+    window
+}
+
+pub struct SincTable { n: u64 = 0, radius: u64 = 0, exact: bool = true, weights: Vec<f64> = [] }
+
+priv fn kaiser_bessel(x: f64) -> f64 {
+    let sum = 1.0
+    let term = 1.0
+    for k in 1u64..=64 {
+        let w = x / (2.0 * k.to_f64())
+        term *= w * w
+        sum += term
+        if term < sum * 1.0e-17 { break }
+    }
+    sum
+}
+
+priv fn sinc_table(f: Fraction, enabled: bool) -> SincTable needs { Libm } fails { EngineError } {
+    if !enabled || f.n == f.d { return SincTable {} }
+    let scale = std.num.min(1.0,f.d.to_f64() / f.n.to_f64())
+    let radius = (64.0 / scale).ceil().to_u64()
+    let n: u64 = std.num.min(f.d,1024)
+    let entries = if n == f.d { n } else { n + 1 }
+    if radius > 2097151 || (radius * 2 + 2) * entries > 4194304 { fail limit("resampling kernel exceeds 32 MiB") }
+    let count = radius * 2 + 2
+    let table = SincTable { n, radius, exact:n == f.d, weights:Vec.filled<f64>(count * entries,0.0) }
+    let denom = kaiser_bessel(12.0)
+    let cutoff = 0.475 * scale
+    let r = radius.to_f64()
+    for phase in 0..entries {
+        let fraction = phase.to_f64() / n.to_f64()
+        let offset = phase * count
+        let sum = 0.0
+        for tap in 0..count {
+            let d = tap.to_f64() - r - fraction
+            if d.abs() > r { continue }
+            let z = d / r
+            let window = kaiser_bessel(12.0 * Libm.sqrt(std.num.max(0.0,1.0 - z * z))) / denom
+            let sinc = if d == 0.0 { 2.0 * cutoff } else { Libm.sin(std.f64.TAU * cutoff * d) / (std.f64.PI * d) }
+            let w = window * sinc
+            table.weights[offset + tap] = w
+            sum += w
+        }
+        for i in offset..(offset + count) { table.weights[i] /= sum }
+    }
+    table
+}
+priv fn sample_pair(x: Pcm, r: Region, table: SincTable, f: Fraction, at: u64, rem: u64)
+    -> (f32,f32) fails { EngineError } {
+    if f.n == f.d { return (r.read(x.left,at),r.read(x.right,at)) }
+    if table.n == 0 {
+        let a = r.read(x.left,at).to_f64()
+        let b = r.read(x.right,at).to_f64()
+        let t = rem.to_f64() / f.d.to_f64()
+        return ((a + (r.read(x.left,at + 1).to_f64() - a) * t).to_f32(),
+            (b + (r.read(x.right,at + 1).to_f64() - b) * t).to_f32())
+    }
+    let (phase,rest) = if f.d < 1u64 << 54 { (rem * table.n / f.d,rem * table.n % f.d) } else { mul_div(rem,table.n,f.d)? }
+    let t = rest.to_f64() / f.d.to_f64()
+    let count = table.radius * 2 + 2
+    let lo = phase * count
+    let hi = if table.exact { lo } else { lo + count }
+    let l = 0.0
+    let b = 0.0
+    if r.stop == 0 && at >= table.radius && at + count - table.radius <= r.end - r.start {
+        let start = at - table.radius + r.start
+        for i in 0..count {
+            let w = table.weights[lo + i] + (table.weights[hi + i] - table.weights[lo + i]) * t
+            l += x.left[start + i].to_f64() * w
+            b += x.right[start + i].to_f64() * w
+        }
+    } else {
+        for i in 0..count {
+            let j = (at + i).saturating_sub(table.radius)
+            let w = table.weights[lo + i] + (table.weights[hi + i] - table.weights[lo + i]) * t
+            l += r.read(x.left,j).to_f64() * w
+            b += r.read(x.right,j).to_f64() * w
+        }
+    }
+    (l.to_f32(),b.to_f32())
+}
+
+priv fn convert_region(x: Pcm, rate: u64, r: Region, f: Fraction, table: SincTable, first: u64, count: u64)
+    -> Pcm fails { EngineError } {
+    if count > 536870912 / (4 * x.channels) { fail limit("converted sample exceeds 512 MiB") }
+    let out = silence(rate,count)
+    out.channels = x.channels
+    let (at,rem) = mul_div(first,f.n,f.d)?
+    let _ = mul_div(first + count,f.n,f.d)?
+    let advance = f.n / f.d
+    let extra = f.n % f.d
+    for i in 0..count {
+        let (l,b) = sample_pair(x,r,table,f,at,rem)?
+        out.left[i] = l
+        out.right[i] = b
+        at += advance
+        rem += extra
+        if rem >= f.d { rem -= f.d; at += 1 }
+    }
+    out
+}
+priv fn resample(x: Pcm, rate: u64) -> Pcm needs { Libm } fails { EngineError } {
+    let f = playback_rate(x.rate,rate,1.0,1.0)?
+    let table = sinc_table(f,true)?
+    convert_region(x,rate,Region { end:x.frames() },f,table,0,f.extent(x.frames())?)?
+}
+
+test "sample coordinates keep exact rational steps, loop boundaries and a finite extent" {
+    let f = playback_rate(44100,48000,220.0,440.0) ?? Fraction { n: 0, d: 1 }
+    assert f.n == 147 && f.d == 320
+    assert (f.extent(44100) ?? 0) == 96000
+    let r = Region { start:2,end:10,repeat:2,stop:6,fade:2 }
+    let samples: [f32;10] = [0.0,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0]
+    assert r.read(samples,5) == 6.0 && r.read(samples,6) == 6.0
+}

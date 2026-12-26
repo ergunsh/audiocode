@@ -31,7 +31,7 @@ pub struct Part {
     id: str, instrument: str, graph: str, root_id: str, stream: str, choke: str, steal: str,
     gain: f32, voices: u64, glide: f64 = 0.0, one_shot: bool = false, envelope: Envelope = Envelope {},
     window: SectionWindow = SectionWindow {}, notes: Vec<ScheduledNote> = [],
-    latency: u64 = 0, ghost: bool = false,
+    latency: u64 = 0, ghost: bool = false, frozen: bool = false,
 }
 pub struct Performance {
     rate: u64, frames: u64, seed: i64, parts: Vec<Part> = [], latency: u64 = 0,
@@ -82,7 +82,10 @@ priv fn schedule_part(mut perf: Performance, p: J, source: J, clock: MusicalCloc
     let repeated = placement.instance != "" || placement.ghost
     if repeated && placement.cycle <= 0.0 { fail invalid("pattern cycle must be positive") }
     let cycle: u64 = 0
-    let limit_frame = std.num.min(perf.frames, part.window.cut)
+    // A synth's lookahead continues beyond a section cut. The window
+    // mutes its output, while sample voices retire at the section edge.
+    let sample = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player"
+    let limit_frame = if sample { std.num.min(perf.frames, part.window.cut) } else { perf.frames }
     while events.len() > 0 {
         let offset = cycle.to_f64() * placement.cycle
         if repeated && offset >= placement.length { break }
@@ -133,6 +136,10 @@ priv fn note_binding(p: J, part: Part, note: ScheduledNote, rate: f64, seed: i64
     let ctx = Binding { rate, seed, note: note.id.clone(), start: note.start, release: note.release,
         frequency: note.pitch, velocity: note.velocity.to_f64(), glide_from: note.glide_from, glide_time: part.glide,
         note_seed: salt }
+    if part.frozen {
+        bind_values(mut ctx,p.field("materializations").field(part.id).field("parameters").field("values"))?
+        return ctx
+    }
     if !bindings.empty() {
         let variant = bindings.s("variant")
         if variant != "" {

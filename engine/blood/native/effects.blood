@@ -63,11 +63,20 @@ priv fn process_chain(p: J, chain: J, ctx: Binding, clock: MusicalClock, frames:
     -> Timing needs { Libm } fails { EngineError } {
     let t = input
     let process = audio.frames() > 0
+    let finite_stages = source_kind(p) == "arrangement" && chain.len() > 1
+    for id in chain.items() {
+        let kind = p.field("effects").field(id.text()).s("type")
+        if kind != "delay" && kind != "reverb" && kind != "eq" { finite_stages = false }
+    }
     for id in chain.items() {
         let effect = p.field("effects").field(id.text())
         let kind = effect.s("type")
         match kind {
-            "eq" => { equalize(mut audio, effect, ctx, t.latency)? },
+            "eq" => {
+                equalize(mut audio, effect, ctx, t.latency)?
+                // Finite stages in a checkpointable chain end independently.
+                if finite_stages && process { truncate_pcm(mut audio,frames + t.latency + t.tail) }
+            },
             "compressor" | "limiter" => {
                 let ms = effect.f("lookahead")
                 if ms < 0.0 || ms > 60000.0 { fail bad_value("invalid dynamics lookahead") }

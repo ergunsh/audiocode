@@ -1,0 +1,196 @@
+namespace audiocode
+
+pub extern service NativeStretch {
+    fn process(left: [f32], right: [f32], mut out_left: [f32], mut out_right: [f32],
+               channels: i32, rate: i32, preview: i32) -> i32 = "ac_native_stretch"
+}
+
+priv fn invalid_clip(msg: str) -> EngineError { error("INVALID_CLIP",msg) }
+priv fn clip_extent(n: f64) -> u64 fails { EngineError } {
+    if !n.is_finite() || n < 0.0 || n > 67108864.0 { fail limit("clip preparation exceeds 256 MiB") }
+    std.num.max(1,n.round().to_u64())
+}
+
+priv fn convert_extent(x: Pcm, frames: u64, rate: u64) -> Pcm needs { Libm } fails { EngineError } {
+    if frames == 0 || x.frames() == 0 { fail invalid_clip("cannot convert empty PCM") }
+    let f = Fraction { n:x.frames(), d:frames }
+    let table = sinc_table(f,true)?
+    convert_region(x,rate,Region { end:x.frames() },f,table,0,frames)?
+}
+
+// A perfectly correlated stereo signal is stretched as one component. This
+// preserves exact pan and polarity even when independent phase estimates drift.
+priv fn mono_component(x: Pcm) -> (u64,f64) {
+    if x.channels == 1 { return (0,1.0) }
+    let peak: f32 = 0.0
+    let at: u64 = 0
+    let side: u64 = 0
+    for i in 0..x.frames() { if x.left[i].abs() > peak { peak = x.left[i].abs(); at = i } }
+    for i in 0..x.frames() { if x.right[i].abs() > peak { peak = x.right[i].abs(); at = i; side = 1 } }
+    if peak == 0.0 { return (0,0.0) }
+    let gain = if side == 0 { x.right[at].to_f64() / x.left[at].to_f64() } else { x.left[at].to_f64() / x.right[at].to_f64() }
+    for i in 0..x.frames() {
+        let main = if side == 0 { x.left[i] } else { x.right[i] }
+        let other = if side == 0 { x.right[i] } else { x.left[i] }
+        if (main.to_f64() * gain).to_f32() != other { return (2,0.0) }
+    }
+    (side,gain)
+}
+priv fn stretch(x: Pcm, count: u64, preview: bool) -> Pcm needs { NativeStretch } fails { EngineError } {
+    let n = x.frames()
+    if n == 0 || count == 0 || x.rate < 8000 || x.rate > 192000 { fail invalid_clip("invalid stretch duration or sample rate") }
+    if (n + 2 * count) * x.channels * 4 + 33554432 > 268435456 || (x.rate * 12 + 99) / 100 * n / count + 1 + n > 2147483647 {
+        fail limit("stretch workspace exceeds 256 MiB")
+    }
+    if n == count { return x.excerpt(0,n) }
+    let out = silence(x.rate,count)
+    out.channels = x.channels
+    let (side,gain) = mono_component(x)
+    let quality: i32 = if preview { 1 } else { 0 }
+    let status = if side == 1 {
+        NativeStretch.process(x.right,x.left,mut out.right,mut out.left,1,x.rate.to_i32(),quality)
+    } else {
+        NativeStretch.process(x.left,x.right,mut out.left,mut out.right,if side == 0 { 1 } else { 2 },x.rate.to_i32(),quality)
+    }
+    if status == 1 { fail limit("stretch allocation failed") }
+    if status != 0 { fail invalid_clip("stretch failed") }
+    for i in 0..count {
+        if side == 0 { out.right[i] = (out.left[i].to_f64() * gain).to_f32() }
+        if side == 1 { out.left[i] = (out.right[i].to_f64() * gain).to_f32() }
+        if !out.left[i].is_finite() || !out.right[i].is_finite() { fail invalid_clip("stretch produced non-finite samples") }
+    }
+    out
+}
+priv fn stretch_pitch(x: Pcm, count: u64, shift: f64, preview: bool) -> Pcm needs { NativeStretch, Libm } fails { EngineError } {
+    let intermediate = clip_extent(count.to_f64() * Libm.pow(2.0,shift / 12.0))?
+    let wet = stretch(x,intermediate,preview)?
+    if intermediate == count { return wet }
+    convert_extent(wet,count,x.rate)?
+}
+
+priv fn clip_fade(mut audio: Pcm, head: u64, tail: u64) {
+    let n = audio.frames()
+    for i in 0..n {
+        if i >= head && n - 1 - i >= tail { continue }
+        let a = if i < head { i.to_f64() / head.to_f64() } else { 1.0 }
+        let b = if n - 1 - i < tail { (n - 1 - i).to_f64() / tail.to_f64() } else { 1.0 }
+        audio.left[i] *= (a * b).to_f32()
+        audio.right[i] *= (a * b).to_f32()
+    }
+}
+
+priv fn clip_selection(src: Pcm, config: J) -> (u64,u64) fails { EngineError } {
+    let range = config.field("sourceRangeMs")
+    if range.empty() { return (0,src.frames()) }
+    let a = range.at(0).num()
+    let b = range.at(1).num()
+    if range.len() != 2 || a < 0.0 || b <= a { fail invalid_clip("invalid clip source range") }
+    if b > src.frames().to_f64() / src.rate.to_f64() * 1000.0 { fail bad_range() }
+    let start = round_even(a / 1000.0 * src.rate.to_f64()).to_u64()
+    let end = round_even(b / 1000.0 * src.rate.to_f64()).to_u64()
+    if start >= end || end > src.frames() { fail bad_range() }
+    (start,end)
+}
+
+priv fn adapt_clip(src: Pcm, config: J, frames: u64, rate: u64) -> Pcm needs { NativeStretch, Libm } fails { EngineError } {
+    let speed = config.f("rate")
+    let shift = config.f("transpose")
+    let quality = config.s("quality")
+    let duration = (frames + 1).to_f64() / rate.to_f64() * 1000.0
+    if speed <= 0.0 || (quality != "preview" && quality != "final") || src.frames() == 0 || frames == 0 ||
+        config.f("fadeInMs") < 0.0 || config.f("fadeOutMs") < 0.0 || config.f("fadeInMs") > duration || config.f("fadeOutMs") > duration {
+        fail invalid_clip("invalid clip adaptation or fades")
+    }
+    let (start,end) = clip_selection(src,config)?
+    let count = clip_extent((end - start).to_f64() * rate.to_f64() / src.rate.to_f64() / speed)?
+    if (src.frames() + end - start + count + frames) * src.channels * 4 + 1048576 > 268435456 {
+        fail limit("clip preparation exceeds 256 MiB")
+    }
+    let selected = src.excerpt(start,end - start)
+    if config.field("reverse").flag() { selected.left.reverse(); selected.right.reverse() }
+    let audio = if speed == 1.0 { resample(selected,rate)? } else { convert_extent(selected,count,rate)? }
+    let fit = config.field("stretch").flag()
+    if fit || shift != 0.0 {
+        audio = stretch_pitch(audio,if fit { frames } else { audio.frames() },shift,quality == "preview")?
+    }
+    if audio.frames() != frames { audio = audio.excerpt(0,frames) }
+    let head = round_even(config.f("fadeInMs") / 1000.0 * rate.to_f64()).to_u64()
+    let tail = round_even(config.f("fadeOutMs") / 1000.0 * rate.to_f64()).to_u64()
+    clip_fade(mut audio,std.num.min(head,frames),std.num.min(tail,frames))
+    audio
+}
+
+priv fn clip_key(id: str, frames: u64) -> str { "adapted:$id:$frames" }
+priv fn clip_manifest(identity: str, hash: str, pcm: [u8]) -> str {
+    object([("hash",quote(hash)),("identity",identity.clone()),("pcmHash",quote(digest(pcm)))])
+}
+priv fn read_prepared_clip(dir: str, identity: str, hash: str, rate: u64, frames: u64, channels: u64) -> Pcm
+    needs { std.sys.Fs } fails { EngineError } {
+    let pcm = read_file("$dir/native.pcm")?
+    if read_text("$dir/manifest.json")? != clip_manifest(identity,hash,pcm) {
+        fail error("CACHE_CORRUPT","clip preparation differs")
+    }
+    planar_audio(pcm,rate,frames,channels)?
+}
+
+priv fn resolve_clip(src: Pcm, config: J, frames: u64, rate: u64, identity: str, hash: str, mut cache: Cache) -> Pcm
+    needs { std.sys.Fs, std.sys.Clock, NativeStretch, Libm } fails { EngineError } {
+    let dir = "${cache.dir}/clip-preparations/${hex_hash(hash)}"
+    let key = "clip-preparation:$hash"
+    if exists(dir) {
+        let read = try { read_prepared_clip(dir,identity,hash,rate,frames,src.channels)? }
+        match move read {
+            .Ok(audio) => { cache.record(key,true); return audio },
+            .Err(e) => cache.corrupt(dir,key,e.message)?,
+        }
+    }
+    cache.record(key,false)
+    let out = adapt_clip(src,config,frames,rate)?
+    if !cache.readonly {
+        let pcm = out.planar()
+        mkdir(dir)?
+        publish("$dir/native.pcm",pcm)?
+        publish("$dir/manifest.json",clip_manifest(identity,hash,pcm))?
+    }
+    out
+}
+priv fn cached_clip(src: Pcm, config: J, frames: u64, rate: u64, mut cache: Cache) -> Pcm
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    let identity = object([("adaptation",canonical(config)),("channels","${src.channels}"),("frames","$frames"),
+        ("sampleRate","$rate"),("sourceFrames","${src.frames()}"),("sourceHash",quote(digest(src.planar()))),
+        ("sourceRate","${src.rate}"),("version",quote("signalsmith-1.3.2-finite-sinc-v1"))])
+    let hash = digest(identity)
+    if cache.readonly { return resolve_clip(src,config,frames,rate,identity,hash,mut cache)? }
+    let locks = "${cache.dir}/locks"
+    mkdir(locks)?
+    let lock = std.os.lock_file_blocking("$locks/clip-preparations-${hex_hash(hash)}.lock") catch {
+        _ => fail error("IO_ERROR","cannot lock clip cache")
+    }
+    let result = try { resolve_clip(src,config,frames,rate,identity,hash,mut cache)? }
+    std.os.close_quiet(move lock)
+    match move result { .Ok(audio) => audio, .Err(e) => fail e }
+}
+
+priv fn prepare_clips(p: J, rate: u64, mut bank: Bank, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    if source_kind(p) != "arrangement" || p.field("clips").len() == 0 { return }
+    let layout = arrangement_layout(p,musical_clock(p)?,rate)?
+    for item in layout.clips {
+        let clip = p.field("clips").field(item.name)
+        let config = clip.field("adaptation")
+        if config.empty() { continue }
+        let name = clip_key(item.name,item.original)
+        if bank.slots.lookup(name) is .Some(_) { continue }
+        let graph = p.field("dspGraphs").field(clip.s("graph"))
+        let node = graph.field("nodes").field(clip.s("root"))
+        let args = node.field("parameters")
+        let key = canonical(args)
+        if node.s("type") == "sample-player" {
+            prepare_buffer(p,args,rate,true,mut bank,mut cache)?
+            key = object([("buffer",canonical(args))])
+        }
+        let slot = bank.find(key)?
+        let audio = cached_clip(bank.samples[slot],config,item.original,rate,mut cache)?
+        let _ = bank.store(name,move audio)
+    }
+}

@@ -62,8 +62,9 @@ pub fn Command.dir(c: Command, key: str) -> str fails { EngineError } {
     path
 }
 
-priv fn run(c: Command) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+priv fn run(c: Command) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let started = std.sys.Clock.now()
+    if c.cmd == "import" { return import_sample(c)? }
     if c.cmd == "build" || c.cmd == "render" || c.cmd == "estimate" {
         let doc = read_doc(c.arg("--ir")?)?
         let p = root(doc)
@@ -76,7 +77,7 @@ priv fn run(c: Command) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Libm } {
+    provide { std.sys.Host, std.os.Libc, NativeStretch, Libm } {
         let result = try { run(parse_command(std.os.args())?)? }
         let (output, status) = match move result {
             .Ok(text) => (text, 0u8),

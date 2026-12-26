@@ -4,5 +4,7 @@ Package {
     toolchain: "0.0.23"
     ffi: Ffi {
         symbols: ["ac_*", "sinf", "cosf", "powf", "sin", "cos", "pow", "log", "log2", "log10", "exp", "tan", "tanh", "atan", "atan2", "sqrt", "acos", "tanf", "atanf", "tanhf", "expf", "logf", "log10f", "sqrtf", "floor", "ceil"]
+        linux: Link { lib_dirs: ["host"], libs: ["audiocode_host", "stdc++"] }
+        macos: Link { lib_dirs: ["host"], libs: ["audiocode_host", "c++"] }
     }
 }

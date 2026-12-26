@@ -4,7 +4,10 @@ pub const BLOCK: u64 = 512
 
 // Owned, decoded sample buffers. Compiled graph nodes retain only indices.
 // This keeps asset lookup and parsing out of the processing loop.
-pub struct Bank { slots: Map<str, u64> = Map.new(), samples: Vec<Pcm> = [] }
+pub struct Bank {
+    duration: f64 = 0.0, slots: Map<str, u64> = Map.new(), samples: Vec<Pcm> = [],
+    rates: Map<str,u64> = Map.new(), tables: Vec<SincTable> = [], table_bytes: u64 = 0,
+}
 pub fn Bank.find(bank: Bank, key: str) -> u64 fails { EngineError } {
     bank.slots.get(key) catch { _ => fail error("MISSING_SAMPLE", "missing sample or materialization") }
 }

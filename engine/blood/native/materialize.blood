@@ -1,0 +1,231 @@
+namespace audiocode
+
+// A materialized subtree has its own seed, finite excitation window and tail.
+// The descriptor binds the complete dependency closure without rendering it.
+pub struct Dependencies {
+    assets: Vec<str> = [], graphs: Vec<(str,str)> = [],
+    seen: Set<str> = Set.new(), active: Set<str> = Set.new(),
+}
+priv fn dependency_asset(p: J, reference: J, mut d: Dependencies) fails { EngineError } {
+    let a = p.field("assets").field(reference.s("logicalName"))
+    if !a.object() { fail error("MISSING_SAMPLE","unknown source in materialization") }
+    let hash = a.s("pcmHash")
+    if d.seen.insert(hash.clone()) { d.assets.push(hash) }
+}
+priv fn dependency_graph(p: J, id: str, mut d: Dependencies) fails { EngineError } {
+    if !d.active.insert(id.clone()) { fail error("INVALID_ROUTE_CYCLE","materialization dependency cycle") }
+    if d.active.len() > 64 { fail limit("materialization dependency depth exceeds 64") }
+    let record = p.field("materializations").field(id)
+    let g = p.field("dspGraphs").field(record.s("graph"))
+    check(!g.empty() && record.s("root") == g.s("root"),"missing materialization graph or root")?
+    if d.seen.insert(id.clone()) {
+        if d.active.len() > 1 { d.graphs.push((id.clone(),quote(g.field("nodes").field(g.s("root")).s("structuralHash")))) }
+        let nodes = g.field("nodes")
+        for key in nodes.keys() {
+            let v = nodes.field(key)
+            let args = v.field("parameters")
+            match v.s("type") {
+                "convolve" => dependency_asset(p,args.field("impulse"),mut d)?,
+                "sample-player" => dependency_asset(p,args,mut d)?,
+                "materialization-player" => dependency_graph(p,args.s("materialization"),mut d)?,
+                "voice-sample-player" => {
+                    for entry in args.field("sources").items() {
+                        if !entry.field("buffer").empty() { dependency_asset(p,entry.field("buffer"),mut d)? }
+                        else { dependency_graph(p,entry.s("materialization"),mut d)? }
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+    let _ = d.active.remove(id)
+}
+
+pub struct Frozen {
+    hash: str, graph_hash: str, stream: str, seed: i64, rate: u64,
+    frames: u64, total: u64, fields: Vec<(str,str)>,
+}
+
+priv fn frozen_info(p: J, record: J, rate: u64, inherited: i64, profile: str) -> Frozen fails { EngineError } {
+    let id = record.s("id")
+    let d = Dependencies {}
+    dependency_graph(p,id,mut d)?
+    d.assets.sort()
+    let g = p.field("dspGraphs").field(record.s("graph"))
+    let graph_hash = g.field("nodes").field(record.s("root")).s("structuralHash")
+    let stream = p.field("instruments").field(record.s("instrument")).s("randomStreamId")
+    if stream == "" { stream = graph_hash.clone() }
+    let seed = if record.field("seed").number() { record.field("seed").int() } else { inherited }
+    let duration = record.f("durationMs")
+    let tail = record.f("tailMs")
+    if duration <= 0.0 || tail < 0.0 || duration + tail > 3600000.0 { fail bad_value("invalid materialization duration") }
+    let frames = milliseconds_frames(duration,rate.to_f64())
+    let total = milliseconds_frames(duration + tail,rate.to_f64())
+    let kind = record.s("kind")
+    check(kind == "instrument" || kind == "signal","unknown materialization kind")?
+    let fields: Vec<(str,str)> = [
+        ("assetPcmHashes",std.json.encode(d.assets)),("durationMs",num(duration)),("engineProfileHash",quote(profile)),
+        ("graphDependencies",sorted_object(d.graphs)),("kind",quote("materialization")),
+        ("materializationIdentityVersion",quote("4")),("noteHz",canonical(record.field("noteHz"))),
+        ("parameters",canonical(record.field("parameters"))),("resolvedGraphHash",quote(graph_hash)),("resolvedSeed","$seed"),
+        ("sampleRate","$rate"),("tailMs",num(tail)),("templateKind",quote(kind)),("velocity",canonical(record.field("velocity"))),
+        ("voiceRandomStream",if kind == "instrument" { quote(stream) } else { "null" }),
+    ]
+    fields.push(("schemaVersion",quote(p.s("schemaVersion"))))
+    let hash = digest(sorted_object(fields))
+    fields[fields.len() - 1] = ("schemaVersion",quote("4"))
+    fields.push(("sourceFrames","$frames"))
+    fields.push(("frames","$total"))
+    fields.push(("byteLength","${total * 8}"))
+    fields.push(("channels","2"))
+    fields.push(("materializationHash",quote(hash)))
+    Frozen { hash,graph_hash,stream,seed,rate,frames,total,fields }
+}
+
+pub fn Frozen.manifest(s: Frozen, bytes: [u8]) -> str {
+    let fields: Vec<(str,str)> = [("pcmHash",quote(digest(bytes)))]
+    for pair in s.fields { fields.push((pair.0.clone(),pair.1.clone())) }
+    "${sorted_object(fields)}\n"
+}
+priv fn read_frozen(s: Frozen, dir: str) -> Pcm needs { std.sys.Fs } fails { EngineError } {
+    let bytes = read_file("$dir/native.pcm")?
+    if read_text("$dir/manifest.json")? != s.manifest(bytes) {
+        fail error("CACHE_CORRUPT","materialization manifest or PCM differs")
+    }
+    decode_planar(bytes,s.rate,s.total)?
+}
+
+priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> Pcm needs { Libm } fails { EngineError } {
+    let part = part_for(p,record,SectionWindow {})?
+    part.id = record.s("id")
+    part.frozen = true
+    part.stream = s.stream.clone()
+    let pitch = if record.field("noteHz").empty() { 440.0 } else { record.f("noteHz").to_f32().to_f64() }
+    let note = ScheduledNote { id:"materialization-note", index:0, start:0, off:s.frames, end:s.total,
+        velocity:record.f("velocity").to_f32(), pitch, glide_from:pitch, midi:0.0, onset:0.0, duration:0.0 }
+    if !part.one_shot && s.frames < s.total {
+        release_note(mut note,part.envelope,s.frames,part.envelope.release,s.rate.to_f64())
+    }
+    let player = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id)
+    if player.s("type") == "voice-sample-player" {
+        let event = sample_for(p,part,note,s.rate,bank)?
+        bank.admit(event)?
+    }
+    part.notes.push(note)
+    allocate_part(p,mut part,s.rate,s.seed,bank)?
+    part_audio(p,part,s.rate,s.seed,bank,s.total)?
+}
+
+priv fn make_frozen(p: J, record: J, s: Frozen, mut cache: Cache)
+    -> Pcm needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let key = "materialization:${s.hash}"
+    let dir = "${cache.dir}/materializations/${hex_hash(s.hash)}"
+    if exists(dir) {
+        let read = try { read_frozen(s,dir)? }
+        match move read {
+            .Ok(audio) => { cache.record(key,true); return audio },
+            .Err(e) => cache.corrupt(dir,key,e.message)?,
+        }
+    }
+    cache.record(key,false)
+    let graph = p.field("dspGraphs").field(record.s("graph"))
+    let child = Bank {}
+    prepare_inputs(p,graph,record.s("root"),s.rate,s.seed,mut child,mut cache)?
+    let audio = if record.s("kind") == "instrument" {
+        materialized_instrument(p,record,s,mut child)?
+    } else {
+        let g = compile_graph(graph,record.s("root"),Binding {rate:s.rate.to_f64(),seed:s.seed},child,s.frames)?
+        g.render(child,0,s.total)?
+    }
+    if !cache.readonly {
+        let pcm = audio.planar()
+        mkdir(dir)?
+        publish("$dir/native.pcm",pcm)?
+        publish("$dir/manifest.json",s.manifest(pcm))?
+    }
+    audio
+}
+
+priv fn prepare_frozen(p: J, spec: J, rate: u64, seed: i64, mut bank: Bank, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let name = canonical(spec)
+    if bank.slots.lookup(name) is .Some(_) { return }
+    let record = p.field("materializations").field(spec.s("materialization"))
+    let s = frozen_info(p,record,rate,seed,cache.profile_hash)?
+    if cache.readonly {
+        let _ = bank.store(name,make_frozen(p,record,s,mut cache)?)
+        return
+    }
+    let locks = "${cache.dir}/locks"
+    mkdir(locks)?
+    let lock = std.os.lock_file_blocking("$locks/materializations-${hex_hash(s.hash)}.lock") catch {
+        _ => fail error("IO_ERROR","cannot lock materialization cache")
+    }
+    let result = try { make_frozen(p,record,s,mut cache)? }
+    std.os.close_quiet(move lock)
+    match move result {
+        .Ok(audio) => { let _ = bank.store(name,move audio) },
+        .Err(e) => fail e,
+    }
+}
+
+priv fn prepare_buffer(p: J, spec: J, rate: u64, voice: bool, mut bank: Bank, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let name = if voice { object([("buffer",canonical(spec))]) } else { canonical(spec) }
+    if bank.slots.lookup(name) is .Some(_) { return }
+    let a = p.field("assets").field(spec.s("logicalName"))
+    let audio = load_asset(a,mut cache)?
+    transforms(mut audio,spec.field("transforms"))?
+    if source_kind(p) == "buffer" { bank.duration = audio.frames().to_f64() / audio.rate.to_f64() }
+    if !voice && audio.rate != rate { audio = resample(audio,rate)? }
+    let _ = bank.store(name,move audio)
+}
+
+priv fn prepare_inputs(p: J, g: J, target: str, rate: u64, seed: i64, mut bank: Bank, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let nodes = g.field("nodes")
+    for item in plan(g,target)? {
+        let node = nodes.field(item.id)
+        let spec = node.field("parameters")
+        match node.s("type") {
+            "sample-player" => prepare_buffer(p,spec,rate,false,mut bank,mut cache)?,
+            "convolve" => prepare_buffer(p,spec.field("impulse"),rate,false,mut bank,mut cache)?,
+            "materialization-player" => prepare_frozen(p,spec,rate,seed,mut bank,mut cache)?,
+            "voice-sample-player" => {
+                for entry in spec.field("sources").items() {
+                    if entry.field("buffer").empty() { prepare_frozen(p,entry,rate,seed,mut bank,mut cache)? }
+                    else { prepare_buffer(p,entry.field("buffer"),rate,true,mut bank,mut cache)? }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn prepare_bank(p: J, r: Request, mut cache: Cache) -> Bank
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let bank = Bank {}
+    let graphs = p.field("dspGraphs")
+    if !timeline(p) {
+        prepare_inputs(p,graphs.field(r.graph_id),r.node,r.rate,r.seed,mut bank,mut cache)?
+        return bank
+    }
+    let used: Set<str> = Set.new()
+    for id in p.field("patterns").keys() {
+        let pattern = p.field("patterns").field(id)
+        let instrument = p.field("instruments").field(pattern.s("instrument"))
+        let graph = instrument.s("graph")
+        if used.insert(graph.clone()) {
+            prepare_inputs(p,graphs.field(graph),instrument.s("root"),r.rate,r.seed,mut bank,mut cache)?
+        }
+        admit_pattern(p,pattern,r.rate,mut bank)?
+    }
+    for id in p.field("clips").keys() {
+        let clip = p.field("clips").field(id)
+        let graph = clip.s("graph")
+        if used.insert(graph.clone()) {
+            prepare_inputs(p,graphs.field(graph),clip.s("root"),r.rate,r.seed,mut bank,mut cache)?
+        }
+    }
+    bank
+}

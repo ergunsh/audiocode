@@ -44,6 +44,9 @@ priv fn synth_note(mut synth: Synth, note: ScheduledNote, env: Envelope, rate: u
 
 priv fn voice_audio(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64,
                     bank: Bank, until: u64, detector: bool) -> Pcm needs { Libm } fails { EngineError } {
+    if p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player" {
+        return sample_note(p,part,note,rate,bank,std.num.min(until,note.end).saturating_sub(note.start))?
+    }
     let ctx = note_binding(p, part, note, rate.to_f64(), seed)?
     let synth = prepare_synth(p, part, ctx)?
     let stop = std.num.min(until, note.end)
@@ -131,7 +134,13 @@ priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) ne
         }
         used[slot] = i
         part.notes[i].slot = slot
-        if part.one_shot {
+        if sample {
+            let event = sample_for(p,part,part.notes[i],rate,bank)?
+            if event.window.stop == 0 {
+                let length = event.step.extent(event.window.end - event.window.start)?
+                part.notes[i].end = std.num.min(part.notes[i].end,frame.saturating_add(length))
+            }
+        } else if part.one_shot {
             let ctx = note_binding(p, part, part.notes[i], rate.to_f64(), seed)?
             let synth = prepare_synth(p, part, ctx)?
             if !synth.parts.is_empty() {

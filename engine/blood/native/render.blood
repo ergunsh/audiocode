@@ -117,13 +117,14 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Ban
 }
 
 priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let _ = c.dir("--project-root")?
     let artifact = c.dir("--artifact-root")?
     let r = request(p, o, c.arg("--target")?, digest(canonical(p)))?
     let cache = cache_at(artifact, engine_profile(build_digest()?), c.cmd == "estimate")
-    let bank = Bank {}
-    let duration = project_duration(p, r.hz(), 0)?
+    let bank = prepare_bank(p,r,mut cache)?
+    prepare_clips(p,r.rate,mut bank,mut cache)?
+    let duration = if source_kind(p) == "buffer" { bank.duration } else { project_duration(p, r.hz(), 0)? }
     resolve_range(mut r, p, o.field("range"), duration)?
     let source = prepare_render(p, mut r, bank)?
     let tail = source.mix.result.tail

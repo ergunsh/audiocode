@@ -1,0 +1,77 @@
+namespace audiocode
+
+@derive(Copy)
+pub struct SampleEvent { source: u64, step: Fraction, window: Region, sinc: bool }
+
+priv fn table_id(f: Fraction, enabled: bool) -> str {
+    if !enabled || f.d == f.n { return "bypass" }
+    let scale = std.num.min(1.0,f.d.to_f64() / f.n.to_f64())
+    "${scale.to_bits()}:${std.num.min(f.d,1025)}"
+}
+
+priv fn sample_event(t: J, bank: Bank, index: u64, pitch: f32, rate: u64, pitched: bool)
+    -> SampleEvent fails { EngineError } {
+    let source = t.field("sources").at(index)
+    if source.missing() { fail error("INVALID_VARIANT_INDEX","sample index exceeds the available sources") }
+    let slot = bank.find(canonical(source))?
+    let src = bank.samples[slot].rate
+    let window = sample_region(t,bank.samples[slot].frames(),src)?
+    if pitched && t.field("rootNote").empty() { fail error("INVALID_PITCH","pitched sample requires rootNote") }
+    let step = if pitched { playback_rate(src,rate,pitch,t.f("rootNote").to_f32())? }
+        else { playback_rate(src,rate,1.0,1.0)? }
+    SampleEvent { source:slot,step,window,sinc:t.s("interpolation") == "sinc" }
+}
+
+pub fn Bank.admit(mut bank: Bank, event: SampleEvent) needs { Libm } fails { EngineError } {
+    let id = table_id(event.step,event.sinc)
+    if bank.rates.lookup(id) is .Some(_) { return }
+    let table = sinc_table(event.step,event.sinc)?
+    bank.table_bytes += table.weights.len() * 8 + 256
+    if bank.table_bytes > 67108864 { fail limit("sample resampling tables exceed 64 MiB") }
+    bank.rates.insert(id,bank.tables.len())
+    bank.tables.push(table)
+}
+
+priv fn admit_pattern(p: J, pattern: J, rate: u64, mut bank: Bank) needs { Libm } fails { EngineError } {
+    let instrument = p.field("instruments").field(pattern.s("instrument"))
+    let nodes = p.field("dspGraphs").field(instrument.s("graph")).field("nodes")
+    let player = nodes.field(nodes.field(instrument.s("root")).field("inputs").at(0).text())
+    if player.s("type") != "voice-sample-player" { return }
+    let t = player.field("parameters")
+    let pitched = pattern.s("kind") == "note-pattern"
+    for event in pattern.field("events").items() {
+        let pitch = event.field("pitch").f("frequencyHz").to_f32()
+        let prepared = sample_event(t,bank,event.field("sampleIndex").uint(),pitch,rate,pitched)?
+        bank.admit(prepared)?
+    }
+}
+
+priv fn sample_for(p: J, part: Part, note: ScheduledNote, rate: u64, bank: Bank) -> SampleEvent fails { EngineError } {
+    let t = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).field("parameters")
+    let pitched = if part.frozen { !p.field("materializations").field(part.id).field("noteHz").empty() }
+        else { p.field("patterns").field(part.id).s("kind") == "note-pattern" }
+    sample_event(t,bank,note.sample_index,note.pitch.to_f32(),rate,pitched)?
+}
+
+priv fn sample_note(p: J, part: Part, note: ScheduledNote, rate: u64, bank: Bank, count: u64) -> Pcm
+    needs { Libm } fails { EngineError } {
+    let event = sample_for(p,part,note,rate,bank)?
+    let table = bank.rates.get(table_id(event.step,event.sinc)) catch { _ => fail invalid("sample rate not prepared") }
+    let out = convert_region(bank.samples[event.source],rate,event.window,event.step,bank.tables[table],0,count)?
+    out.channels = 2
+    let hz = rate.to_f64()
+    let choke: f32 = (0.003f32 * rate.to_f32()).ceil()
+    for i in 0..count {
+        let frame = note.start + i
+        let env = gate_level(note,part.envelope,frame,hz).to_f32()
+        if note.choked && frame >= note.release {
+            let at = if !part.one_shot && note.off > note.start && note.off < note.release { note.off } else { std.u64.MAX }
+            env = part.envelope.sample(frame,note.start,at,hz).to_f32()
+            env *= std.num.max(0.0,1.0 - (frame + 1 - note.release).to_f32() / choke)
+        }
+        let gain = env * note.velocity
+        out.left[i] *= gain
+        out.right[i] *= gain
+    }
+    out
+}

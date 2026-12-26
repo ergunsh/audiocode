@@ -40,11 +40,15 @@ pub fn Pcm.planar(x: Pcm) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 priv fn decode_planar(data: [u8], rate: u64, frames: u64) -> Pcm fails { EngineError } {
-    if data.len() % 8 != 0 || data.len() / 8 != frames { fail error("INVALID_CACHE", "invalid PCM geometry") }
+    planar_audio(data,rate,frames,2)?
+}
+priv fn planar_audio(data: [u8], rate: u64, frames: u64, channels: u64) -> Pcm fails { EngineError } {
+    if (channels != 1 && channels != 2) || data.len() % (4 * channels) != 0 || data.len() / (4 * channels) != frames { fail error("INVALID_CACHE", "invalid PCM geometry") }
     let out = silence(rate, frames)
+    out.channels = channels
     for i in 0..frames {
         let l = std.f32.from_bits(std.bytes.load_u32_le(data, 4 * i))
-        let r = std.f32.from_bits(std.bytes.load_u32_le(data, 4 * (i + frames)))
+        let r = if channels == 1 { l } else { std.f32.from_bits(std.bytes.load_u32_le(data, 4 * (i + frames))) }
         if !l.is_finite() || !r.is_finite() { fail error("INVALID_CACHE", "non-finite sample") }
         out.left[i] = l
         out.right[i] = r
