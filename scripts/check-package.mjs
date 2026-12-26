@@ -4,6 +4,7 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { engineBackend, hostEngineFile } from '../dist/engine-backend.js';
 import { packagedEnginePath } from '../dist/native-engine.js';
 
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
@@ -20,7 +21,7 @@ const targets = process.argv.includes('--all')
 const engines = [];
 for (const target of targets) {
   const [platform, arch] = target.split('-');
-  const engine = process.argv.includes('--all') ? `native/${target}/audio-engine` : packagedEnginePath('.');
+  const engine = process.argv.includes('--all') ? `native/${target}/${hostEngineFile(engineBackend())}` : packagedEnginePath('.');
   await access(engine, constants.X_OK);
   const header = await readFile(engine);
   if (platform === 'darwin') {

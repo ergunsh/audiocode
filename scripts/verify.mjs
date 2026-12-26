@@ -6,6 +6,7 @@ import {run} from 'node:test';
 import {spec} from 'node:test/reporters';
 import {parseArgs} from 'node:util';
 import {scratchDirectory} from '../verification/support/workspace.mjs';
+import {engineBackend, localEngineFile} from '../packages/sdk/src/engine-backend.ts';
 import {discover, suites} from './test-suites.mjs';
 
 function command(executable, args, options = {}) {
@@ -68,7 +69,8 @@ const {positionals, values} = parseArgs({args, allowPositionals: true, options: 
   'test-name-pattern': {type: 'string', short: 't'},
   blood: {type: 'boolean'},
 }});
-if (values.blood && task !== 'smoke') throw new Error('Use npm run test:smoke -- --blood');
+if (values.blood) process.env.AUDIOCODE_BACKEND = 'blood';
+const backend = engineBackend();
 const all = discover();
 const full = task === 'full';
 const regular = task === 'test' || full;
@@ -100,9 +102,9 @@ if (task === 'check' || full) {
 if (selected.length) {
   if (selected.some(name => suites.bundled.includes(name))) npm('build:sdk');
   if (selected.some(name => !suites.sdk.includes(name) && !suites.scheduler.includes(name))) {
-    npm(values.blood ? 'build:engine:blood' : 'build:engine');
+    npm('build:engine');
     // Local suites must exercise this build even beside staged release binaries.
-    process.env.AUDIOCODE_ENGINE = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target', 'release/audio-engine');
+    process.env.AUDIOCODE_ENGINE = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target', localEngineFile(backend));
   }
   const files = selected.map(name => `dist-tests/tests/${name}.test.js`);
   if (regular) files.push(...globSync('verification/**/*.test.mjs'));
@@ -111,5 +113,5 @@ if (selected.length) {
 if (regular) npm('test:companion');
 if (full) {
   npm('test:engine');
-  npm('test:stretch');
+  if (backend === 'rust') npm('test:stretch');
 }
