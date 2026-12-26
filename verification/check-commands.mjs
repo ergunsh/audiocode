@@ -11,7 +11,7 @@ await using copy = await scratchDirectory(join(tmpdir(), 'audiocode-command-chec
 const at = path => join(copy.path, path);
 for (const path of ['package.json', 'tsconfig.json', 'tsconfig.tests.json', 'packages/sdk/src',
   'packages/companion/src', 'tests', 'engine/tests/fixtures', 'verification/support',
-  'scripts/verify.mjs', 'scripts/test-suites.mjs', 'scripts/generate-fixtures.mjs']) {
+  'scripts/verify.mjs', 'scripts/test-suites.mjs', 'scripts/generate-fixtures.mjs', 'scripts/sample-projects.mjs']) {
   await cp(path, at(path), {recursive: true});
 }
 await symlink(resolve('node_modules'), at('node_modules'), 'dir');
