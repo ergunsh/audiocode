@@ -43,6 +43,8 @@ priv fn public_id(name: str) fails { EngineError } {
 
 priv fn validate_profile(p: J) fails { EngineError } {
     let v = p.field("engineProfile")
+    expect_fields(v,["engineVersion","compilerVersion","resamplerVersion","canonicalizerVersion","defaultRegistryVersion",
+        "sampleFormat","nativeChannelLayout","defaultBlockSize","dspPrimitiveVersions","controlVersions"],"INVALID_IR")?
     let controls = v.field("controlVersions")
     if v.s("engineVersion") != "0.1.0" || v.s("compilerVersion") != "0.1.6"
         || v.s("resamplerVersion") != "kaiser-sinc-radius64-beta12-v1"
@@ -142,7 +144,11 @@ priv fn semantic_params(p: J, node: J) -> str fails { EngineError } {
     }
 }
 
-priv fn validate_graph(p: J, g: J) fails { EngineError } {
+priv fn validate_graph(p: J, g: J) needs { Libm } fails { EngineError } {
+    expect_fields(g,["id","root","nodes","aliases"],"INVALID_IR")?
+    let declared: Set<str> = Set.new()
+    let aliases = g.field("aliases")
+    let voice = g.field("nodes").field(g.s("root")).s("type") == "voice-gate"
     let order = plan(g, g.s("root"))?
     let nodes = g.field("nodes")
     check(order.len() == nodes.len(), "unreachable graph node")?
@@ -160,7 +166,15 @@ priv fn validate_graph(p: J, g: J) fails { EngineError } {
         let hash = digest(object(fields))
         check(hash == node.s("structuralHash"), "structural hash mismatch for ${slot.id}")?
         hashes.push(hash)
+        validate_node(p,node,voice)?
+        if !node.field("explicitId").empty() {
+            let name = node.s("explicitId")
+            public_id(name)?
+            if !declared.insert(name.clone()) { fail error("DUPLICATE_ID","duplicate explicit ID: $name") }
+            check(aliases.s(name) == slot.id,"explicit ID and alias differ")?
+        }
     }
+    check(aliases.len() == declared.len(),"unbound alias")?
 }
 
 priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
@@ -170,23 +184,37 @@ priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
     if p.s("schemaVersion") != "2.28" {
         fail error("UNSUPPORTED_SCHEMA_VERSION", "engine requires schema 2.28")
     }
+    let _ = musical_clock(p)?
     validate_profile(p)?
-    validate_clips(p)?
-    for id in p.field("effects").keys() {
-        let fx = p.field("effects").field(id)
-        if fx.s("type") == "wasm-v1" {
-            let _ = guest_effect(fx,Binding { rate:48000.0 })?
-            check(fx.s("structuralHash") == digest(except_fields(fx,["id","structuralHash"])),"effect structural hash mismatch")?
+    expect_fields(p.field("roots"),["arrangement","master"],"INVALID_IR")?
+    for key in ["assets","materializations","dspGraphs","instruments","patterns","sections","clips","arrangements",
+                "effects","masters","buses","aliases"] {
+        let v = p.field(key)
+        check(v.missing() || v.object(),"expected object: $key")?
+    }
+    for key in p.field("assets").keys() {
+        let asset = p.field("assets").field(key)
+        logical_name(key)?
+        expect_fields(asset,["logicalName","pcmHash","sourceHash","frames","sampleRate","channels"],"INVALID_IR")?
+        let rate = asset.field("sampleRate").uint()
+        let channels = asset.field("channels").uint()
+        if asset.s("logicalName") != key || !valid_hash(asset.s("pcmHash")) || !valid_hash(asset.s("sourceHash")) ||
+            rate == 0 || rate > 4294967295 || asset.field("frames").uint() == 0 || (channels != 1 && channels != 2) {
+            fail error("INVALID_SAMPLE","invalid asset metadata for $key")
         }
     }
+    validate_clips(p)?
+    validate_effects(p)?
     check(p.field("masters").len() == 1 && p.field("masters").field(master_id(p)).s("id") == master_id(p), "missing master root")?
     public_id(master_id(p))?
     check(!p.field("buses").field(main_bus_id(p)).missing(), "master input bus is missing")?
     check(source_kind(p) == "arrangement" || p.field("buses").len() == 1, "expected one standalone bus")?
     for key in p.field("buses").keys() {
         public_id(key)?
+        check_bus(p,p.field("buses").field(key))?
         check(p.field("buses").field(key).s("id") == key, "bus record ID mismatch")?
     }
+    validate_routes(p)?
     let graphs = p.field("dspGraphs")
     if !timeline(p) {
         check(!p.field("dspGraphs").field(main_graph_id(p)).missing(), "main graph is missing")?

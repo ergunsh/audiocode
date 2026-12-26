@@ -1,0 +1,265 @@
+namespace audiocode
+
+// Validate the authored control tree before binding it to a note. Sampling
+// one note at one rate cannot prove that the declared units, clocks, input
+// scope, seed dependencies or structural hashes are correct.
+priv fn require_unit(actual: str, expected: str) fails { EngineError } {
+    if actual != expected { fail error("UNIT_MISMATCH","expected $expected, found $actual") }
+}
+
+priv fn finite(v: J) -> bool { v.number() && v.num().is_finite() }
+
+priv fn tagged(v: J, expected: str) -> f64 fails { EngineError } {
+    if v.empty() { fail invalid("missing $expected value") }
+    if expected == "scalar" {
+        if !finite(v) { fail error("UNIT_MISMATCH","expected a scalar number") }
+        return v.num()
+    }
+    require_unit(v.s("unit"),expected)?
+    if v.len() != 2 || !finite(v.field("value")) { fail bad_value("invalid $expected value") }
+    v.value()
+}
+
+priv fn require_control(ok: bool, message: str) fails { EngineError } {
+    if !ok { fail control_error(message) }
+}
+
+priv fn control_form(c: J, names: [str], inputs: u64) fails { EngineError } {
+    let params = c.field("parameters")
+    require_control(c.field("inputs").array() && c.field("inputs").len() == inputs && params.object(),
+        "invalid inputs for ${c.s("type")}")?
+    expect_fields(params,names,"UNKNOWN_PARAM")?
+}
+
+priv fn control_norm(v: J) fails { EngineError } {
+    let n = tagged(v,"norm")?
+    require_control(n >= 0.0 && n <= 1.0,"expected a normalized parameter")?
+}
+priv fn control_curve(c: J, pattern: bool) fails { EngineError } {
+    let p = c.field("parameters")
+    let u = c.s("unit")
+    let mode = p.s("interpolation")
+    let musical = !p.field("clock").empty()
+    if pattern {
+        control_form(c,["points","interpolation","rateHz","clock"],0)?
+        require_control(c.s("scope") == "project" && (u == "norm" || u == "scalar" || u == "db-gain" || u == "bipolar"),
+            "invalid pattern control scope or unit")?
+        let hz = p.field("rateHz")
+        require_control(!hz.missing() && (hz.empty() || (finite(hz) && hz.num() > 0.0 && hz.num() <= 96000.0)),
+            "invalid pattern rate")?
+    } else { control_form(c,["points","interpolation"],0)? }
+    require_control(mode == "step" || mode == "linear" || (!pattern && mode == "exponential"),"invalid curve interpolation")?
+    let points = p.field("points")
+    require_control(points.array() && points.len() > 0 && points.len() <= 100000,"invalid curve length")?
+    let last = -1.0
+    let previous = whole(0)
+    let first = true
+    for point in points.items() {
+        require_control(point.object() && point.len() == 2,"expected curve time and value")?
+        if musical {
+            let at = exact_beat(point.field("at"))?
+            require_control(first || previous.before(at),"pattern beats out of order")?
+            previous = at
+        } else {
+            let at = tagged(point.field("at"),"ms")?
+            require_control(at >= 0.0 && (at > last || (!pattern && at == last)),"curve points out of order")?
+            last = at
+        }
+        let value = tagged(point.field("value"),u)?
+        if pattern && (u == "norm" || u == "bipolar") {
+            let min = if u == "norm" { 0.0 } else { -1.0 }
+            require_control(min <= value && value <= 1.0,"pattern value out of range")?
+        }
+        first = false
+    }
+}
+
+priv fn control_rate(p: J, unit: str) fails { EngineError } {
+    require_control((unit == "hz" || unit == "beats" || unit == "bars") && (unit == "hz") == p.field("clock").missing(),
+        "control clock and rate unit differ")?
+}
+
+priv fn random_control(c: J) -> bool fails { EngineError } {
+    let kind = c.s("type")
+    let p = c.field("parameters")
+    let moving = kind == "sample-hold" || kind == "random-walk"
+    if kind == "random-walk" {
+        control_form(c,["algorithm","seed","randomStreamId","rate","interpolation","step","clock"],0)?
+        control_norm(p.field("step"))?
+    } else if moving { control_form(c,["algorithm","seed","randomStreamId","rate","interpolation","clock"],0)? }
+    else { control_form(c,["algorithm","seed","randomStreamId"],0)? }
+    require_unit(c.s("unit"),if kind == "random-unipolar" { "norm" } else { "bipolar" })?
+    require_control(p.s("algorithm") == "stochastic-control-v1","unknown stochastic algorithm")?
+    let seed = p.field("seed")
+    require_control(!seed.missing() && (seed.empty() || (seed.number() && seed.node.as_i64() is .Some(_) &&
+        seed.num().abs() <= 9007199254740991.0)),"invalid control seed")?
+    public_id(p.s("randomStreamId"))?
+    if moving {
+        let rate = p.field("rate")
+        control_rate(p,rate.s("unit"))?
+        require_control(tagged(rate,rate.s("unit"))? > 0.0,"expected a positive stochastic rate")?
+        let mode = p.s("interpolation")
+        require_control(mode == "step" || mode == "linear" || mode == "smooth","invalid stochastic interpolation")?
+    }
+    seed.empty()
+}
+
+priv fn validate_lfo(c: J, variable: bool) needs { Libm } fails { EngineError } {
+    let p = c.field("parameters")
+    require_unit(c.s("unit"),"bipolar")?
+    let _ = shape_id(p.s("shape"))?
+    if variable {
+        control_form(c,["shape","rateUnit","algorithm","width","clock"],1)?
+        let input = c.field("inputs").at(0)
+        control_rate(p,input.s("unit"))?
+        require_control(p.s("algorithm") == "phase-integral-v1" && p.s("rateUnit") == input.s("unit"),
+            "invalid integrated oscillator rate")?
+        let range = compile_control(input,Binding { rate:48000.0,note:"probe",frequency:440.0 },0)?.bounds()
+        require_control(range.lo > 0.0 && range.hi.is_finite(),"oscillator rate must remain positive")?
+    } else {
+        control_form(c,["shape","rate","width","clock"],0)?
+        let rate = p.field("rate")
+        control_rate(p,rate.s("unit"))?
+        require_control(tagged(rate,rate.s("unit"))? > 0.0,"expected a positive oscillator rate")?
+    }
+    if !p.field("width").missing() {
+        require_control(!variable || p.s("shape") == "square","width requires square wave")?
+        control_norm(p.field("width"))?
+    }
+}
+
+priv fn control_shape(c: J) -> bool needs { Libm } fails { EngineError } {
+    let kind = c.s("type")
+    let u = c.s("unit")
+    let p = c.field("parameters")
+    let inputs = c.field("inputs")
+    let first = inputs.at(0)
+    let voice = c.s("scope") == "voice"
+    match u {
+        "hz" | "norm" | "bipolar" | "db-gain" | "ms" | "octaves" | "ratio" |
+        "q" | "dbfs" | "scalar" | "beats" | "bars" => {},
+        _ => fail control_error("unknown control unit: $u"),
+    }
+    match kind {
+        "constant" => {
+            control_form(c,["value"],0)?
+            let _ = tagged(p.field("value"),u)?
+        },
+        "curve" | "pattern-curve" => control_curve(c,kind == "pattern-curve")?,
+        "adsr" | "exp" | "rel-gate" | "rel-note" | "rel-velocity" | "rel-parameter" => {
+            if !voice || (kind != "rel-parameter" && u != if kind == "rel-note" { "hz" } else { "norm" }) {
+                fail error("INVALID_CONTROL_SCOPE","expected a voice control with the correct unit")
+            }
+            if kind == "adsr" {
+                control_form(c,["attack","decay","sustain","release","curve"],0)?
+                for key in ["attack","decay","release"] {
+                    require_control(tagged(p.field(key),"ms")? >= 0.0,"negative envelope time")?
+                }
+                control_norm(p.field("sustain"))?
+                require_control(p.s("curve") == "linear" || p.s("curve") == "exponential","invalid envelope curve")?
+            } else if kind == "exp" {
+                control_form(c,["from","to","time"],0)?
+                control_norm(p.field("from"))?
+                control_norm(p.field("to"))?
+                require_control(tagged(p.field("time"),"ms")? >= 0.0,"negative decay time")?
+            } else if kind == "rel-parameter" {
+                control_form(c,["name","default"],0)?
+                public_id(p.s("name"))?
+                let _ = tagged(p.field("default"),u)?
+            } else { control_form(c,[],0)? }
+        },
+        "transpose" => {
+            require_unit(u,"hz")?
+            require_unit(first.s("unit"),"hz")?
+            if inputs.len() == 2 {
+                control_form(c,[],2)?
+                require_unit(inputs.at(1).s("unit"),"octaves")?
+            } else {
+                control_form(c,["offset"],1)?
+                let offset = p.field("offset")
+                let unit = offset.s("unit")
+                if unit != "octaves" && unit != "cents" && unit != "semitones" {
+                    fail error("UNIT_MISMATCH","invalid pitch interval")
+                }
+                let _ = tagged(offset,unit)?
+            }
+        },
+        "plus" | "minus" => {
+            control_form(c,[],2)?
+            for child in inputs.items() { require_unit(child.s("unit"),u)? }
+        },
+        "times" => {
+            control_form(c,["value"],1)?
+            require_unit(first.s("unit"),u)?
+            require_control(finite(p.field("value")) || finite(p.field("value").field("value")),"invalid control multiplier")?
+        },
+        "clamp" => {
+            control_form(c,["lo","hi"],1)?
+            require_control(tagged(p.field("lo"),u)? <= tagged(p.field("hi"),u)?,"reversed clamp bounds")?
+        },
+        "map" => {
+            control_form(c,["input","output","curve"],1)?
+            for name in ["input","output"] {
+                let pair = p.field(name)
+                require_control(pair.array() && pair.len() == 2,"expected two mapping endpoints")?
+                for value in pair.items() {
+                    let _ = tagged(value,if name == "input" { first.s("unit") } else { u.clone() })?
+                }
+            }
+            require_control(p.s("curve") == "linear" || p.s("curve") == "exponential","invalid mapping curve")?
+        },
+        "lfo" | "lfo-rate" => validate_lfo(c,kind == "lfo-rate")?,
+        "random-unipolar" | "random-bipolar" | "random-walk" | "sample-hold" => return random_control(c)?,
+        _ => fail control_error("unknown control operator: $kind"),
+    }
+    false
+}
+
+priv fn validate_control(p: J, c: J, voice: bool, depth: u64) -> bool needs { Libm } fails { EngineError } {
+    if depth > 64 { fail limit("control nesting exceeds 64") }
+    expect_fields(c,["type","unit","scope","parameters","inputs","structuralHash"],"INVALID_CONTROL")?
+    let scope = c.s("scope")
+    if scope != "voice" && scope != "project" { fail error("INVALID_CONTROL_SCOPE","unknown control scope") }
+    if scope == "voice" && !voice {
+        let code = if c.s("type").starts_with("rel-") { "UNBOUND_RELATIVE_CONTROL" } else { "UNBOUND_VOICE_CONTROL" }
+        fail error(code,"voice control outside an instrument")
+    }
+    let params = c.field("parameters")
+    let clock = params.field("clock")
+    if !clock.missing() {
+        for name in ["tempoMap","meterMap"] {
+            require_control(canonical(clock.field(name)) == canonical(p.field(name)),"synchronized control uses a different clock")?
+        }
+    }
+    let hashes: Vec<str> = []
+    let seeded = false
+    for input in c.field("inputs").items() {
+        if input.s("scope") != scope { fail error("INVALID_CONTROL_SCOPE","child scope differs") }
+        if validate_control(p,input,voice,depth+1)? { seeded = true }
+        hashes.push(quote(input.s("structuralHash")))
+    }
+    if control_shape(c)? { seeded = true }
+    let semantic = object([("inputHashes",array(hashes)),("parameters",canonical(params)),("scope",quote(scope)),
+        ("type",quote(c.s("type"))),("unit",quote(c.s("unit")))])
+    check(digest(semantic) == c.s("structuralHash"),"control structural hash differs")?
+    seeded
+}
+
+priv fn validate_bindings(project: J, v: J, voice: bool, depth: u64 = 0) -> bool needs { Libm } fails { EngineError } {
+    if depth > 64 { fail limit("parameter nesting exceeds 64") }
+    let seeded = false
+    if v.object() {
+        if v.s("kind") == "control-v1" {
+            require_control(v.len() == 2 && v.field("control").object(),"invalid control wrapper")?
+            return validate_control(project,v.field("control"),voice,0)?
+        }
+        for key in v.keys() {
+            if validate_bindings(project,v.field(key),voice,depth+1)? { seeded = true }
+        }
+    } else if v.array() {
+        for child in v.items() {
+            if validate_bindings(project,child,voice,depth+1)? { seeded = true }
+        }
+    }
+    seeded
+}

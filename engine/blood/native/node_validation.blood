@@ -1,0 +1,248 @@
+namespace audiocode
+
+priv fn validate_interval(v: J, unit: str, lo: f64, hi: f64) fails { EngineError } {
+    let n = tagged(v,unit)?
+    if n < lo || n > hi { fail bad_value("expected $unit in [$lo, $hi]") }
+}
+
+priv fn validate_amount(v: J, unit: str, positive: bool = false) fails { EngineError } {
+    if v.s("kind") == "control-v1" { require_unit(v.field("control").s("unit"),unit)?; return }
+    let n = tagged(v,unit)?
+    if positive && n <= 0.0 { fail bad_value("expected positive $unit") }
+}
+
+priv fn validate_level(v: J, unit: str, lo: f64, hi: f64) fails { EngineError } {
+    if v.s("kind") == "control-v1" { require_unit(v.field("control").s("unit"),unit)? }
+    else { validate_interval(v,unit,lo,hi)? }
+}
+
+priv fn voice_constant(c: J) fails { EngineError } {
+    match c.s("type") {
+        "constant" | "rel-parameter" | "rel-note" | "rel-velocity" | "random-unipolar" | "random-bipolar" |
+        "transpose" | "plus" | "minus" | "times" | "clamp" | "map" => {},
+        _ => fail error("UNSUPPORTED_ARCHITECTURE_OPTION","parameter must be constant during each note"),
+    }
+    for child in c.field("inputs").items() { voice_constant(child)? }
+}
+
+priv fn note_parameter(v: J, unit: str, positive: bool = false) fails { EngineError } {
+    validate_amount(v,unit,positive)?
+    if v.s("kind") == "control-v1" { voice_constant(v.field("control"))? }
+}
+
+priv fn validate_source_range(r: J) fails { EngineError } {
+    check(r.s("kind") == "time-range" && r.len() == 3,"expected source time range")?
+    let a = tagged(r.field("start"),"seconds")?
+    let b = tagged(r.field("end"),"seconds")?
+    if a < 0.0 || b <= a { fail bad_range() }
+}
+
+priv fn validate_buffer(project: J, spec: J) fails { EngineError } {
+    check(spec.len() == 2 && spec.field("logicalName").string() && spec.field("transforms").array(),
+        "expected buffer name and transforms")?
+    let name = spec.s("logicalName")
+    let asset = project.field("assets").field(name)
+    if !asset.object() { fail error("MISSING_SAMPLE","missing sample: $name") }
+    for t in spec.field("transforms").items() {
+        match t.s("type") {
+            "slice" => {
+                check(t.len() == 2,"invalid slice transform")?
+                validate_source_range(t.field("range"))?
+            },
+            "reverse" => check(t.len() == 1,"invalid reverse transform")?,
+            "fade" => {
+                let mode = t.s("curve")
+                check(t.len() == 4 && (mode == "linear" || mode == "exponential" ||
+                    mode == "logarithmic" || mode == "step"),"invalid fade")?
+                if tagged(t.field("in"),"ms")? < 0.0 || tagged(t.field("out"),"ms")? < 0.0 {
+                    fail bad_value("negative fade time")
+                }
+            },
+            "trim" => {
+                check(t.len() == 4 && t.field("head").boolean() && t.field("tail").boolean(),"invalid trim transform")?
+                let _ = tagged(t.field("threshold"),"dbfs")?
+            },
+            _ => fail error("UNSUPPORTED_CONVERSION","unsupported buffer transform"),
+        }
+    }
+}
+
+priv fn validate_player(project: J, p: J) fails { EngineError } {
+    expect_fields(p,["sources","addressing","entryNames","rootNote","mode","interpolation","region","loop"],"INVALID_VOICE_TEMPLATE")?
+    let sources = p.field("sources")
+    let names = p.field("entryNames")
+    if !sources.array() || sources.len() == 0 || sources.len() > 4096 || !names.array() || p.field("rootNote").missing() ||
+        (p.s("mode") != "gated" && p.s("mode") != "one-shot") ||
+        (p.s("interpolation") != "sinc" && p.s("interpolation") != "linear") {
+        fail voice_error("invalid sample template")
+    }
+    let addressing = p.s("addressing")
+    if addressing == "named" {
+        if names.len() != sources.len() { fail voice_error("expected a name per source") }
+        let last = ""
+        for name in names.items() {
+            public_id(name.text())?
+            if last >= name.text() { fail voice_error("expected sorted unique entry names") }
+            last = name.text()
+        }
+    } else if names.len() != 0 || (addressing != "positional" && !(addressing == "scalar" && sources.len() == 1)) {
+        fail voice_error("invalid sample addressing")
+    }
+    for item in sources.items() {
+        if !item.object() || item.len() != 1 { fail voice_error("invalid sample source") }
+        if item.field("buffer").object() { validate_buffer(project,item.field("buffer"))? }
+        else { check(project.field("materializations").field(item.s("materialization")).object(),"unknown sample materialization")? }
+    }
+    if !p.field("rootNote").empty() {
+        let pitch = tagged(p.field("rootNote"),"hz")?.to_f32()
+        if !pitch.is_finite() || pitch <= 0.0 { fail voice_error("invalid root pitch") }
+    }
+    if !p.field("region").missing() { validate_source_range(p.field("region"))? }
+    let loop_config = p.field("loop")
+    if !loop_config.missing() {
+        if p.s("mode") != "gated" { fail voice_error("loops require gated mode") }
+        expect_fields(loop_config,["range","crossfade"],"INVALID_VOICE_TEMPLATE")?
+        validate_source_range(loop_config.field("range"))?
+        if !loop_config.field("crossfade").missing() && tagged(loop_config.field("crossfade"),"ms")? < 0.0 {
+            fail voice_error("negative loop crossfade")
+        }
+    }
+}
+
+priv fn validate_pitch(p: J) fails { EngineError } {
+    note_parameter(p.field("from"),"octaves")?
+    if p.s("kind") == "voice-pitch-components-v1" {
+        let components = p.field("components")
+        if p.len() != 3 || !components.array() || components.len() < 1 || components.len() > 3 {
+            fail voice_error("invalid pitch envelope components")
+        }
+        let sum = 0.0
+        let moving = false
+        for item in components.items() {
+            if item.len() != 2 { fail voice_error("invalid pitch component") }
+            let weight = item.field("weight")
+            note_parameter(item.field("time"),"ms",true)?
+            note_parameter(weight,"norm")?
+            if weight.s("kind") == "control-v1" { moving = true }
+            else {
+                if weight.value() < 0.0 { fail voice_error("negative pitch weight") }
+                sum += weight.value()
+            }
+        }
+        if (!moving && sum == 0.0) || sum > 1.0 + 1.0e-12 { fail voice_error("invalid pitch weight sum") }
+    } else {
+        if p.s("kind") != "voice-pitch-envelope-v1" || p.len() != 3 { fail voice_error("invalid pitch envelope") }
+        note_parameter(p.field("time"),"ms",true)?
+    }
+}
+
+priv fn validate_gate(p: J) fails { EngineError } {
+    expect_fields(p,["velocity","gate","ampEnvelope","glide","mode"],"INVALID_VOICE_TEMPLATE")?
+    if p.field("velocity").field("control").s("type") != "rel-velocity" ||
+        p.field("gate").field("control").s("type") != "rel-gate" ||
+        (!p.field("mode").missing() && p.s("mode") != "one-shot") {
+        fail voice_error("invalid voice gate or velocity binding")
+    }
+    if !p.field("glide").missing() && tagged(p.field("glide"),"ms")? < 0.0 { fail voice_error("negative glide") }
+    if !p.field("ampEnvelope").missing() && p.field("ampEnvelope").field("control").s("type") != "adsr" {
+        fail voice_error("expected ADSR envelope")
+    }
+}
+
+priv fn node_inputs(kind: str, count: u64) fails { EngineError } {
+    let expected: u64 = match kind {
+        "oscillator" | "noise" | "dc" | "impulse" | "sample-player" | "materialization-player" | "voice-sample-player" => 0,
+        "mix" => std.num.max(1,count), "multiply" => 2, _ => 1,
+    }
+    check(count == expected,"wrong input count for $kind")?
+}
+
+priv fn validate_node(project: J, node: J, voice: bool) needs { Libm } fails { EngineError } {
+    expect_fields(node,["id","inputs","type","parameters","explicitId","randomStreamId","purity","structuralHash"],"INVALID_IR")?
+    let kind = node.s("type")
+    let p = node.field("parameters")
+    let seeded = validate_bindings(project,p,voice)?
+    let purity = node.s("purity")
+    check((purity == "pure" && !seeded) || (purity == "seeded" && node.field("randomStreamId").string()),"invalid node purity")?
+    if !voice && (kind.starts_with("voice-") || !p.field("voicePitchEnvelope").missing()) {
+        fail error("UNSUPPORTED_NODE","voice operator outside an instrument")
+    }
+    node_inputs(kind,node.field("inputs").len())?
+    match kind {
+        "oscillator" => {
+            expect_fields(p,["wave","frequency","antialias","width","voicePitchEnvelope"],"UNKNOWN_PARAM")?
+            let _ = wave_id(p.s("wave"))?
+            check(p.field("antialias").boolean(),"expected boolean antialias")?
+            validate_amount(p.field("frequency"),"hz",true)?
+            if !p.field("width").missing() { validate_level(p.field("width"),"norm",0.0,1.0)? }
+            if !p.field("voicePitchEnvelope").missing() { validate_pitch(p.field("voicePitchEnvelope"))? }
+        },
+        "noise" => {
+            expect_fields(p,["kind"],"UNKNOWN_PARAM")?
+            if !voice || p.s("kind") != "metallic" { let _ = noise_mode(p.s("kind"))? }
+        },
+        "dc" | "multiply-scalar" => {
+            expect_fields(p,["value"],"UNKNOWN_PARAM")?
+            if !finite(p.field("value")) { fail bad_value("expected finite scalar") }
+        },
+        "impulse" | "mix" | "multiply" => expect_fields(p,[],"UNKNOWN_PARAM")?,
+        "multiply-control" => {
+            expect_fields(p,["control"],"UNKNOWN_PARAM")?
+            require_control(p.field("control").s("kind") == "control-v1","expected multiplier control")?
+            validate_amount(p.field("control"),"norm")?
+        },
+        "gain" => {
+            expect_fields(p,["amount"],"UNKNOWN_PARAM")?
+            validate_amount(p.field("amount"),"db-gain")?
+        },
+        "pan" => {
+            expect_fields(p,["position","law"],"UNKNOWN_PARAM")?
+            validate_level(p.field("position"),"bipolar",-1.0,1.0)?
+            check(p.s("law") == "equal-power" || p.s("law") == "linear","unknown pan law")?
+        },
+        "svf12" => {
+            expect_fields(p,["cutoff","q","mode"],"UNKNOWN_PARAM")?
+            let _ = filter_mode(p.s("mode"))?
+            validate_amount(p.field("cutoff"),"hz",true)?
+            validate_amount(p.field("q"),"q",true)?
+        },
+        "delay" => {
+            expect_fields(p,["time","feedback","damping","maxTail"],"UNKNOWN_PARAM")?
+            let ctx = Binding { rate:48000.0 }
+            unit_param(p.field("time"),"ms",ctx)?.bounds().check(0.0,60000.0)?
+            unit_param(p.field("feedback"),"norm",ctx)?.bounds().check(0.0,1.0)?
+            validate_interval(p.field("damping"),"norm",0.0,1.0)?
+            if !p.field("maxTail").missing() && tagged(p.field("maxTail"),"ms")? < 0.0 { fail bad_value("negative delay tail") }
+        },
+        "convolve" => {
+            expect_fields(p,["impulse","mix"],"UNKNOWN_PARAM")?
+            validate_interval(p.field("mix"),"norm",0.0,1.0)?
+            validate_buffer(project,p.field("impulse"))?
+        },
+        "saturate" => {
+            expect_fields(p,["kind","amount"],"UNKNOWN_PARAM")?
+            let _ = saturation_kind(p.s("kind"))?
+            if p.field("amount").s("kind") == "control-v1" {
+                if !voice { fail error("UNSUPPORTED_ARCHITECTURE_OPTION","saturation control requires a voice") }
+                note_parameter(p.field("amount"),"norm")?
+            } else { validate_interval(p.field("amount"),"norm",0.0,1.0)? }
+        },
+        "clip" => {
+            expect_fields(p,["ceiling","mode"],"UNKNOWN_PARAM")?
+            check(p.s("mode") == "soft" || p.s("mode") == "hard","invalid clip mode")?
+            let _ = tagged(p.field("ceiling"),"dbfs")?
+        },
+        "sample-player" => validate_buffer(project,p)?,
+        "materialization-player" => {
+            expect_fields(p,["materialization"],"UNKNOWN_PARAM")?
+            check(project.field("materializations").field(p.s("materialization")).object(),"unknown materialization")?
+        },
+        "voice-gate" => validate_gate(p)?,
+        "voice-envelope" => {
+            expect_fields(p,["decay"],"INVALID_VOICE_TEMPLATE")?
+            note_parameter(p.field("decay"),"ms",true)?
+        },
+        "voice-sample-player" => validate_player(project,p)?,
+        _ => fail error("UNSUPPORTED_NODE","unsupported DSP operator: $kind"),
+    }
+}

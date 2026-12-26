@@ -1,0 +1,200 @@
+namespace audiocode
+
+priv fn route_value(v: J, unit: str) needs { Libm } fails { EngineError } {
+    if v.s("kind") == "control-v1" { require_unit(v.field("control").s("unit"),unit)?; return }
+    let valid = match unit {
+        "db-gain" => valid_gain(v.num()),
+        "bipolar" => v.num() >= -1.0 && v.num() <= 1.0,
+        "norm" => v.num() >= 0.0 && v.num() <= 1.0,
+        _ => false,
+    }
+    if !finite(v) || !valid { fail bad_value("invalid route parameter in $unit") }
+}
+
+priv fn check_bus(p: J, b: J) needs { Libm } fails { EngineError } {
+    expect_fields(b,["id","gainDb","pan","width","duck","chain","inputs"],"INVALID_IR")?
+    check(b.field("inputs").array() && !b.field("duck").missing() && !b.field("width").missing(),"incomplete bus")?
+    let _ = validate_bindings(p,b,false)?
+    route_value(b.field("gainDb"),"db-gain")?
+    route_value(b.field("pan"),"bipolar")?
+    for input in b.field("inputs").items() {
+        if input.s("kind") == "send" {
+            check(input.len() == 4 && b.field("inputs").len() == 1 && input.field("preFader").boolean(),
+                "send-return bus must contain one send")?
+            route_value(input.field("levelDb"),"db-gain")?
+        }
+    }
+    let width = b.field("width")
+    if !width.empty() {
+        check(width.len() == 2 && !width.field("monoBelowHz").missing(),"invalid width settings")?
+        route_value(width.field("amount"),"norm")?
+        let hz = width.field("monoBelowHz")
+        if !hz.empty() && (!finite(hz) || hz.num() <= 0.0) { fail bad_value("invalid mono crossover") }
+    }
+    let duck = b.field("duck")
+    if duck.empty() { return }
+    check(duck.len() == 7 && !duck.field("band").missing(),"invalid duck settings")?
+    if !finite(duck.field("amountDb")) || duck.f("amountDb") > 0.0 { fail bad_value("duck gain must be non-positive") }
+    for key in ["attackMs","releaseMs","holdMs"] {
+        if !finite(duck.field(key)) || duck.f(key) < 0.0 { fail bad_value("negative duck time") }
+    }
+    if duck.s("detector") != "peak" && duck.s("detector") != "rms" { fail error("INVALID_ROUTE","unknown duck detector") }
+    let band = duck.field("band")
+    if !band.empty() && (band.len() != 2 || !finite(band.field("lowHz")) || !finite(band.field("highHz")) ||
+        band.f("lowHz") <= 0.0 || band.f("lowHz") >= band.f("highHz")) { fail bad_value("invalid duck band") }
+}
+
+priv fn missing_layer() -> EngineError { error("UNROUTED_ARRANGEMENT_LAYER","unrouted arrangement layer") }
+priv fn double_layer() -> EngineError { error("DOUBLE_ROUTED_ARRANGEMENT_LAYER","layer has multiple direct paths to master") }
+priv fn unplaced() -> EngineError { error("UNPLACED_BUS_INPUT","bus source absent from the arrangement") }
+
+priv fn standalone_input(p: J) fails { EngineError } {
+    let b = p.field("buses").field(main_bus_id(p))
+    let inputs = b.field("inputs")
+    check(b.field("duck").empty(),"duck requires an arrangement")?
+    if inputs.len() == 0 { fail missing_layer() }
+    if inputs.len() > 1 { fail double_layer() }
+    let from = inputs.at(0)
+    if source_kind(p) == "playable" {
+        check(from.s("kind") == "playable" && from.len() == 2,"expected playable bus input")?
+        let patterns = from.field("patterns")
+        let sources = p.field("standalone").field("playable").field("sources")
+        if !patterns.array() || patterns.len() != sources.len() { fail missing_layer() }
+        for i in 0..sources.len() { if patterns.at(i).text() != sources.at(i).s("pattern") { fail missing_layer() } }
+        return
+    }
+    let g = p.field("dspGraphs").field(from.s("graph"))
+    check(from.s("kind") == "graph" && from.len() == 3 && g.object() && g.s("root") == from.s("root"),"unknown graph input")?
+}
+
+priv fn placed_sources(p: J) -> Set<str> fails { EngineError } {
+    let root_id = p.field("roots").s("arrangement")
+    let song = p.field("arrangements").field(root_id)
+    check(root_id != "" && song.s("id") == root_id && song.field("items").array(),"missing arrangement root")?
+    let items: Set<str> = Set.new()
+    let leaves: Set<str> = Set.new()
+    let sections: Set<str> = Set.new()
+    for item in song.field("items").items() {
+        let id = item.s("instanceId")
+        check(id != "" && items.insert(id),"duplicate or empty arrangement instance")?
+        if item.s("kind") == "clip" {
+            let key = item.s("clip")
+            check(item.len() == 3 && p.field("clips").field(key).object(),"missing placed clip")?
+            let _ = leaves.insert("clip:$key")
+            continue
+        }
+        let name = item.s("section")
+        let overrides = item.field("localOverrides")
+        check(item.s("kind") == "section" && overrides.array() && overrides.len() <= 1 &&
+            p.field("sections").field(name).object(),"unknown arrangement section or override")?
+        if overrides.len() == 1 { name = overrides.at(0).s("replacementSection") }
+        if !sections.insert(name.clone()) { continue }
+        let section = p.field("sections").field(name)
+        check(section.object(),"missing replacement section")?
+        for src in section.field("sources").items() { let _ = leaves.insert("pattern:${src.s("pattern")}") }
+        for key in section.field("clips").items() { let _ = leaves.insert("clip:${key.text()}") }
+    }
+    leaves
+}
+
+// Visit each bus once, including sends and detector dependencies. A second
+// pass propagates the number of direct paths in reverse topological order.
+// Capping counts at two also bounds dense graphs with shared subroutes.
+pub struct RouteOrder {
+    pending: Set<str> = Set.new(), done: Set<str> = Set.new(), order: Vec<str> = [],
+}
+priv fn route_order(p: J, id: str, mut state: RouteOrder) fails { EngineError } {
+    if state.done.contains(id) { return }
+    if state.pending.len() > 256 { fail limit("bus chain is too deep") }
+    if !state.pending.insert(id.clone()) { fail error("INVALID_ROUTE_CYCLE","bus cycle at $id") }
+    let bus = p.field("buses").field(id)
+    check(bus.object(),"missing bus: $id")?
+    for input in bus.field("inputs").items() {
+        if input.s("kind") == "send" || input.s("kind") == "bus" { route_order(p,upstream_id(input),mut state)? }
+    }
+    let driver = bus.field("duck").field("source")
+    if driver.s("kind") == "bus" { route_order(p,driver.s("bus"),mut state)? }
+    let _ = state.pending.remove(id)
+    let _ = state.done.insert(id.clone())
+    state.order.push(id.clone())
+}
+
+priv fn ordered_patterns(patterns: J, leaves: Set<str>, detector: bool) fails { EngineError } {
+    let last = ""
+    if !patterns.array() || patterns.len() == 0 {
+        if detector { fail unplaced() }
+        fail invalid("empty pattern route")
+    }
+    for value in patterns.items() {
+        let name = value.text()
+        if name <= last {
+            if detector { fail unplaced() }
+            fail invalid("expected sorted unique patterns")
+        }
+        if !leaves.contains("pattern:$name") { fail unplaced() }
+        last = name
+    }
+}
+
+priv fn validate_routes(p: J) fails { EngineError } {
+    let master = p.field("masters").field(master_id(p))
+    expect_fields(master,["id","input","chain","ceilingDbtp"],"INVALID_IR")?
+    if !master.field("ceilingDbtp").empty() && !finite(master.field("ceilingDbtp")) { fail bad_value("invalid master ceiling") }
+    let leaves = placed_sources(p)?
+    if source_kind(p) != "arrangement" { return standalone_input(p)? }
+    let order = RouteOrder {}
+    route_order(p,main_bus_id(p),mut order)?
+    check(order.order.len() == p.field("buses").len(),"unreachable bus")?
+    order.order.reverse()
+    let paths: Map<str,u64> = Map.new()
+    paths.insert(main_bus_id(p),1)
+    let covered: Set<str> = Set.new()
+    let all: u64 = 0
+    let repeated = false
+    for id in order.order {
+        let bus = p.field("buses").field(id)
+        let count = paths.get(id) ?? 0
+        for input in bus.field("inputs").items() {
+            let kind = input.s("kind")
+            if kind == "send" { continue }
+            check(input.len() == 2,"invalid route fields")?
+            if kind == "bus" {
+                let key = input.s("bus")
+                let total = (paths.get(key) ?? 0) + count
+                paths.insert(key,std.num.min(2,total))
+            } else if kind == "arrangement" {
+                if input.s("arrangement") != p.field("roots").s("arrangement") { fail unplaced() }
+                all += count
+            } else {
+                if kind == "playable" { ordered_patterns(input.field("patterns"),leaves,false)? }
+                else if kind != "clip" { fail invalid("invalid arrangement input") }
+                for name in input_keys(input)? {
+                    if !leaves.contains(name) { fail unplaced() }
+                    if count > 0 && (!covered.insert(name.clone()) || count > 1) { repeated = true }
+                }
+            }
+        }
+        if bus.field("duck").empty() { continue }
+        let driver = bus.field("duck").field("source")
+        check(driver.len() == 2,"invalid detector fields")?
+        match driver.s("kind") {
+            "bus" => {},
+            "placed-pattern" => ordered_patterns(driver.field("patterns"),leaves,true)?,
+            "ghost-pattern" => {
+                let sources = driver.field("sources")
+                if sources.len() == 0 || !sources.array() { fail error("INVALID_ROUTE","missing ghost pattern") }
+                let last = ""
+                for source in sources.items() {
+                    let name = source.s("pattern")
+                    if last >= name || leaves.contains("pattern:$name") {
+                        fail error("INVALID_ROUTE","ghost patterns must be unique, sorted and inaudible")
+                    }
+                    last = name
+                }
+            },
+            _ => fail invalid("unknown detector source"),
+        }
+    }
+    if all == 0 && covered.len() < leaves.len() { fail missing_layer() }
+    if repeated || (all > 0 && (all > 1 || covered.len() > 0)) { fail double_layer() }
+}

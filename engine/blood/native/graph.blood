@@ -89,12 +89,7 @@ priv fn wave_id(name: str) -> u32 fails { EngineError } {
 priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank) -> Kernel needs { Libm } fails { EngineError } {
     let p = v.field("parameters")
     let kind = v.s("type")
-    let count = n.inputs.len()
-    let expected: u64 = match kind {
-        "oscillator" | "noise" | "dc" | "impulse" | "sample-player" | "materialization-player" => 0,
-        "mix" => std.num.max(1, count), "multiply" => 2, _ => 1,
-    }
-    if count != expected { fail invalid("wrong input count for $kind") }
+    node_inputs(kind,n.inputs.len())?
     match kind {
         "oscillator" => {
             let wave = wave_id(p.s("wave"))?

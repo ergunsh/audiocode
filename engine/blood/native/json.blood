@@ -93,6 +93,16 @@ priv fn canonical(v: J) -> str {
     v.raw()
 }
 
+priv fn except_fields(v: J, except: [str]) -> str {
+    let out: Vec<(str,str)> = []
+    for k in v.keys() {
+        let keep = true
+        for name in except { if k == name { keep = false } }
+        if keep { out.push((k.clone(),canonical(v.field(k)))) }
+    }
+    object(out)
+}
+
 priv fn digest(data: [u8]) -> str {
     let hash = std.crypto.sha256(data)
     "sha256:${std.enc.hex_32(hash)}"

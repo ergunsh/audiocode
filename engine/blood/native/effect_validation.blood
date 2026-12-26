@@ -1,0 +1,158 @@
+namespace audiocode
+
+priv fn valid_gain(db: f64) -> bool needs { Libm } { Libm.powf(10.0,db.to_f32()/20.0).is_finite() }
+
+priv fn effect_parameter(v: J, unit: str) needs { Libm } fails { EngineError } {
+    let literal = 0.0
+    if v.s("kind") == "control-v1" {
+        let c = v.field("control")
+        require_unit(c.s("unit"),unit)?
+        if c.s("type") != "constant" { return }
+        literal = c.field("parameters").f("value")
+    } else { literal = tagged(v,unit)? }
+    let valid = match unit {
+        "hz" | "q" | "ms" | "beats" => literal > 0.0,
+        "norm" => literal >= 0.0 && literal <= 1.0,
+        "db-gain" => valid_gain(literal),
+        _ => true,
+    }
+    if !valid { fail bad_value("invalid effect parameter in $unit") }
+}
+
+priv fn check_nonnegative(v: J, unit: str) fails { EngineError } {
+    if tagged(v,unit)? < 0.0 { fail bad_value("negative $unit") }
+}
+
+priv fn check_effect_tail(v: J) fails { EngineError } {
+    if v.empty() { return }
+    let tail = tagged(v,"ms")?
+    if tail <= 0.0 || tail > 3600000.0 { fail bad_value("effect tail must be positive and at most one hour") }
+}
+
+priv fn check_delay_effect(p: J, fx: J) needs { Libm } fails { EngineError } {
+    let t = fx.field("time")
+    let u = if t.s("kind") == "control-v1" { t.field("control").s("unit") } else { t.s("unit") }
+    if u != "beats" && u != "ms" { fail error("UNIT_MISMATCH","delay requires beats or milliseconds") }
+    let ctx = Binding { rate:48000.0 }
+    let time = unit_param(t,u,ctx)?.bounds()
+    let feedback = unit_param(fx.field("feedback"),"norm",ctx)?.bounds()
+    require_control(time.lo > 0.0 && time.hi.is_finite(),"delay time must stay positive")?
+    feedback.check(0.0,1.0)?
+    validate_interval(fx.field("damping"),"norm",0.0,1.0)?
+    effect_parameter(fx.field("mix"),"norm")?
+    let clock = fx.field("clock")
+    if !clock.empty() {
+        if u != "beats" || canonical(clock.field("tempoMap")) != canonical(p.field("tempoMap")) ||
+            canonical(clock.field("meterMap")) != canonical(p.field("meterMap")) {
+            fail error("INVALID_EFFECT","delay clock differs from enclosing project")
+        }
+    } else if u == "beats" && p.field("tempoMap").field("points").len() > 1 {
+        fail error("INVALID_EFFECT","tempo-mapped delay requires a clock")
+    }
+    if fx.s("stereo") != "mono" && fx.s("stereo") != "ping-pong" { fail error("INVALID_EFFECT","invalid delay mode") }
+    check_effect_tail(fx.field("maxTail"))?
+    if feedback.hi == 1.0 && !static_zero(fx.field("mix")) && fx.field("maxTail").empty() {
+        fail error("UNBOUNDED_EFFECT_TAIL","feedback of one requires a finite maximum tail")
+    }
+}
+
+priv fn check_band(band: J) needs { Libm } fails { EngineError } {
+    let kind = band.s("type")
+    let pass = kind == "lowpass" || kind == "highpass"
+    let shelf = kind == "low-shelf" || kind == "high-shelf"
+    check((pass || shelf || kind == "peak") && band.len() == (if pass || shelf { 3 } else { 4 }),"invalid EQ band")?
+    effect_parameter(band.field("frequency"),"hz")?
+    if !pass { effect_parameter(band.field("gain"),"db-gain")? }
+    if !shelf { effect_parameter(band.field("q"),"q")? }
+}
+
+priv fn validate_effect(p: J, fx: J) needs { Libm } fails { EngineError } {
+    let _ = validate_bindings(p,fx,false)?
+    let ctx = Binding { rate:48000.0 }
+    match fx.s("type") {
+        "eq" => {
+            check(fx.len() == 4 && fx.field("bands").array(),"expected equalizer bands")?
+            for band in fx.field("bands").items() { check_band(band)? }
+        },
+        "compressor" => {
+            check(fx.len() == 11,"invalid compressor")?
+            effect_parameter(fx.field("threshold"),"dbfs")?
+            effect_parameter(fx.field("makeup"),"db-gain")?
+            if tagged(fx.field("ratio"),"ratio")? < 1.0 { fail bad_value("compressor ratio must be at least one") }
+            check_nonnegative(fx.field("attack"),"ms")?
+            check_nonnegative(fx.field("release"),"ms")?
+            check_nonnegative(fx.field("knee"),"db-gain")?
+            validate_interval(fx.field("lookahead"),"ms",0.0,60000.0)?
+            if fx.s("detector") != "peak" && fx.s("detector") != "rms" { fail error("INVALID_EFFECT","invalid compression detector") }
+        },
+        "limiter" => {
+            check(fx.len() == 6,"invalid limiter")?
+            if !valid_gain(tagged(fx.field("ceiling"),"dbtp")?) { fail bad_value("invalid limiter ceiling") }
+            check_nonnegative(fx.field("release"),"ms")?
+            validate_interval(fx.field("lookahead"),"ms",0.0,60000.0)?
+        },
+        "delay" => {
+            expect_fields(fx,["type","id","structuralHash","time","feedback","damping","mix","clock","stereo","maxTail"],"INVALID_IR")?
+            check_delay_effect(p,fx)?
+        },
+        "reverb" => {
+            check(fx.len() == 9,"invalid reverb")?
+            let size = fx.field("size")
+            let decay = fx.field("decay")
+            effect_parameter(size,"norm")?
+            effect_parameter(decay,"ms")?
+            unit_param(size,"norm",ctx)?.bounds().check(0.0,1.0)?
+            let d = unit_param(decay,"ms",ctx)?.bounds()
+            d.check(0.0,1800000.0)?
+            require_control(d.lo > 0.0,"reverb decay must stay positive")?
+            validate_interval(fx.field("damping"),"norm",0.0,1.0)?
+            validate_interval(fx.field("predelay"),"ms",0.0,60000.0)?
+            effect_parameter(fx.field("mix"),"norm")?
+            check_effect_tail(fx.field("maxTail"))?
+        },
+        "distortion" => {
+            check(fx.len() == 6,"invalid distortion")?
+            effect_parameter(fx.field("drive"),"norm")?
+            effect_parameter(fx.field("mix"),"norm")?
+            let kind = fx.s("kind")
+            if kind != "soft" && kind != "tube" && kind != "transistor" && kind != "tape" && kind != "fold" {
+                fail error("INVALID_EFFECT","unsupported distortion curve")
+            }
+        },
+        "wasm-v1" => {
+            check(fx.len() == 6,"invalid guest effect")?
+            let _ = guest_effect(fx,ctx)?
+        },
+        _ => fail invalid("unknown effect type"),
+    }
+    check(fx.s("structuralHash") == digest(except_fields(fx,["id","structuralHash"])),"effect structural hash mismatch")?
+}
+
+priv fn validate_effects(p: J) needs { Libm } fails { EngineError } {
+    let effects = p.field("effects")
+    let used: Set<str> = Set.new()
+    let guests: u64 = 0
+    for collection in ["buses","masters"] {
+        let items = p.field(collection)
+        for id in items.keys() {
+            let chain = items.field(id).field("chain")
+            check(chain.array() || chain.missing(),"expected an effect chain")?
+            for key in chain.items() {
+                let fx = effects.field(key.text())
+                check(key.string() && fx.object(),"missing effect")?
+                if fx.s("type") == "wasm-v1" {
+                    guests += 1
+                    if guests > 8 { fail limit("at most eight project processors per graph") }
+                }
+                let _ = used.insert(key.text())
+            }
+        }
+    }
+    check(used.len() == effects.len(),"unreferenced effect")?
+    for id in effects.keys() {
+        let fx = effects.field(id)
+        public_id(id)?
+        check(fx.s("id") == id,"effect ID differs from record key")?
+        validate_effect(p,fx)?
+    }
+}
