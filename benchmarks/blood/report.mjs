@@ -7,9 +7,21 @@ function table(headers, rows) {
   return [headers, headers.map(() => '---'), ...rows].map(row => '| ' + row.join(' | ') + ' |').join('\n');
 }
 
-export function markdown({metadata: m, cases}) {
-  if (m.suite === 'web') return webMarkdown(m, cases);
-  if (m.suite === 'live') return liveMarkdown(m, cases);
+function roundTotals(totals, suite) {
+  if (!totals.length) return [];
+  const label = suite === 'live' ? 'sessions' : suite === 'web' ? 'scores' : 'cold requests';
+  return ['## Elapsed time for one pass',
+    'Each round runs each workload once per backend. Times are summed within the round before computing medians. These totals describe this specific workload mix.',
+    table(['Workloads', 'Rust ms', 'Blood ms', 'Paired change [interval]'], totals.map(group => {
+      const x = group.summary.elapsedMs;
+      return [group.cases.length + ' ' + (group.hit ? 'cache hits' : label), number(x.rust), number(x.blood), delta(x)];
+    }))];
+}
+
+export function markdown({metadata: m, cases, totals = []}) {
+  const sums = roundTotals(totals, m.suite);
+  if (m.suite === 'web') return webMarkdown(m, cases, sums);
+  if (m.suite === 'live') return liveMarkdown(m, cases, sums);
   const context = m.suite === 'routing' ?
     'The routing graph is followed by two-second chains of 24 nodes of a single type. Each chain includes the source and graph dispatch.' :
     m.suite === 'e2e' ?
@@ -21,12 +33,14 @@ export function markdown({metadata: m, cases}) {
 ${m.rustc}, ${m.bloodc}, Node ${m.node}. Blood CPU ${m.bloodCpu ?? "default"}. Revision ${m.revision}${m.dirty ? ' with local changes' : ''}.`,
     `Each case used ${m.warmups} warm-up pairs and ${m.pairs} measured pairs with alternating start order.
 Both engines produced matching PCM and WAV hashes, measurements, diagnostics, project hashes and frame extents.
-The two schedulers may execute different amounts of work. Counters are recorded and checked for repeatability within each backend.
+${m.audit ? 'Execution counters were enabled. The schedulers may execute different amounts of work. Counters are checked for repeatability within each backend.' : 'Execution counters were disabled for production wall-clock timing.'}
 Times are medians in milliseconds. Changes are medians of paired Blood / Rust ratios minus one.
 Negative means less time. Brackets give a pointwise interval of at least 95% for the median.
 Lower or higher requires the whole interval to clear ±5%. Unclear includes small and noisy results.`,
   ];
+  sections.push(...sums);
   for (const [title, metric] of [[m.suite === 'e2e' ? 'End-to-end CLI time' : 'Native CLI time', 'elapsedMs'], ['DSP stage', 'dspMs']]) {
+    if (!cases.some(c => c.summary[metric]?.interval)) continue;
     sections.push('## ' + title);
     sections.push(table(['Workload', 'Rust ms', 'Blood ms', 'Paired change [interval]', 'Rust × realtime', 'Blood × realtime'],
       cases.filter(c => !c.hit || metric === 'elapsedMs').map(c => {
@@ -36,7 +50,7 @@ Lower or higher requires the whole interval to clear ±5%. Unclear includes smal
           c.hit ? '—' : number(duration / x.rust), c.hit ? '—' : number(duration / x.blood)];
       })));
   }
-  sections.push('## Stage medians, CPU time and memory',
+  if (m.audit) sections.push('## Stage medians, CPU time and memory',
     'Each cell shows Rust / Blood. Native stages exclude CLI startup and post-render cache maintenance. Cache verification is part of planning. CPU times sum user and system time across threads. Peak RSS is the native process high-water mark in MiB.',
     table(['Workload', 'Setup', 'Plan + cache', 'DSP', 'Measure + encode', 'Publish', 'DSP CPU', 'Process CPU', 'RSS MiB'],
       cases.map(c => [c.name, ...['commandSetupMs', 'planningAndCacheMs', 'dspMs', 'measurementAndEncodingMs',
@@ -44,14 +58,15 @@ Lower or higher requires the whole interval to clear ±5%. Unclear includes smal
         const x = c.summary[key];
         const unit = key === 'peakRssBytes' ? 1024 ** 2 : 1;
         return x ? number(x.rust / unit) + ' / ' + number(x.blood / unit) : '—';
-      })])),
-    context + ' These comparisons describe this machine and these workloads. The intervals assume independent pairs and are exploratory across multiple cases.');
+      })])));
+  sections.push(context + ' These comparisons describe this machine and these workloads. The intervals assume independent pairs and are exploratory across multiple cases.');
   return sections.join('\n\n') + '\n';
 }
 
-function liveMarkdown(m, cases) {
+function liveMarkdown(m, cases, sums) {
   const sections = [
     '# AudioCode interactive playback',
+    m.audit ? 'Execution counters enabled.' : 'Execution counters disabled.',
     [m.cpu, m.platform, m.arch, m.sampleRate + ' Hz stereo', m.rustc, m.bloodc,
       'Node ' + m.node, m.revision + (m.dirty ? ' with local changes' : '')].join(' · '),
     'Each pair launches a fresh Node SDK client per backend, loads a real score and starts an interactive master session. ' +
@@ -63,6 +78,7 @@ function liveMarkdown(m, cases) {
     'Each row compares session medians in milliseconds. Changes are medians of paired Blood / Rust ratios minus one. ' +
     'Brackets give pointwise intervals of at least 95% for the median. Lower or higher requires the whole interval to clear ±5%.',
   ];
+  sections.push(...sums);
   for (const [title, key] of [['Startup to first audio', 'firstAudioMs'], ['Session open', 'openMs'],
     ['Steady packet median', 'packetMedianMs'], ['Steady packet p95', 'packetP95Ms'],
     ['Save to revised audio', 'editToAudioMs'], ['Seek to audio', 'seekToAudioMs'],
@@ -81,7 +97,7 @@ function liveMarkdown(m, cases) {
   return sections.join('\n\n') + '\n';
 }
 
-function webMarkdown(m, cases) {
+function webMarkdown(m, cases, sums) {
   return [
     '# AudioCode Web score render',
     [m.cpu, m.platform, m.arch, m.sampleRate + ' Hz stereo', m.rustc, m.bloodc,
@@ -91,6 +107,7 @@ function webMarkdown(m, cases) {
     [m.warmups + ' warm-up pairs', m.pairs + ' measured pairs', 'balanced AB/BA order'].join(' · ') + '. ' +
     'WAV and PCM hashes must repeat within each backend. The two WebAssembly math libraries can round differently. ' +
     'Project and timeline data must match. The WAV, master and each stem must stay within one 24-bit step maximum and 0.125 steps RMS. The table shows WAV errors. Per-plane errors are in results.json.',
+    ...sums,
     table(['Score', 'Rust ms', 'Blood ms', 'Paired change [interval]', 'Max error', 'RMS error'],
       cases.map(c => {
         const x = c.summary.elapsedMs;

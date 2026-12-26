@@ -9,16 +9,20 @@ import {scratchDirectory} from '../../verification/support/workspace.mjs';
 import {enginePair, sha256, verifyArtifacts} from '../../scripts/engine-pair.mjs';
 import {projectFiles, copyProject, projects, liveProjects, cliRequest} from './projects.mjs';
 import {cases, routingCases} from './cases.mjs';
-import {checkRender, compare} from './stats.mjs';
+import {checkRender, compare, workloadTotals} from './stats.mjs';
 import {markdown} from './report.mjs';
 import {dashboard} from './dashboard.mjs';
 
-const {values} = parseArgs({options: {
-  suite: {type: 'string', default: 'e2e'}, case: {type: 'string'},
+const {values} = parseArgs({allowNegative: true, options: {
+  suite: {type: 'string', default: 'e2e'}, case: {type: 'string'}, audit: {type: 'boolean'},
   pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
 }});
 const {suite} = values;
 assert(['pipeline', 'routing', 'e2e', 'live', 'web'].includes(suite), 'Use --suite e2e, live, web, pipeline or routing');
+// Primary end-to-end runs use normal production builds and requests.
+// Stage timers and work counters are opt-in for the SDK and CLI.
+const audit = values.audit ?? (suite === 'pipeline' || suite === 'routing');
+assert(!audit || suite !== 'web', 'Browser renders have no native execution audit');
 const pairs = Number(values.pairs);
 const sampleRate = Number(values.rate);
 assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0,
@@ -28,7 +32,7 @@ const warmups = 2;
 const options = {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 8 * 1024 * 1024};
 const command = (bin, ...args) => execFileSync(bin, args, options).trim();
 const renderOptions = {...options, env: {...process.env,
-  AUDIOCODE_EXECUTION_AUDIT: '1', AUDIOCODE_RENDER_CACHE_MIB: '512'}};
+  AUDIOCODE_EXECUTION_AUDIT: audit ? '1' : '0', AUDIOCODE_RENDER_CACHE_MIB: '512'}};
 const base = resolve('.audio/benchmarks/blood');
 mkdirSync(base, {recursive: true});
 await using scratch = await scratchDirectory(join(base, 'build-'));
@@ -44,7 +48,7 @@ const metadata = {
   cpuMax: readLimit('cpu.max'), memoryMax: readLimit('memory.max'), rustc: command('rustc', '--version'),
   bloodc: execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
   platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model,
-  parallelism: availableParallelism(), node: process.version, suite, sampleRate, pairs, warmups,
+  parallelism: availableParallelism(), node: process.version, suite, sampleRate, pairs, warmups, audit,
   bloodThreads: suite === 'web' ? 1 : process.env.BLOOD_THREADS ?? null,
   cxx: command(process.env.CXX || 'c++', '--version').split('\n')[0],
   bloodCc: process.env.BLOOD_CC || null,
@@ -118,7 +122,7 @@ async function nativeBench() {
     const elapsedMs = performance.now() - start;
     const result = JSON.parse(stdout);
     const manifest = verifyArtifacts(result, side);
-    const {work, ...audio} = checkRender(result, hit);
+    const {work, ...audio} = checkRender(result, hit, audit ? undefined : manifest.range);
     // Compare the unquantized samples independently of the manifest,
     // including for PCM24 exports. All benchmark caches fit the 512 MiB limit.
     const cache = resolve(dirname(result.path), '../cache');
@@ -136,13 +140,16 @@ async function nativeBench() {
     assert.deepEqual(signature, row.signature, 'Output changed for ' + row.name + ' (' + side + ')');
     // The standalone scheduler can skip idle voices and dispatch different
     // numbers of blocks. Actual work must be stable within each engine.
-    row.work[side] ??= work;
-    assert.deepEqual(work, row.work[side], 'Inconsistent work for ' + row.name + ' (' + side + ')');
+    if (audit) {
+      row.work[side] ??= work;
+      assert.deepEqual(work, row.work[side], 'Inconsistent work for ' + row.name + ' (' + side + ')');
+    }
     if (hit) {
       const cold = rows.get(item.name).signature;
       assert.equal(signature.nativePcmHash, cold.nativePcmHash);
       assert.equal(signature.encodedFileHash, cold.encodedFileHash);
     }
+    if (!audit) return {elapsedMs};
     const {stages, peakRssBytes, processCpuMs} = result.executionAudit;
     return {elapsedMs, ...stages, dspCpuMs: stages.dspCpuMs ?? null,
       processCpuMs: processCpuMs ?? null, peakRssBytes: peakRssBytes ?? null};
@@ -174,7 +181,7 @@ for (const row of results) {
   row.summary = Object.fromEntries(Object.keys(row.samples[0].rust)
     .filter(key => key !== 'packetTimesMs').map(key => [key, compare(row.samples, key)]));
 }
-const report = {metadata, cases: results};
+const report = {metadata, cases: results, totals: workloadTotals(results)};
 const output = mkdtempSync(join(base, 'run-'));
 writeFileSync(join(output, 'results.json'), JSON.stringify(report, null, 2) + '\n');
 const text = markdown(report);

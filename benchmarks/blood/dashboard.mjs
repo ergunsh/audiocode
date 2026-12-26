@@ -1,10 +1,16 @@
 // Embed the summaries alone so a shared report is offline and small even for
 // long runs. Keep executable paths, flags and input data in the JSON record.
 export function dashboard(reports) {
-  const data = reports.map(({metadata: m, cases}) => ({
-    label: `${m.suite ?? 'pipeline'} · ${m.sampleRate / 1000} kHz · Blood CPU ${m.bloodCpu ?? 'default'} · ${m.pairs} pairs · ${m.date.slice(11, 16)} UTC`,
+  const data = reports.map(({metadata: m, cases, totals = []}) => ({
+    label: `${m.suite ?? 'pipeline'} · ${m.sampleRate / 1000} kHz · Blood CPU ${m.bloodCpu ?? 'default'} · ${m.audit ? "profiled" : "production"} · ${m.pairs} pairs · ${m.date.slice(11, 16)} UTC`,
     detail: `${m.date.slice(0, 10)} · ${m.cpu} · ${m.platform} ${m.arch} · ${m.rustc} · ${m.bloodc} · ${m.revision.slice(0, 8)}${m.dirty ? ' + edits' : ''}`,
     rows: cases.map(({name, summary}) => ({name, summary})),
+    totals: totals.map(({hit, cases, summary}) => ({summary, label: cases.length + ' ' +
+      (hit ? 'cache hits' : m.suite === 'live' ? 'sessions' : m.suite === 'web' ? 'scores' : 'cold requests')})),
+    context: m.suite === 'live' ? 'SDK playback through first audio, 20 steady packets, a saved edit and a seek.' :
+      m.suite === 'web' ? 'Studio worker through returned audio and editor data. WAV and stems agree within one 24-bit step.' :
+        m.suite === 'e2e' ? 'Node startup through score loading, compilation, rendering, publication and CLI exit.' :
+          'Native process from prepared IR on disk to exit. Includes process startup and cache maintenance.',
   }));
   return `<!DOCTYPE html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -18,7 +24,12 @@ p,footer{margin:10px 0 20px;color:#495f66}
 nav{display:flex;flex-wrap:wrap;gap:14px;align-items:end}
 label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:13px;font-weight:600;max-width:100%}
 select{min-width:0;max-width:100%;text-overflow:ellipsis;padding:10px 30px 10px 12px;font:inherit;background:white;color:inherit;border:1px solid #bac9c8;border-radius:6px}
-#counts{font-weight:600;font-size:14px}
+#counts{font-weight:600;font-size:14px;margin:12px 0}
+#totals{display:flex;flex-wrap:wrap;gap:12px}
+#totals article{background:#fff;flex:1 1 270px;padding:14px 18px;border:1px solid #d5dfdc;border-radius:10px;font-size:13px;font-variant-numeric:tabular-nums}
+#totals strong{font-size:22px;display:block;margin:4px 0}
+#totals small{font-size:13px;color:#495f66}
+#context{font-size:14px;margin:14px 0}
 section{overflow:auto;background:white;border-radius:10px;border:1px solid #d5dfdc}
 table{width:100%;white-space:nowrap;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
 td,th{padding:10px 14px;text-align:right;border-bottom:1px solid #e8edeb}
@@ -40,11 +51,12 @@ td:last-child{font-size:13px}
 <h1>Rust vs Blood</h1>
 <p>Negative changes favor Blood. Each dot shows the median paired change. Lines show confidence intervals of at least 95%.</p>
 <nav><label>Run<select id="runs"></select></label><label>Metric<select id="metrics"></select></label></nav>
+<p id="context"></p><div id="totals"></div>
 <p id="counts" aria-live="polite"></p>
 <section><table>
 <thead><tr><th>Workload</th><th id="rust">Rust</th><th id="blood">Blood</th><th id="scale"><div><span></span><span>0</span><span></span></div></th><th>Change</th><th>Interval</th></tr></thead>
 <tbody></tbody></table></section>
-<p>Rust and Blood columns show separate medians. A change counts as lower or higher only when the entire interval clears the shaded ±5% band. Intervals are pointwise. Only runs with matching audio and workload checks are included.</p>
+<p>Rust and Blood columns show separate medians. A change counts as lower or higher only when the entire interval clears the shaded ±5% band. Intervals are pointwise. One pass sums times within each round before taking medians. Only runs that passed output verification are included.</p>
 <footer></footer>
 <script>(${mount.toString()})(${JSON.stringify(data).replaceAll('<', '\\u003c')})</script></html>`;
 }
@@ -85,6 +97,20 @@ function mount(data) {
     const limit = 10 * Math.ceil(max / 10);
     const pos = n => (50 + n * 50 / limit) + '%';
     const count = verdict => values.filter(v => v.verdict === verdict).length;
+    find('#context').textContent = run.context;
+    const totals = find('#totals');
+    totals.replaceChildren();
+    for (const group of run.totals) {
+      const x = group.summary[key];
+      if (!x?.interval) continue;
+      const card = totals.appendChild(document.createElement('article'));
+      card.append('One pass · ' + group.label);
+      const change = card.appendChild(document.createElement('strong'));
+      change.className = x.verdict;
+      change.textContent = pct(x.changePct) + ' · ' + x.verdict;
+      card.append('Rust ' + format(x.rust) + ' ms  /  Blood ' + format(x.blood) + ' ms', document.createElement('br'));
+      card.appendChild(document.createElement('small')).textContent = 'Interval ' + pct(x.interval.low) + ' to ' + pct(x.interval.high);
+    }
     find('#counts').textContent = rows.length ?
       `${count('lower')} lower   ·   ${count('higher')} higher   ·   ${count('unclear')} unclear` :
       'No comparable samples for this metric.';

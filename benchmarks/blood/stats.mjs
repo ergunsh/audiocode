@@ -39,9 +39,16 @@ export function compare(pairs, metric) {
   };
 }
 
-export function checkRender(result, hit) {
+export function checkRender(result, hit, unauditedRange) {
   const {executionAudit: audit, nativePcmHash, encodedFileHash, measurements} = result;
   assert.equal(result.cached, hit, 'Unexpected cache state');
+  for (const digest of [nativePcmHash, encodedFileHash]) assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+  if (unauditedRange) {
+    assert(audit == null, 'Unexpected execution counters');
+    const frames = unauditedRange.endFrame - unauditedRange.startFrame;
+    assert(Number.isSafeInteger(frames) && frames > 0 && measurements, 'Empty or unmeasured render');
+    return {nativePcmHash, encodedFileHash, measurements, frames};
+  }
   assert.equal(audit.version, 'execution-audit-v1');
   for (const stage of ['commandSetupMs', 'planningAndCacheMs', 'dspMs', 'measurementAndEncodingMs', 'publicationMs']) {
     assert(Number.isFinite(audit.stages[stage]) && audit.stages[stage] >= 0, `Invalid ${stage}`);
@@ -49,10 +56,36 @@ export function checkRender(result, hit) {
   assert.equal(audit.stages.dspMs === 0, hit, 'Unexpected DSP execution');
   assert(audit.emittedEndFrame > audit.requestedStartFrame, 'Empty render');
   assert(measurements && audit.work, 'Missing measurements or work counters');
-  for (const digest of [nativePcmHash, encodedFileHash]) assert.match(digest, /^sha256:[a-f0-9]{64}$/);
   // Timing scopes are nested and vary by run. Only compare actual work.
   const {scopeMs, ...work} = audit.work;
   return {nativePcmHash, encodedFileHash, measurements, work,
     processingStart: audit.processingStartFrame, processingEnd: audit.processingEndFrame,
     frames: audit.emittedEndFrame - audit.requestedStartFrame};
+}
+
+// Preserve pairing when reporting a fixed mix of workloads. A round runs
+// each request exactly once per engine. Add times inside the round before
+// computing medians, with cold requests and cache hits kept separate.
+export function workloadTotals(cases) {
+  const groups = [];
+  for (const hit of [false, true]) {
+    const rows = cases.filter(c => Boolean(c.hit) === hit);
+    if (rows.length < 2) continue;
+    const count = rows[0].samples.length;
+    assert(rows.every(row => row.samples.length === count), 'Missing benchmark rounds');
+    const samples = Array.from({length: count}, (_, i) => {
+      const pair = {rust: {}, blood: {}};
+      for (const key of ['elapsedMs', 'dspMs', 'dspCpuMs', 'processCpuMs']) {
+        if (!rows.every(row => Number.isFinite(row.samples[i].rust[key]) && Number.isFinite(row.samples[i].blood[key]))) continue;
+        for (const side of ['rust', 'blood']) {
+          pair[side][key] = rows.reduce((time, row) => time + row.samples[i][side][key], 0);
+        }
+      }
+      assert(Object.hasOwn(pair.rust, 'elapsedMs'), 'Missing elapsed time');
+      return pair;
+    });
+    const summary = Object.fromEntries(Object.keys(samples[0].rust).map(key => [key, compare(samples, key)]));
+    groups.push({hit, cases: rows.map(r => r.name), summary});
+  }
+  return groups;
 }

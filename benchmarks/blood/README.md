@@ -23,10 +23,16 @@ for a trial. The browser suite needs `agent-browser` and Chromium, the
 ```sh
 npm run bench:blood -- --case double-take --rate 96000 --pairs 6
 npm run bench:blood -- --suite live
+npm run bench:blood -- --suite e2e --audit
 npm run bench:blood -- --suite web
 npm run bench:blood -- --suite pipeline
 npm run bench:blood -- --suite routing
 ```
+
+The `e2e` and `live` suites default to production wall timing with execution
+counters disabled. Add `--audit` for instrumented timings. The native
+`pipeline` and `routing` suites include the audit by default. Use `--no-audit`
+to time them without counters. The web studio has no execution audit.
 
 For the full matrix, compile the SDK once and run the suites sequentially.
 
@@ -36,6 +42,7 @@ for rate in 48000 44100 96000; do
   for suite in e2e live pipeline routing; do
     node benchmarks/blood/run.mjs --suite "$suite" --rate "$rate" --pairs 20 || exit 1
   done
+  node benchmarks/blood/run.mjs --suite e2e --audit --rate "$rate" --pairs 20 || exit 1
 done
 node benchmarks/blood/run.mjs --suite web --pairs 20
 ```
@@ -83,8 +90,9 @@ buffers, speakers, browser painting or network delivery.
 * Native requests must match on native PCM, WAV, measurements, diagnostics,
   project hash and frame extents. The runner reads the actual WAV and
   unquantized cached stereo samples and hashes both. It checks the backend
-  identity, requested cache state and the presence of fresh execution
-  counters. Work counts must be stable within each engine. Scheduling and
+  identity and the requested cache state. In instrumented runs, the engine
+  must return fresh execution counters and the work counts must be stable
+  within each engine. Scheduling and
   the number of skipped silent voices can differ.
 * Every live session must agree on all 23 audio hashes and their frame
   boundaries, the original and revised project hashes, and the edit
@@ -108,6 +116,11 @@ At 20 pairs the interval spans the 6th through 15th ordered changes. A
 result is lower or higher only when that entire interval clears a 5% margin.
 Small or noisy results remain unclear. Intervals are pointwise across the
 many workloads and metrics. Zero denominators produce no percentage.
+
+For one pass, the runner adds each backend's elapsed times within a round,
+then computes the paired comparison of those totals. These results describe
+running each included job once. Longer jobs contribute more time. Cold
+requests and verified cache hits have separate totals.
 
 The audit separates engine setup, planning and cache lookup, DSP,
 measurement and encoding, and publication. CPU time sums user and system

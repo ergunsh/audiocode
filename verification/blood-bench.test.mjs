@@ -53,3 +53,31 @@ test('Blood benchmark keeps paired samples out of the standalone chart and escap
   assert.doesNotMatch(page, /raw-sample|<img/);
   assert.equal(page.match(/<\/script>/g).length, 1);
 });
+
+test('Production benchmarks demand ordinary outputs and reject unexpected counters', () => {
+  const digest = 'sha256:' + 'd'.repeat(64);
+  const render = {cached: false, measurements: {}, nativePcmHash: digest, encodedFileHash: digest};
+  const range = {startFrame: 1123, endFrame: 9732};
+  assert.equal(checkRender(render, false, range).frames, 8609);
+  assert.throws(() => checkRender({...render, executionAudit: {}}, false, range));
+  assert.throws(() => checkRender({...render, measurements: null}, false, range));
+  assert.throws(() => checkRender(render, true, range));
+  assert.throws(() => checkRender(render, false, {startFrame: 0, endFrame: 0}));
+});
+
+test('Elapsed totals add matching rounds before taking medians and keep hits separate', async () => {
+  const {workloadTotals} = await import('../benchmarks/blood/stats.mjs');
+  const row = (name, times, hit = false) => ({name, hit, samples: times.map(ms =>
+    ({rust: {elapsedMs: ms}, blood: {elapsedMs: 0.6 * ms}}))});
+  const rows = [row('a', [1,1,1,1,50,50]), row('b', [50,50,1,1,1,1]),
+    row('a-hit', Array(6).fill(3), true), row('b-hit', Array(6).fill(4), true)];
+  const [cold, hits] = workloadTotals(rows);
+  assert.deepEqual(cold.cases, ['a', 'b']);
+  assert.equal(cold.summary.elapsedMs.rust, 51);
+  assert.equal(cold.summary.elapsedMs.verdict, 'lower');
+  assert.equal(hits.summary.elapsedMs.rust, 7);
+  assert.equal(hits.hit, true);
+  assert.deepEqual(workloadTotals([rows[0]]), []);
+  rows[0].samples.pop();
+  assert.throws(() => workloadTotals(rows), /Missing benchmark rounds/);
+});

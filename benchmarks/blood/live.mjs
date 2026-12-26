@@ -28,8 +28,9 @@ async function advance(count) {
   const audio = await session.advanceFrames(start, start + count);
   packets.push([start, audio.endFrame, audio.contentHash]);
   const audit = audio.executionAudit;
-  assert.equal(audit.version, 'execution-audit-v1');
-  if (audit.peakRssBytes != null) peakRssBytes = Math.max(peakRssBytes ?? 0, audit.peakRssBytes);
+  if (process.env.AUDIOCODE_EXECUTION_AUDIT === '1') assert.equal(audit.version, 'execution-audit-v1');
+  else assert(audit == null, 'Unexpected live instrumentation');
+  if (audit?.peakRssBytes != null) peakRssBytes = Math.max(peakRssBytes ?? 0, audit.peakRssBytes);
 }
 
 try {
