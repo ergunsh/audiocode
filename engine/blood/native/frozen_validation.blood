@@ -1,0 +1,229 @@
+namespace audiocode
+
+// Frozen content has two identities. The project graph binds checked audio
+// and clock dependencies. The template hash predates that resolution and
+// retains logical source names and unbound musical LFOs.
+priv fn template_control(c: J) -> (str,str) {
+    let inputs: Vec<str> = []
+    let hashes: Vec<str> = []
+    for child in c.field("inputs").items() {
+        let (body,hash) = template_control(child)
+        inputs.push(body)
+        hashes.push(quote(hash))
+    }
+    let params = if c.s("type") == "lfo" { except_fields(c.field("parameters"),["clock"]) }
+        else { canonical(c.field("parameters")) }
+    let semantic = object([("inputHashes",array(hashes)),("parameters",params.clone()),("scope",quote(c.s("scope"))),
+        ("type",quote(c.s("type"))),("unit",quote(c.s("unit")))])
+    let hash = digest(semantic)
+    let body = object([("inputs",array(inputs)),("parameters",params),("scope",quote(c.s("scope"))),
+        ("structuralHash",quote(hash)),("type",quote(c.s("type"))),("unit",quote(c.s("unit")))])
+    (body,hash)
+}
+
+priv fn template_params(v: J) -> str {
+    if v.object() {
+        if v.s("kind") == "control-v1" {
+            let (body,_) = template_control(v.field("control"))
+            return object([("control",body),("kind",quote("control-v1"))])
+        }
+        let fields: Vec<(str,str)> = []
+        for key in v.keys() { fields.push((key.clone(),template_params(v.field(key)))) }
+        return object(fields)
+    }
+    if v.array() {
+        let values: Vec<str> = []
+        for value in v.items() { values.push(template_params(value)) }
+        return array(values)
+    }
+    canonical(v)
+}
+
+priv fn template_digest(p: J, g: J) -> str fails { EngineError } {
+    let hashes: Vec<str> = []
+    for slot in plan(g,g.s("root"))? {
+        let node = g.field("nodes").field(slot.id)
+        check(node.s("type") != "materialization-player","nested materialization player")?
+        let hash = node_digest(p,node,slot,hashes,true)?
+        hashes.push(hash)
+    }
+    hashes[hashes.len()-1].clone()
+}
+
+priv fn requires_pitch(v: J) -> bool {
+    if v.object() {
+        if v.s("type") == "rel-note" { return true }
+        for key in v.keys() { if requires_pitch(v.field(key)) { return true } }
+    }
+    if v.array() { for entry in v.items() { if requires_pitch(entry) { return true } } }
+    false
+}
+
+priv fn canonical_quantity(unit: str, v: J) -> str {
+    object([("unit",quote(unit)),("value",v.raw())])
+}
+
+priv fn frozen_instrument_fields(p: J, record: J, g: J, mut fields: Vec<(str,str)>) fails { EngineError } {
+    let instrument = p.field("instruments").field(record.s("instrument"))
+    check(instrument.object() && instrument.s("graph") == g.s("id") && instrument.s("root") == record.s("root"),
+        "frozen instrument does not match the template")?
+    let note = record.field("noteHz")
+    if !note.empty() && (!finite(note) || note.num() <= 0.0 || !note.num().to_f32().is_finite()) {
+        fail error("INVALID_PITCH","invalid frozen note")
+    }
+    if note.empty() && requires_pitch(g.field("nodes")) { fail error("UNBOUND_RELATIVE_CONTROL","missing frozen pitch") }
+    if !finite(record.field("velocity")) || record.f("velocity") < 0.0 || record.f("velocity") > 1.0 {
+        fail bad_value("invalid frozen note velocity")
+    }
+    let nodes = g.field("nodes")
+    let player = nodes.field(nodes.field(g.s("root")).field("inputs").at(0).text())
+    if !note.empty() && player.s("type") == "voice-sample-player" && player.field("parameters").field("rootNote").empty() {
+        fail error("INVALID_PITCH","pitched sample requires a root note")
+    }
+    let binding = record.field("parameters")
+    check(binding.len() == 2 && binding.s("kind") == "parameter-binding-v1","invalid frozen parameters")?
+    let values = binding.field("values")
+    validate_parameter_values(values,instrument)?
+    for name in values.keys() {
+        let declaration = instrument.field("parameters").at(parameter_index(instrument,name)?)
+        check(values.f(name) != declaration.f("default"),"frozen binding redundantly assigns default")?
+    }
+    if values.len() != 0 { fields.push(("parameters",canonical(binding))) }
+    fields.push(("randomStreamId",canonical(instrument.field("randomStreamId"))))
+    fields.push(("noteHz",canonical(note)))
+    fields.push(("velocity",canonical_quantity("norm",record.field("velocity"))))
+}
+
+priv fn validate_frozen(p: J, id: str, record: J) fails { EngineError } {
+    let hash = record.s("structuralHash")
+    let short = std.text.strip_prefix(id,"materialization-") ?? ""
+    check(record.len() == 12 && record.s("id") == id && valid_hash(hash) && short.len() == 24 && hex_hash(hash).starts_with(short),
+        "invalid materialization ID or hash")?
+    let ms = record.f("durationMs")
+    let tail = record.f("tailMs")
+    if !finite(record.field("durationMs")) || !finite(record.field("tailMs")) || ms <= 0.0 || tail < 0.0 || ms + tail > 3600000.0 {
+        fail bad_value("invalid frozen duration")
+    }
+    let seed = record.field("seed")
+    if seed.text() != "inherit" && (!seed.number() || !(seed.node.as_i64() is .Some(_)) || seed.num().abs() > 9007199254740991.0) {
+        fail bad_value("invalid materialization seed")
+    }
+    let g = p.field("dspGraphs").field(record.s("graph"))
+    check(g.object() && g.s("root") == record.s("root"),"missing materialization graph or root")?
+    let kind = record.s("kind")
+    let fields: Vec<(str,str)> = [
+        ("childGraphHash",quote(template_digest(p,g)?)),("kind",quote("$kind-materialization-v1")),
+        ("duration",canonical_quantity("ms",record.field("durationMs"))),
+        ("tail",canonical_quantity("ms",record.field("tailMs"))),("seed",canonical(seed)),
+    ]
+    if kind == "signal" {
+        for name in ["instrument","parameters","noteHz","velocity"] {
+            check(!record.field(name).missing() && record.field(name).empty(),"signal carries instrument data")?
+        }
+        check(g.field("nodes").field(g.s("root")).s("type") != "voice-gate","signal requires a graph without voice bindings")?
+    } else {
+        check(kind == "instrument","unknown materialization type")?
+        frozen_instrument_fields(p,record,g,mut fields)?
+    }
+    check(hash == digest(sorted_object(fields)),"materialization structural hash differs")?
+}
+
+pub struct SourceInventory {
+    graphs: Map<str,bool> = Map.new(), instruments: Set<str> = Set.new(),
+    records: Set<str> = Set.new(), active: Set<str> = Set.new(),
+}
+
+// Return whether a graph needs the enclosing random seed. An explicitly
+// seeded child does not make the parent dependent on the project's seed.
+priv fn inspect_graph(p: J, id: str, mut inventory: SourceInventory) -> bool fails { EngineError } {
+    if inventory.graphs.lookup(id) is .Some(done) { return done }
+    check(inventory.active.len() <= 64 && inventory.active.insert(id.clone()),"cycle or depth overflow in frozen dependencies")?
+    let g = p.field("dspGraphs").field(id)
+    check(g.object(),"missing graph: $id")?
+    let nodes = g.field("nodes")
+    let seeded = false
+    for key in nodes.keys() {
+        let v = nodes.field(key)
+        let args = v.field("parameters")
+        let kind = v.s("type")
+        let inherited = false
+        if kind == "voice-sample-player" {
+            for entry in args.field("sources").items() {
+                if entry.field("materialization").empty() { continue }
+                if inspect_record(p,entry.s("materialization"),mut inventory)? { inherited = true }
+            }
+        } else if kind == "materialization-player" {
+            let child = args.s("materialization")
+            inherited = inspect_record(p,child,mut inventory)?
+            check(nodes.len() == 1 && (!inherited || v.s("randomStreamId") == child),"invalid frozen player")?
+        }
+        if kind == "voice-sample-player" || kind == "materialization-player" {
+            check((v.s("purity") == "seeded") == inherited && v.field("randomStreamId").empty() != inherited,
+                "player seed dependency differs from its sources")?
+        }
+        if v.s("purity") == "seeded" { seeded = true }
+    }
+    let _ = inventory.active.remove(id)
+    inventory.graphs.insert(id.clone(),seeded)
+    seeded
+}
+
+priv fn inspect_record(p: J, id: str, mut inventory: SourceInventory) -> bool fails { EngineError } {
+    let record = p.field("materializations").field(id)
+    check(record.object(),"missing materialization: $id")?
+    let _ = inventory.records.insert(id.clone())
+    if record.s("kind") == "instrument" { let _ = inventory.instruments.insert(record.s("instrument")) }
+    let seeded = inspect_graph(p,record.s("graph"),mut inventory)?
+    seeded && record.s("seed") == "inherit"
+}
+
+priv fn inspect_instruments(p: J, sources: J, mut inventory: SourceInventory) fails { EngineError } {
+    for source in sources.items() {
+        let name = source.s("instrument")
+        if !inventory.instruments.insert(name.clone()) { continue }
+        let instrument = p.field("instruments").field(name)
+        check(instrument.object(),"unresolved instrument: $name")?
+        let _ = inspect_graph(p,instrument.s("graph"),mut inventory)?
+    }
+}
+
+priv fn validate_inventory(p: J) fails { EngineError } {
+    let inventory = SourceInventory {}
+    for key in p.field("buses").keys() {
+        let bus = p.field("buses").field(key)
+        for input in bus.field("inputs").items() {
+            if input.s("kind") == "graph" { let _ = inspect_graph(p,input.s("graph"),mut inventory)? }
+        }
+        inspect_instruments(p,bus.field("duck").field("source").field("sources"),mut inventory)?
+    }
+    let standalone = p.field("standalone")
+    inspect_instruments(p,standalone.field("playable").field("sources"),mut inventory)?
+    for id in p.field("sections").keys() {
+        inspect_instruments(p,p.field("sections").field(id).field("sources"),mut inventory)?
+    }
+    for id in p.field("clips").keys() {
+        let clip = p.field("clips").field(id)
+        let _ = inspect_graph(p,clip.s("graph"),mut inventory)?
+        let node = p.field("dspGraphs").field(clip.s("graph")).field("nodes").field(clip.s("root"))
+        if clip.s("sourceKind") == "materialization" {
+            check(node.s("type") == "materialization-player" &&
+                node.field("parameters").s("materialization") == clip.s("materialization"),"clip materialization mismatch")?
+        } else if clip.s("sourceKind") == "buffer" {
+            check(node.s("type") == "sample-player" && node.field("parameters").s("logicalName") == clip.s("asset"),
+                "clip sample mismatch")?
+        }
+    }
+    check(p.field("materializations").len() == inventory.records.len() && p.field("dspGraphs").len() == inventory.graphs.len() &&
+        p.field("instruments").len() == inventory.instruments.len(),"source dependency inventory differs")?
+    for id in p.field("materializations").keys() { validate_frozen(p,id,p.field("materializations").field(id))? }
+    if source_kind(p) == "materialization" {
+        let name = standalone.s("materialization")
+        let record = p.field("materializations").field(name)
+        let g = p.field("dspGraphs").field(main_graph_id(p))
+        let player = g.field("nodes").field(g.s("root"))
+        check(record.object() && player.s("type") == "materialization-player" &&
+            player.field("parameters").s("materialization") == name && p.field("patterns").len() == 0 &&
+            standalone.f("durationSeconds") == (record.f("durationMs") + record.f("tailMs")) / 1000.0,
+            "standalone materialization and source extent differ")?
+    }
+}

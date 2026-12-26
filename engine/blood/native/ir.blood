@@ -110,19 +110,24 @@ priv fn asset_hash(asset: J) -> str {
     geometry_hash(asset.s("pcmHash"), asset.field("sampleRate").uint(), asset.field("channels").uint(), asset.field("frames").uint())
 }
 
-priv fn semantic_buffer(p: J, spec: J) -> str fails { EngineError } {
+priv fn semantic_buffer(p: J, spec: J, template: bool) -> str fails { EngineError } {
     let name = spec.s("logicalName")
     let asset = p.field("assets").field(name)
     if asset.missing() { fail error("MISSING_SAMPLE", "missing asset: $name") }
     let transforms = spec.field("transforms")
-    object([("contentHash",quote(asset_hash(asset))), ("transforms",if transforms.missing() { "[]" } else { canonical(transforms) })])
+    let hash = if template { digest(object([("kind",quote("unresolved-asset-v1")),("logicalName",quote(name))])) }
+        else { asset_hash(asset) }
+    object([("contentHash",quote(hash)), ("transforms",if transforms.missing() { "[]" } else { canonical(transforms) })])
 }
 
-priv fn semantic_params(p: J, node: J) -> str fails { EngineError } {
+priv fn semantic_params(p: J, node: J, template: bool) -> str fails { EngineError } {
     let params = node.field("parameters")
+    if template && node.s("type") != "voice-sample-player" && node.s("type") != "convolve" {
+        return template_params(params)
+    }
     match node.s("type") {
-        "sample-player" => semantic_buffer(p, params)?,
-        "convolve" => object([("impulse",semantic_buffer(p, params.field("impulse"))?), ("mix",canonical(params.field("mix")))]),
+        "sample-player" => semantic_buffer(p,params,false)?,
+        "convolve" => object([("impulse",semantic_buffer(p,params.field("impulse"),template)?), ("mix",canonical(params.field("mix")))]),
         "materialization-player" => {
             let item = p.field("materializations").field(params.s("materialization"))
             check(!item.missing(), "missing materialization")?
@@ -132,7 +137,7 @@ priv fn semantic_params(p: J, node: J) -> str fails { EngineError } {
             let sources: Vec<str> = []
             for item in params.field("sources").items() {
                 if item.field("buffer").missing() { sources.push(canonical(item)) }
-                else { sources.push(object([("buffer",semantic_buffer(p, item.field("buffer"))?)])) }
+                else { sources.push(object([("buffer",semantic_buffer(p,item.field("buffer"),template)?)])) }
             }
             let pairs: Vec<(str,str)> = []
             for k in params.keys() {
@@ -142,6 +147,18 @@ priv fn semantic_params(p: J, node: J) -> str fails { EngineError } {
         },
         _ => canonical(params),
     }
+}
+
+priv fn node_digest(p: J, node: J, slot: PlanNode, hashes: [str], template: bool) -> str fails { EngineError } {
+    let inputs: Vec<str> = []
+    for i in slot.inputs { inputs.push(quote(hashes[i])) }
+    let params = semantic_params(p,node,template)?
+    let fields: Vec<(str,str)> = [("inputHashes",array(inputs)), ("parameters",params)]
+    if !node.field("randomStreamId").empty() {
+        fields.push(("randomStreamId",quote(node.s("randomStreamId"))))
+    }
+    fields.push(("type",quote(node.s("type"))))
+    digest(object(fields))
 }
 
 priv fn validate_graph(p: J, g: J) needs { Libm } fails { EngineError } {
@@ -155,15 +172,7 @@ priv fn validate_graph(p: J, g: J) needs { Libm } fails { EngineError } {
     let hashes: Vec<str> = []
     for slot in order {
         let node = nodes.field(slot.id)
-        let inputs: Vec<str> = []
-        for i in slot.inputs { inputs.push(quote(hashes[i])) }
-        let params = semantic_params(p, node)?
-        let fields: Vec<(str,str)> = [("inputHashes",array(inputs)), ("parameters",params)]
-        if !node.field("randomStreamId").empty() {
-            fields.push(("randomStreamId",quote(node.s("randomStreamId"))))
-        }
-        fields.push(("type",quote(node.s("type"))))
-        let hash = digest(object(fields))
+        let hash = node_digest(p,node,slot,hashes,false)?
         check(hash == node.s("structuralHash"), "structural hash mismatch for ${slot.id}")?
         hashes.push(hash)
         validate_node(p,node,voice)?
@@ -225,4 +234,5 @@ priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
         validate_graph(p, g)?
     }
     validate_timeline(p,clock)?
+    validate_inventory(p)?
 }
