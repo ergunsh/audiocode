@@ -1,108 +1,123 @@
-# Rust and Blood render benchmarks
+# Rendering benchmarks
 
-See the [measured baseline and optimized results](results.md) for all three sample rates.
+Does a complete Blood implementation make AudioCode faster? Run paired
+release builds on a quiet machine. Compare the time users wait for a finished
+render, the cost of each pipeline stage and the latency of individual live
+operations. See [measurements](results.md) and the [engine guide](../../engine/blood/README.md).
 
-Run `npm run bench:blood` from the repository root after [installing the toolchains](../../engine/blood/README.md).
-Use a quiet machine on AC power. Budget a few minutes for two initial release
-builds. To change the sample rate or number of pairs, run for example
+## Run a comparison
+
+Install both toolchains and fetch the locked dependencies. At the repository
+root, start with the correctness gate and the CLI benchmark.
 
 ```sh
-npm run bench:blood -- --rate 96000 --pairs 30
+npm run test:parity -- --full
+npm run bench:blood
 ```
 
-The default command measures the toolchains' normal release settings.
-On x86-64, [Blood defaults to x86-64-v3](https://github.com/anomalyco/blood/blob/v0.0.23/docs/blood-defaults.md#cpu)
-and Rust normally targets baseline x86-64. To compare the implementations
-without giving only Blood the newer instruction set, leave Rust target flags
-unset and run
+The default is 20 measured pairs at 48 kHz, plus two warm-up pairs for each
+case. Choose an even number of pairs from 6 to 200. Lower counts are useful
+for a trial. The browser suite needs `agent-browser` and Chromium, the
+`wasm32-unknown-unknown` Rust target and `wasm-ld`.
 
 ```sh
-for rate in 48000 96000 44100; do
-  BLOOD_CPU=generic npm run bench:blood -- --rate "$rate"
+npm run bench:blood -- --case double-take --rate 96000 --pairs 6
+npm run bench:blood -- --suite live
+npm run bench:blood -- --suite web
+npm run bench:blood -- --suite pipeline
+npm run bench:blood -- --suite routing
+```
+
+For the full matrix, compile the SDK once and run the suites sequentially.
+
+```sh
+npm run build:sdk
+for rate in 48000 44100 96000; do
+  for suite in e2e live pipeline routing; do
+    node benchmarks/blood/run.mjs --suite "$suite" --rate "$rate" --pairs 20 || exit 1
+  done
 done
+node benchmarks/blood/run.mjs --suite web --pairs 20
 ```
 
-The runner compiles the SDK and builds the locked engine twice from one
-checkout with the repository's release profile. It snapshots Cargo's outputs,
-checks the feature sets and rejects identical binaries. Cargo's normal
-release path ends up pointing to the Blood build. Run `npm run build:engine`
-to switch it back. The benchmark uses disposable projects and retains
-`report.html`, `report.md` and `results.json` in a new `.audio/benchmarks/blood/run-*` directory.
-The JSON includes the revision, toolchains, executable hashes, IR hashes,
-options, work counters, paired samples and interval estimates. To compare
-reports offline, open the HTML file or combine several runs with
+Each successful run prints the path to a new
+`.audio/benchmarks/blood/run-*/` directory containing `results.json`, a
+Markdown report and a self-contained HTML report. The JSON retains each
+observation, which backend ran first, input and binary hashes, settings,
+versions, revision and host information. Combine selected runs offline.
 
 ```sh
 node benchmarks/blood/combine.mjs path/to/48k/results.json path/to/96k/results.json > comparison.html
 ```
 
-## What is timed
+## What the timer includes
 
-The primary comparison is **CLI elapsed time**, from spawning the native engine
-to receiving its complete output. It includes process startup and cache
-maintenance. SDK compilation, project generation, asset import, reading back
-the WAV for verification and cleanup are outside that timer.
+| Suite | Start and stop | Workloads |
+| --- | --- | --- |
+| [`e2e`](projects.mjs) | Launch `node dist/cli.js render` through CLI exit, including project evaluation, compilation, native engine startup, rendering, publication, cache maintenance and JSON output | Short tone, Tune in full and as a range, routing export and analysis, effect automation, nonlinear oversampling, stretch and pitch, Glasshouse and Double Take. Four repeat requests use the preceding render's cache. |
+| [`live`](live.mjs) | Launch a Node SDK client through a verified 75 ms packet, then time 20 consecutive 100 ms requests, a save and the first edited packet, and a seek to 550 ms and the following packet | Tune, Routing, Glasshouse and Double Take. Each session applies a real source edit. |
+| [`web`](web.mjs) | The studio's `renderScore` call through returned master, stems, WAV and editor data, including sandbox, worker, TypeScript compilation, Wasm initialization and rendering | Tone, Beat, Tune and Routing in one Chromium session at 48 kHz. Runtime assets are warm. Each render starts a new worker. |
+| [`pipeline`](cases.mjs) | Spawn `audio-engine render` with canonical IR on disk through process exit | Tone, 24-branch routing, seeded noise, band-limited oscillators, automation, 12 filters, stereo convolution, preview, range with preroll, final export and chord voices. Preview and export also measure a cache hit. |
+| [`routing`](cases.mjs) | The same native boundary, isolating graph operations | The routing workload and chains of 24 nodes for summation, three multiply modes, gain and two pan laws. |
 
-The engine's opt-in `AUDIOCODE_EXECUTION_AUDIT` supplies stage durations and
-peak process RSS. On Linux the audit reads `VmHWM` from `/proc/self/status` to
-exclude the Node launcher's memory. The getrusage fallback may include
-pre-exec memory. Process CPU is user plus system time up to publication
-in the fresh engine process. DSP CPU covers that stage only. Both sum all
-threads, so CPU can exceed elapsed time. DSP includes graph dispatch, Rust control evaluation,
-cross-language calls and routing. Measurement and encoding includes hashing
-and manifest preparation. Publication includes file writes. Throughput divides
-emitted audio duration by the measured duration, including any preroll
-in the denominator.
-Cache hits do no DSP. A graph result measures the whole workload and cannot
-attribute a difference to a single instruction, compiler or language.
+Native benchmarks copy both executables after independent release builds.
+The Blood build uses `BLOOD_CPU=generic` by default. Keep `RUSTFLAGS` and
+`BLOOD_CPU` unset for portable builds. To study thread scaling, set
+`BLOOD_THREADS` explicitly and record the machine's CPU limits. The benchmark
+selects each binary by absolute path. It leaves the normal backend selection
+unchanged.
 
-| Case | Workload |
-| --- | --- |
-| tone | Half-second 440 Hz tone with gain |
-| routing | 24 branches with signal and scalar multiplication, gain, equal-power pan and summation |
-| noise | 16 seeded streams covering all four noise colors |
-| oscillators | Band-limited saw, square and triangle at fixed frequencies |
-| automation | Per-frame amplitude, pan and fractional delay modulation |
-| filters | 12 state-variable low-pass filters in parallel |
-| convolution | Direct stereo FIR with a 128-frame impulse recorded at 48 kHz |
-| preview, export | Same three-second oscillator, noise, impulse, filter and feedback delay graph. Preview uses f32, export uses PCM24 and full analysis |
-| range | 300 ms of that graph starting at 2.15 s |
-| voices | Instrument chord running the existing Rust voice engine as a control |
-| preview-hit, export-hit | Repeat the corresponding render on its own populated artifact root in a fresh process |
+Every cold request gets its own project and empty render cache. A hit repeats
+the whole request in that same project. Cold refers to the application cache.
+Filesystem cache, CPU frequency and other machine state can persist. Preparing
+test inputs, importing the two synthetic clip sources, compiling the SDK and
+checking output after each timer are excluded. Live timings include the SDK's
+usual packet verification. The worker and SDK benchmarks stop before device
+buffers, speakers, browser painting or network delivery.
 
-## Routing diagnostics
+## Which results count
 
-Run `BLOOD_CPU=generic npm run bench:blood -- --suite routing` for the
-48 kHz follow-up. It repeats the parallel routing graph, then exercises
-seven two-second chains. Each applies the same operation 24 times in series
-to an attenuated sine. Serial nodes keep the compiler from collapsing
-identical parallel branches. The mix adds a constant signal, the multipliers
-use a signal, scalar or envelope, and the panners use a fixed position with
-either linear or equal-power gains. The panning chains become very quiet
-and use floating-point output to retain small values.
+* The runner rotates case order and balances Rust-first and Blood-first
+  within each workload. It discards two warm-up pairs. The release
+  executables and Wasm modules must have distinct hashes.
+* Native requests must match on native PCM, WAV, measurements, diagnostics,
+  project hash and frame extents. The runner reads the actual WAV and
+  unquantized cached stereo samples and hashes both. It checks the backend
+  identity, requested cache state and the presence of fresh execution
+  counters. Work counts must be stable within each engine. Scheduling and
+  the number of skipped silent voices can differ.
+* Every live session must agree on all 23 audio hashes and their frame
+  boundaries, the original and revised project hashes, and the edit
+  classification. The raw report includes every steady packet time. The p95
+  is nearest rank within each session. A service time above 100 ms signals
+  queue pressure. It does not by itself establish an audible dropout.
+* Web renders must have matching metadata, deterministic hashes within
+  each backend and finite samples. The WAV and each planar output must be
+  within one PCM24 step maximum and 0.125 steps RMS across engines. Different
+  math implementations can change the last bit. Native gates require exact
+  output.
 
-These are deliberately concentrated workloads. Use their DSP times to
-prioritize profiling. Individual chain times cannot be added to predict
-the parallel graph's performance.
+## Read the numbers
 
-## Reading the comparison
+Each engine's time is a median. The paired change is the median of
+`100 × (Blood / Rust − 1)` computed **within each pair**. A negative change
+means less time or memory. A ratio of displayed medians can differ. The
+[statistics code](stats.mjs) uses a central binomial order-statistic interval
+with at least 95% coverage for the population median under independent pairs.
+At 20 pairs the interval spans the 6th through 15th ordered changes. A
+result is lower or higher only when that entire interval clears a 5% margin.
+Small or noisy results remain unclear. Intervals are pointwise across the
+many workloads and metrics. Zero denominators produce no percentage.
 
-At each rate, both builds render the same canonical project and options with
-seed zero. Each fresh run gets an empty artifact root except for any imported
-asset. The OS file cache stays warm. Two warm-up pairs precede the measured
-pairs (default 20, even counts from 6 to 200). Workload order rotates each
-round. Execution order alternates within each workload. The benchmark fails
-on unexpected cache state, mismatched work, PCM, measurements or WAV bytes.
-Render identities include the executable hash and are expected to differ.
+The audit separates engine setup, planning and cache lookup, DSP,
+measurement and encoding, and publication. CPU time sums user and system
+time across native threads. Peak RSS covers the engine process. On Linux
+the probe uses `VmHWM`. The `getrusage` fallback may include pre-exec
+memory. These metrics exclude the SDK launcher. The wall timer includes
+process creation and shutdown. Individual stage medians need not sum to
+the elapsed median. Throughput divides the emitted audio duration by the
+measured duration, with any preroll still in the denominator.
 
-For each pair the change is `100 × (Blood / Rust − 1)`. The report gives the
-median of those changes, which can differ from comparing the two standalone
-medians. Negative time changes favor Blood. The central binomial interval
-uses the sixth and fifteenth sorted changes at 20 pairs (95.86% coverage
-under independent, continuous sampling). A result is labeled lower or higher
-only when the entire interval lies below −5% or above +5%. Unclear does
-not establish equivalence. Treat intervals as pointwise, especially when
-exploring many stages. Repeat promising results on target hardware and watch
-for movement in the Rust-only control before drawing conclusions.
-
-Run `node verification/blood-bench.test.mjs` to test the statistics and cache checks.
+Differences include the engine algorithms, work scheduling, runtime and
+compiler. Repeat on the intended host with representative projects before
+making a default change.
