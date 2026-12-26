@@ -3,7 +3,7 @@
 
 namespace {
 // The upstream algorithm requests lookahead and historical context. Symmetric
-// endpoint extension is computed virtually, within the borrowed Rust slices.
+// endpoint extension is computed virtually, within the borrowed input slices.
 struct Input {
     const float *const *channels;
     int frames;
@@ -45,7 +45,7 @@ struct Output {
 };
 }
 
-// Only called through the checked Rust wrapper. No exception crosses the ABI.
+// Only called through the checked engine wrappers. No exception crosses the ABI.
 extern "C" int audiocode_stretch_finite(
     const float *const *input, int input_frames,
     float *const *output, int output_frames,

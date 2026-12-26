@@ -171,22 +171,82 @@ priv fn cached_clip(src: Pcm, config: J, frames: u64, rate: u64, mut cache: Cach
     match move result { .Ok(audio) => audio, .Err(e) => fail e }
 }
 
+@derive(Copy)
+pub struct ClipJob { item: u64, slot: u64, bytes: u64 }
+pub struct PreparedClip { name: str, audio: Pcm, changes: Cache }
+
+// One checked input per distinct clip and original window. Perform expensive
+// stretches in parallel only for offline rendering. Every worker owns its
+// cache report and locks at most one object. Merge in placement order.
 priv fn prepare_clips(p: J, rate: u64, mut bank: Bank, mut cache: Cache, interactive: bool = false)
-    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     if source_kind(p) != "arrangement" || p.field("clips").len() == 0 { return }
     let layout = arrangement_layout(p,musical_clock(p)?,rate)?
-    for item in layout.clips {
-        prepare_clip(p,item,rate,mut bank,mut cache,interactive)?
+    let width = std.num.min(4,std.tasks.Tasks.width())
+    if interactive || width < 2 || layout.clips.len() < 2 {
+        for item in layout.clips { prepare_clip(p,item,rate,mut bank,mut cache,interactive)? }
+        return
+    }
+    let seen: Set<str> = Set.new()
+    let jobs: Vec<ClipJob> = []
+    for i in 0..layout.clips.len() {
+        let item = layout.clips[i]
+        if !seen.insert(clip_key(item.name,item.original)) { continue }
+        if clip_source(p,item,rate,mut bank,mut cache,false)? is .Some(slot) {
+            jobs.push(ClipJob { item:i,slot,bytes:clip_reservation(p,item,rate)? })
+        }
+    }
+    let first = 0u64
+    while first < jobs.len() {
+        let last = first+1
+        let reserved = jobs[first].bytes
+        while last < jobs.len() && last < first+width && reserved+jobs[last].bytes <= 268435456 {
+            reserved += jobs[last].bytes
+            last += 1
+        }
+        let items = jobs[first..last]
+        let work = std.tasks.par_map(items, |job: ClipJob| -> std.Result<PreparedClip,EngineError> {
+            try {
+                let item = layout.clips[job.item]
+                let config = p.field("clips").field(item.name).field("adaptation")
+                let changes = Cache { root:cache.root.clone(),dir:cache.dir.clone(),profile:cache.profile.clone(),
+                    profile_hash:cache.profile_hash.clone(),readonly:cache.readonly }
+                let audio = cached_clip(bank.samples[job.slot],config,item.original,rate,mut changes)?
+                PreparedClip { name:clip_key(item.name,item.original),audio,changes }
+            }
+        })
+        for result in move work {
+            match move result {
+                .Ok(value) => {
+                    let _ = bank.store(value.name,move value.audio)
+                    for key in value.changes.hits { cache.record(key,true) }
+                    for key in value.changes.misses { cache.record(key,false) }
+                    for warning in move value.changes.warnings { cache.warnings.push(move warning) }
+                },
+                .Err(e) => fail e,
+            }
+        }
+        first = last
     }
 }
 
 priv fn prepare_clip(p: J, item: Clip, rate: u64, mut bank: Bank, mut cache: Cache, interactive: bool = false)
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    if clip_source(p,item,rate,mut bank,mut cache,interactive)? is .Some(slot) {
+        let name = clip_key(item.name,item.original)
+        let config = p.field("clips").field(item.name).field("adaptation")
+        let audio = cached_clip(bank.samples[slot],config,item.original,rate,mut cache)?
+        let _ = bank.store(name,move audio)
+    }
+}
+
+priv fn clip_source(p: J, item: Clip, rate: u64, mut bank: Bank, mut cache: Cache, interactive: bool)
+    -> Option<u64> needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let clip = p.field("clips").field(item.name)
     let config = clip.field("adaptation")
-    if config.empty() { return }
+    if config.empty() { return .None }
     let name = clip_key(item.name,item.original)
-    if bank.slots.lookup(name) is .Some(_) || bank.windows.lookup(name) is .Some(_) { return }
+    if bank.slots.lookup(name) is .Some(_) || bank.windows.lookup(name) is .Some(_) { return .None }
     let graph = p.field("dspGraphs").field(clip.s("graph"))
     let node = graph.field("nodes").field(clip.s("root"))
     let args = node.field("parameters")
@@ -203,8 +263,7 @@ priv fn prepare_clip(p: J, item: Clip, rate: u64, mut bank: Bank, mut cache: Cac
         config.f("transpose") == 0.0 && config.f("fadeInMs") == 0.0 && config.f("fadeOutMs") == 0.0 {
         let (offset,end) = clip_selection(bank.samples[slot],config)?
         bank.windows.insert(name,SampleWindow { slot,offset,frames:std.num.min(end-offset,item.original) })
-        return
+        return .None
     }
-    let audio = cached_clip(bank.samples[slot],config,item.original,rate,mut cache)?
-    let _ = bank.store(name,move audio)
+    .Some(slot)
 }

@@ -70,31 +70,38 @@ priv fn admit_clips(p: J, rate: u64) needs { Libm } fails { EngineError } {
     if p.field("clips").len() == 0 { return }
     let layout = arrangement_layout(p,musical_clock(p)?,rate)?
     for item in layout.clips {
-        let v = p.field("clips").field(item.name)
-        let a = v.field("adaptation")
-        if a.empty() { continue }
-        let m = p.field("materializations").field(v.s("materialization"))
-        let asset = p.field("assets").field(v.s("asset"))
-        let buffer = v.s("sourceKind") == "buffer"
-        let channels = if buffer { asset.field("channels").uint() } else { 2u64 }
-        let source_rate = if buffer { asset.f("sampleRate") } else { rate.to_f64() }
-        let frames = if buffer { asset.f("frames") } else { round_even((m.f("durationMs") + m.f("tailMs")) / 1000.0 * source_rate) }
-        if frames <= 0.0 || item.original == 0 || source_rate <= 0.0 || channels < 1 || channels > 2 {
-            fail invalid_clip("clip preparation requires nonempty source geometry")
-        }
-        let n = clip_extent(frames)?
-        let window = clip_extent(item.original.to_f64())?
-        let range = a.field("sourceRangeMs")
-        let selection = if range.empty() { n } else {
-            std.num.min(n,clip_extent(((range.at(1).num() - range.at(0).num()) / 1000.0 * source_rate).ceil() + 1.0)?)
-        }
-        let rated = clip_extent(selection.to_f64() * rate.to_f64() / source_rate / a.f("rate"))?
-        let work = (n + selection + rated + window) * channels * 4 + 1048576
-        if a.field("stretch").flag() || a.f("transpose") != 0.0 {
-            let natural = if a.field("stretch").flag() { window } else { rated }
-            let shifted = clip_extent(natural.to_f64() * Libm.pow(2.0,a.f("transpose") / 12.0))?
-            work += 33554432 + (rated + 2 * shifted) * channels * 4
-        }
-        if work > 268435456 { fail limit("clip preparation exceeds 256 MiB") }
+        let _ = clip_reservation(p,item,rate)?
     }
+}
+
+priv fn clip_reservation(p: J, item: Clip, rate: u64) -> u64 needs { Libm } fails { EngineError } {
+    let v = p.field("clips").field(item.name)
+    let a = v.field("adaptation")
+    if a.empty() { return 0 }
+    let m = p.field("materializations").field(v.s("materialization"))
+    let asset = p.field("assets").field(v.s("asset"))
+    let buffer = v.s("sourceKind") == "buffer"
+    let channels = if buffer { asset.field("channels").uint() } else { 2u64 }
+    let source_rate = if buffer { asset.f("sampleRate") } else { rate.to_f64() }
+    let frames = if buffer { asset.f("frames") } else { round_even((m.f("durationMs") + m.f("tailMs")) / 1000.0 * source_rate) }
+    if frames <= 0.0 || item.original == 0 || source_rate <= 0.0 || channels < 1 || channels > 2 {
+        fail invalid_clip("clip preparation requires nonempty source geometry")
+    }
+    let n = clip_extent(frames)?
+    let window = clip_extent(item.original.to_f64())?
+    let range = a.field("sourceRangeMs")
+    let selection = if range.empty() { n } else {
+        std.num.min(n,clip_extent(((range.at(1).num() - range.at(0).num()) / 1000.0 * source_rate).ceil() + 1.0)?)
+    }
+    let rated = clip_extent(selection.to_f64() * rate.to_f64() / source_rate / a.f("rate"))?
+    let work = (n + selection + rated + window) * channels * 4 + 1048576
+    if a.field("stretch").flag() || a.f("transpose") != 0.0 {
+        let natural = if a.field("stretch").flag() { window } else { rated }
+        let shifted = clip_extent(natural.to_f64() * Libm.pow(2.0,a.f("transpose") / 12.0))?
+        work += 33554432 + (rated + 2 * shifted) * channels * 4
+    }
+    if work > 268435456 { fail limit("clip preparation exceeds 256 MiB") }
+    // Pcm duplicates mono in memory. Reserve the second plane as well
+    // when sharing the workspace budget between concurrent jobs.
+    if channels == 1 { work*2 } else { work }
 }
