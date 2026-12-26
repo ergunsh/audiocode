@@ -189,7 +189,7 @@ priv fn commands(mut session: Session, mut state: Revisions, inbox: std.sync.Cha
 }
 priv fn dispatch(mut session: Session, p: J, q: J, mut state: Revisions, inbox: std.sync.Channel<Prepare>,
                  results: std.sync.Channel<Prepared>) -> Packet
-    needs { std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     if q.s("protocol") != LIVE_PROTOCOL { fail error("INVALID_SESSION_PROTOCOL","native session protocol mismatch") }
     match q.s("type") {
         "prepare-revision" => state.queue(session,q,inbox,results)?,
@@ -200,7 +200,7 @@ priv fn dispatch(mut session: Session, p: J, q: J, mut state: Revisions, inbox: 
 }
 priv fn serve_command(mut session: Session, p: J, bytes: [u8], mut state: Revisions, inbox: std.sync.Channel<Prepare>,
                       results: std.sync.Channel<Prepared>) -> u64
-    needs { std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let doc = std.json.Doc.new()
     doc.parse_bytes_into(bytes) catch { _ => { wire_write(session_error("",session_frame_error()))?; return 1 } }
     let q = root(doc)

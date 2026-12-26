@@ -95,7 +95,7 @@ priv fn read_frozen(s: Frozen, dir: str) -> Pcm needs { std.sys.Fs } fails { Eng
     decode_planar(bytes,s.rate,s.total)?
 }
 
-priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> Pcm needs { Libm } fails { EngineError } {
+priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> Pcm needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let part = part_for(p,record,SectionWindow {})?
     part.id = record.s("id")
     part.frozen = true
@@ -117,7 +117,7 @@ priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> P
 }
 
 priv fn make_frozen(p: J, record: J, s: Frozen, mut cache: Cache)
-    -> Pcm needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    -> Pcm needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let key = "materialization:${s.hash}"
     let dir = "${cache.dir}/materializations/${hex_hash(s.hash)}"
     if exists(dir) {
@@ -147,7 +147,7 @@ priv fn make_frozen(p: J, record: J, s: Frozen, mut cache: Cache)
 }
 
 priv fn prepare_frozen(p: J, spec: J, rate: u64, seed: i64, mut bank: Bank, mut cache: Cache)
-    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let name = canonical(spec)
     if bank.slots.lookup(name) is .Some(_) { return }
     let record = p.field("materializations").field(spec.s("materialization"))
@@ -182,7 +182,7 @@ priv fn prepare_buffer(p: J, spec: J, rate: u64, voice: bool, mut bank: Bank, mu
 }
 
 priv fn prepare_inputs(p: J, g: J, target: str, rate: u64, seed: i64, mut bank: Bank, mut cache: Cache)
-    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let nodes = g.field("nodes")
     for item in plan(g,target)? {
         let node = nodes.field(item.id)
@@ -203,7 +203,7 @@ priv fn prepare_inputs(p: J, g: J, target: str, rate: u64, seed: i64, mut bank: 
 }
 
 priv fn prepare_bank(p: J, r: Request, mut cache: Cache) -> Bank
-    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let bank = Bank {}
     let graphs = p.field("dspGraphs")
     if !timeline(p) {

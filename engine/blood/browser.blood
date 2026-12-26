@@ -55,7 +55,7 @@ priv fn web_track(key: str, pcm: Pcm, start: u64, frames: u64) needs { WebOutput
     WebOutput.audio(key,pcm.left[start..end],pcm.right[start..end])
 }
 
-priv fn web_process(bytes: [u8]) -> str needs { WebOutput, Libm } fails { EngineError } {
+priv fn web_process(bytes: [u8]) -> str needs { std.tasks.Tasks, WebOutput, Libm } fails { EngineError } {
     if bytes.len() > 8388608 { fail web_limit() }
     let doc = parse_bytes(bytes)?
     let p = root(doc)
@@ -98,8 +98,10 @@ priv fn web_process(bytes: [u8]) -> str needs { WebOutput, Libm } fails { Engine
         ("timeline",web_page(p,hash,"companion-timeline",frames,0,"[]")?),("notes",web_notes(p,hash,frames)?)])
 }
 @export("ac_web_render")
-pub fn web_render(data: [u8]) -> u32 needs { WebOutput, Libm } {
-    let json = web_process(data) catch { e => failure(e) }
-    WebOutput.bytes(0,json)
-    1
+pub fn web_render(data: [u8]) -> u32 {
+    provide { std.tasks.PoolTasks, WebOutput, Libm } {
+        let json = web_process(data) catch { e => failure(e) }
+        WebOutput.bytes(0,json)
+        1
+    }
 }

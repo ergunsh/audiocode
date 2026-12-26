@@ -170,7 +170,7 @@ priv fn branch_input(p: J, bus: J, tracks: Bank, r: Request, n: u64) -> Pcm need
 }
 
 priv fn route_inputs(p: J, r: Request, bank: Bank, mut plan: RenderPlan, mut route: EffectRoute)
-    needs { Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, Libm } fails { EngineError } {
     // Bind only active source samples. Tail padding is implicit silence.
     let frames = std.num.min(r.frames,r.stop()) + r.latency
     let tracks = render_tracks(p,r,bank,mut plan,frames)?

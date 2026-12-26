@@ -74,7 +74,7 @@ priv fn source_slices(c: Command, x: Pcm, hash: str, mut cache: Cache, mut field
     fields.push(("positions",positions))
 }
 
-priv fn source_info(c: Command, p: J) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+priv fn source_info(c: Command, p: J) -> str needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let _ = c.dir("--project-root")?
     let root_dir = c.dir("--artifact-root")?
     let doc = read_doc(c.arg("--source-ir")?)?

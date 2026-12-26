@@ -149,19 +149,12 @@ priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) ne
 }
 
 priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64) -> Pcm
-    needs { Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let result = silence(rate, frames)
     let order: Vec<(u64,u64)> = []
     for i in 0..part.notes.len() { order.push((part.notes[i].slot, i)) }
     order.sort_by(|x: (u64, u64), y: (u64, u64)| -> std.Ordering { x.0.cmp(y.0).then(x.1.cmp(y.1)) })
-    for index in order {
-        let start = part.notes[index.1].start
-        if start >= frames || part.notes[index.1].end <= start { continue }
-        // Render enough real samples to prime the last interpolated sample,
-        // even at a range boundary that cuts through a sustaining note.
-        let audio = voice_audio(p, part, part.notes[index.1], rate, seed, bank, frames + part.latency, false)?
-        result.add(start, audio, 0, std.num.min(audio.frames(), frames - start))
-    }
+    add_voices(p,part,rate,seed,bank,frames,order,mut result)?
     for i in 0..result.frames() {
         let gain = part.window.gain(i)
         result.left[i] = result.left[i] * part.gain * gain
@@ -170,12 +163,50 @@ priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u
     result
 }
 
-priv fn play_parts(p: J, mut perf: Performance, bank: Bank, frames: u64) -> Pcm needs { Libm } fails { EngineError } {
-    let output = silence(perf.rate, frames)
-    for i in 0..perf.parts.len() {
-        allocate_part(p, mut perf.parts[i], perf.rate, perf.seed, bank)?
-        let layer = part_audio(p, perf.parts[i], perf.rate, perf.seed, bank, frames)?
-        if !perf.parts[i].ghost { output.add(0, layer, 0, frames) }
+
+// Each allocated note is independent. Publish back to the mix in slot/event
+// order regardless of completion order, including errors. Bound temporary PCM
+// for long notes and use the direct loop when a batch has only one voice.
+priv fn add_voices(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64, order: [(u64,u64)], mut output: Pcm)
+    needs { std.tasks.Tasks, Libm } fails { EngineError } {
+    let stop = frames+part.latency
+    let width = std.num.clamp(std.tasks.Tasks.width(),1,8)
+    let i: u64 = 0
+    while i < order.len() {
+        let j = i
+        let reserved: u64 = 0
+        while j < order.len() && j < i+width {
+            let k = order[j].1
+            let count = std.num.min(part.notes[k].end,stop).saturating_sub(part.notes[k].start)
+            if j > i && reserved+count > 4194304 { break }
+            reserved += count
+            j += 1
+        }
+        let block = order[i..j]
+        if block.len() < 2 || reserved < 4096 {
+            for pair in block {
+                let note = part.notes[pair.1]
+                if note.start >= frames || note.end <= note.start { continue }
+                let audio = voice_audio(p,part,note,rate,seed,bank,stop,false)?
+                output.add(note.start,audio,0,std.num.min(audio.frames(),frames-note.start))
+            }
+        } else {
+            let waves = std.tasks.par_map(block, |pair: (u64,u64)| -> std.Result<Pcm,EngineError> {
+                let note = part.notes[pair.1]
+                if note.start >= frames || note.end <= note.start { return .Ok(Pcm {}) }
+                try { voice_audio(p,part,note,rate,seed,bank,stop,false)? }
+            })
+            for k in 0..waves.len() {
+                let start = part.notes[block[k].1].start
+                let wave = std.mem.replace(mut waves[k],.Ok(Pcm {}))
+                match move wave {
+                    .Ok(audio) => {
+                        if start < frames { output.add(start,audio,0,std.num.min(audio.frames(),frames-start)) }
+                    },
+                    .Err(e) => fail e,
+                }
+            }
+        }
+        i = j
     }
-    output
 }

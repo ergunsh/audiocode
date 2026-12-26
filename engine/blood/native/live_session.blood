@@ -55,7 +55,7 @@ pub struct Session {
     engine: str, profile: str, capability: str, mem: LiveReservation,
 }
 priv fn session_open(ir: str, options: str, target: str, artifact: str, profile: str, budget: u64, active: u64)
-    -> Session needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    -> Session needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let mem = LiveReservation { budget }
     let bytes = read_file(ir)?
     mem.preparation = bytes.len() * 5 + 65536

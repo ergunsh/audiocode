@@ -12,7 +12,7 @@ pub struct Revisions {
     latest: u64 = 0, pending: Candidate = .Empty, artifact: str, profile: str, parallel: bool,
 }
 priv fn stale_revision() -> EngineError { error("STALE_REVISION","candidate was superseded") }
-priv fn prepare_job(job: Prepare) -> Prepared needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } {
+priv fn prepare_job(job: Prepare) -> Prepared needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } {
     let result = try { session_open(job.ir,job.options,job.target,job.artifact,job.profile,job.budget,job.active)? }
     let value: Candidate = match move result {
         .Ok(session) => {
@@ -24,7 +24,7 @@ priv fn prepare_job(job: Prepare) -> Prepared needs { std.sys.Fs, std.sys.Clock,
     Prepared { generation:job.generation,value }
 }
 
-priv fn prepare_worker(inbox: std.sync.Channel<Prepare>, results: std.sync.Channel<Prepared>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } {
+priv fn prepare_worker(inbox: std.sync.Channel<Prepare>, results: std.sync.Channel<Prepared>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } {
     loop {
         let job = inbox.recv() catch { _ => return }
         if inbox.is_closed() { return }
@@ -42,7 +42,7 @@ pub fn Revisions.poll(mut state: Revisions, results: std.sync.Channel<Prepared>)
     }
 }
 pub fn Revisions.queue(mut state: Revisions, session: Session, q: J, inbox: std.sync.Channel<Prepare>,
-                       results: std.sync.Channel<Prepared>) -> Packet needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+                       results: std.sync.Channel<Prepared>) -> Packet needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let generation = wire_index(q,"generation")?
     if generation <= state.latest { fail stale_revision() }
     let job = Prepare { generation,hash:q.s("projectHash"),ir:q.s("ir"),options:q.s("options"),target:q.s("target"),

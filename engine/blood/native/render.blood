@@ -107,7 +107,7 @@ priv fn commit_render(p: J, r: Request, mut cache: Cache, mut result: ResultAudi
 }
 
 priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Bank, mut source: RenderPlan, mut route: EffectRoute,
-                        mut audit: RenderAudit) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStats, Libm } fails { EngineError } {
+                        mut audit: RenderAudit) -> str needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStats, Libm } fails { EngineError } {
     let dir = "${cache.dir}/renders/${hex_hash(hash)}"
     let key = "render:$hash"
     if exists(dir) {
@@ -156,7 +156,7 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Ban
 }
 
 priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let audit = RenderAudit { enabled:auditing() && c.cmd == "render", started, planned:std.sys.Clock.now(), global:false }
     if audit.enabled { audit.setup = elapsed_ms(started) }
     let _ = c.dir("--project-root")?

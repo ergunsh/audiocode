@@ -30,7 +30,7 @@ pub fn WaveBudget.admit(mut b: WaveBudget, count: u64, nodes: u64, rate: u64) fa
 // Read only the requested source and the graph history needed by the last
 // bin. A metadata read must not render a master or publish mutable cache state.
 priv fn waveform(p: J, q: J, hash: str, dir: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let v = viewport(q,hash,"companion-waveform")?
     let count = q.field("bins").uint()
     if count == 0 || count > 2048 || count > v.end - v.start { fail bad_view("invalid waveform bin count") }
