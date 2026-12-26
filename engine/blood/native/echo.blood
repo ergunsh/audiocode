@@ -1,0 +1,104 @@
+namespace audiocode
+
+priv fn milliseconds_frames(ms: f64, rate: f64) -> u64 { round_even(ms * 0.001 * rate).to_u64() }
+priv fn static_zero(v: J) -> bool {
+    if v.s("kind") == "control-v1" {
+        let c = v.field("control")
+        return c.s("type") == "constant" && c.field("parameters").f("value") == 0.0
+    }
+    v.value() == 0.0
+}
+priv fn repeats(feedback: f64) -> f64 needs { Libm } {
+    if feedback == 0.0 { return 1.0 }
+    std.num.max(1.0, (Libm.log(1.0e-6) / Libm.log(feedback)).ceil())
+}
+
+pub struct Echo {
+    length: u64, tail: u64, mapped: bool, moving: bool, ping: bool,
+    damping: f32, time: Param, feedback: Param, mix: Param,
+}
+
+priv fn echo_config(e: J, ctx: Binding, clock: MusicalClock) -> Echo needs { Libm } fails { EngineError } {
+    let time = param(e.field("time"), ctx)?
+    let feedback = param(e.field("feedback"), ctx)?
+    let mix = param(e.field("mix"), ctx)?
+    let t = time.bounds()
+    let fb = feedback.bounds()
+    if t.lo <= 0.0 { fail bad_value("delay time must stay positive") }
+    fb.check(0.0, 1.0)?
+    let timed = e.field("time")
+    let musical = timed.s("unit") == "beats" || timed.field("control").s("unit") == "beats"
+    let mapped = !e.field("clock").empty()
+    let moving = !time.literal() || mapped
+    let seconds = t.hi * 0.001
+    if musical {
+        if mapped {
+            let longest: f64 = 0.0
+            for line in clock.tempo { longest = std.num.max(longest, 1.0 / line.slope) }
+            seconds = t.hi * longest
+        } else {
+            if clock.tempo.len() != 1 || !time.literal() { fail control_error("mapped beat delay requires its clock") }
+            seconds = t.hi * 60.0 / (clock.tempo[0].slope * 60.0)
+        }
+    }
+    if !seconds.is_finite() || seconds > 60.0 { fail limit("delay time exceeds one minute") }
+    let raw = seconds * ctx.rate
+    let length = std.num.max(1, if moving { raw.ceil().to_u64() } else { round_even(raw).to_u64() })
+    let tail: u64 = 0
+    if !static_zero(e.field("mix")) {
+        if !e.field("maxTail").empty() {
+            if e.f("maxTail") <= 0.0 || e.f("maxTail") > 3600000.0 { fail bad_value("invalid delay tail") }
+            tail = std.num.max(1, milliseconds_frames(e.f("maxTail"), ctx.rate))
+        } else {
+            if fb.hi == 1.0 { fail error("UNBOUNDED_EFFECT_TAIL", "delay feedback of one requires maxTail") }
+            let frames = length.to_f64() * repeats(fb.hi)
+            if !frames.is_finite() || frames > 3600.0 * ctx.rate { fail limit("delay tail exceeds one hour") }
+            tail = frames.to_u64()
+        }
+    }
+    Echo { length: if moving { length + 2 } else { length }, tail, mapped, moving,
+        ping: e.s("stereo") == "ping-pong", damping: e.f("damping").to_f32(), time, feedback, mix }
+}
+
+priv fn read_fractional(ring: [f32], at: u64, distance: f64) -> f32 {
+    let read = at.to_f64() - distance
+    if read < 0.0 { read += ring.len().to_f64() }
+    let first = read.floor().to_u64()
+    let fraction = (read - first.to_f64()).to_f32()
+    let next = if first + 1 == ring.len() { 0 } else { first + 1 }
+    ring[first] + (ring[next] - ring[first]) * fraction
+}
+priv fn blend(dry: f32, wet: f32, mix: f32) -> f32 {
+    if mix == 1.0 { wet } else { dry * (1.0 - mix) + wet * mix }
+}
+priv fn echo(mut audio: Pcm, mut e: Echo, clock: MusicalClock, upstream: u64) needs { Libm } fails { EngineError } {
+    let rate = audio.rate.to_f64()
+    let ring = silence(audio.rate, e.length)
+    let alpha = 1.0 - e.damping * 0.98
+    let dl: f32 = 0.0
+    let dr: f32 = 0.0
+    let at: u64 = 0
+    for i in 0..audio.frames() {
+        let frame = i.saturating_sub(upstream)
+        let mix = e.mix.sample(frame, rate)?.to_f32()
+        let feedback = e.feedback.sample(frame, rate)?.to_f32()
+        let l = ring.left[at]
+        let r = ring.right[at]
+        if e.moving {
+            let time = e.time.sample(frame, rate)?
+            let seconds = frame.to_f64() / rate
+            let distance = if e.mapped { (seconds - clock.seconds(clock.beat(seconds) - time)) * rate } else { time * 0.001 * rate }
+            distance = std.num.clamp(distance, 1.0, (e.length - 2).to_f64())
+            l = read_fractional(ring.left, at, distance)
+            r = read_fractional(ring.right, at, distance)
+        }
+        dl += (l - dl) * alpha
+        dr += (r - dr) * alpha
+        ring.left[at] = audio.left[i] + (if e.ping { dr } else { dl }) * feedback
+        ring.right[at] = audio.right[i] + (if e.ping { dl } else { dr }) * feedback
+        audio.left[i] = blend(audio.left[i], l, mix)
+        audio.right[i] = blend(audio.right[i], r, mix)
+        at += 1
+        if at == e.length { at = 0 }
+    }
+}

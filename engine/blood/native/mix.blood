@@ -1,0 +1,174 @@
+namespace audiocode
+
+pub struct Route {
+    id: str, inputs: Vec<str> = [], sends: Vec<u64> = [], detector: Vec<str> = [],
+    before: Timing = Timing {}, after: Timing = Timing {}, output: Timing = Timing {},
+}
+pub struct Mixer {
+    steps: Vec<Route> = [], timing: Map<str,Timing> = Map.new(), last: Map<str,u64> = Map.new(),
+    target: str, source: Timing, result: Timing = Timing {},
+}
+
+priv fn upstream_id(v: J) -> str {
+    match v.s("kind") {
+        "bus" => v.s("bus"), "send" => v.s("source"), _ => "",
+    }
+}
+
+priv fn input_keys(from: J) -> Vec<str> fails { EngineError } {
+    let ids: Vec<str> = []
+    match from.s("kind") {
+        "arrangement" | "graph" => ids.push("sum"),
+        "playable" | "placed-pattern" => { for name in from.field("patterns").items() { ids.push("pattern:${name.text()}") } },
+        "clip" => ids.push("clip:${from.s("clip")}"),
+        "bus" => ids.push("post:${from.s("bus")}"),
+        "send" => {
+            let tap = if from.field("preFader").flag() { "pre" } else { "post" }
+            ids.push("$tap:${from.s("source")}")
+        },
+        "ghost-pattern" => { for src in from.field("sources").items() { ids.push("ghost:${src.s("pattern")}") } },
+        _ => fail invalid("invalid bus input"),
+    }
+    ids
+}
+priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
+                  mut mix: Mixer, mut active: Set<str>) needs { Libm } fails { EngineError } {
+    let key = "post:$id"
+    if mix.timing.lookup(key) is .Some(_) { return }
+    if active.len() > 256 { fail limit("bus chain is too deep") }
+    if !active.insert(id.clone()) { fail error("INVALID_ROUTE_CYCLE", "cycle at bus $id") }
+    let bus = p.field("buses").field(id)
+    check(!bus.empty() && bus.s("id") == id && bus.field("inputs").len() > 0,"missing bus or inputs: $id")?
+    let step = Route { id: id.clone() }
+    let inputs = bus.field("inputs")
+    for i in 0..inputs.len() {
+        let v = inputs.at(i)
+        let upstream = upstream_id(v)
+        if upstream != "" { visit_bus(p,upstream,ctx,clock,frames,mut mix,mut active)? }
+        for name in input_keys(v)? {
+            let t = mix.timing.get(name) ?? mix.source
+            step.before.include(t)
+            step.inputs.push(name.clone())
+            step.sends.push(if v.s("kind") == "send" { i } else { std.u64.MAX })
+        }
+    }
+    let dummy = Pcm { rate: ctx.rate.to_u64() }
+    step.after = process_chain(p,bus.field("chain"),ctx,clock,frames,step.before,mut dummy)?
+    step.output = step.after
+    let driver = bus.field("duck").field("source")
+    if !driver.empty() {
+        let upstream = upstream_id(driver)
+        if upstream != "" { visit_bus(p,upstream,ctx,clock,frames,mut mix,mut active)? }
+        step.detector = input_keys(driver)?
+        for name in step.detector {
+            let t = mix.timing.get(name) ?? mix.source
+            step.output.latency = std.num.max(t.latency,step.output.latency)
+            step.output.global = t.global || step.output.global
+        }
+    }
+    let _ = active.remove(id)
+    for name in step.inputs { mix.last.insert(name.clone(),mix.steps.len()) }
+    for name in step.detector { mix.last.insert(name.clone(),mix.steps.len()) }
+    mix.timing.insert(key,step.output)
+    mix.timing.insert("pre:$id",step.output)
+    mix.steps.push(step)
+}
+
+priv fn mixer(p: J, r: Request, clock: MusicalClock, source: Timing) -> Mixer needs { Libm } fails { EngineError } {
+    let ctx = Binding { rate:r.hz(), seed:r.seed }
+    let id = if source_kind(p) == "arrangement" && r.target != master_id(p) { r.target.clone() } else { main_bus_id(p) }
+    let mix = Mixer { source, target:"post:$id" }
+    let active: Set<str> = Set.new()
+    visit_bus(p,id,ctx,clock,r.frames,mut mix,mut active)?
+    mix.result = mix.steps[mix.steps.len() - 1].output
+    if r.target == master_id(p) {
+        let chain = p.field("masters").field(r.target).field("chain")
+        let dummy = Pcm { rate:r.rate }
+        mix.result = process_chain(p,chain,ctx,clock,r.frames,mix.result,mut dummy)?
+    }
+    mix
+}
+
+pub fn Bank.take(mut x: Bank, name: str) -> Pcm fails { EngineError } {
+    let slot = x.find(name)?
+    std.mem.replace(mut x.samples[slot],Pcm {})
+}
+pub fn Bank.accumulate(mut x: Bank, name: str, offset: u64, audio: Pcm, frames: u64) {
+    let i = x.slots.get(name) ?? x.samples.len()
+    if i == x.samples.len() { let _ = x.store(name,silence(audio.rate,frames)) }
+    x.samples[i].add(offset,audio,0,std.num.min(audio.frames(),frames.saturating_sub(offset)))
+}
+
+priv fn delay_pcm(mut audio: Pcm, count: u64) {
+    if count == 0 { return }
+    let n = audio.frames()
+    while n > count {
+        n -= 1
+        audio.left[n] = audio.left[n - count]
+        audio.right[n] = audio.right[n - count]
+    }
+    audio.clear(n)
+}
+
+priv fn send_level(mut audio: Pcm, level: J, ctx: Binding, latency_frames: u64) needs { Libm } fails { EngineError } {
+    let db = param(level,ctx)?
+    let gain = Libm.powf(10.0,db.sample(0,ctx.rate)?.to_f32() / 20.0)
+    for i in 0..audio.frames() {
+        if !db.literal() { gain = Libm.powf(10.0,db.sample(i.saturating_sub(latency_frames),ctx.rate)?.to_f32() / 20.0) }
+        audio.left[i] *= gain
+        audio.right[i] *= gain
+    }
+}
+
+priv fn route_layer(mix: Mixer, mut tracks: Bank, key: str, index: u64, release: bool) -> Pcm fails { EngineError } {
+    let slot = tracks.slots.get(key) catch { _ => fail error("UNPLACED_BUS_INPUT","missing route source $key") }
+    if release && (mix.last.get(key) ?? std.u64.MAX) == index { return tracks.take(key)? }
+    tracks.samples[slot].excerpt(0,tracks.samples[slot].frames())
+}
+
+priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks: Bank, frames: u64)
+    -> Pcm needs { Libm } fails { EngineError } {
+    let ctx = Binding { rate:r.hz(), seed:r.seed }
+    for index in 0..mix.steps.len() {
+        let id = mix.steps[index].id.clone()
+        let bus = p.field("buses").field(id)
+        let step = mix.steps[index]
+        let output = Pcm {}
+        for i in 0..step.inputs.len() {
+            let name = step.inputs[i].clone()
+            let t = mix.timing.get(name) ?? mix.source
+            let last = true
+            for j in (i + 1)..step.inputs.len() { if step.inputs[j] == name { last = false } }
+            for d in step.detector { if d == name { last = false } }
+            let layer = route_layer(mix,mut tracks,name,index,last)?
+            if step.sends[i] != std.u64.MAX {
+                send_level(mut layer,bus.field("inputs").at(step.sends[i]).field("levelDb"),ctx,t.latency)?
+            }
+            delay_pcm(mut layer,step.before.latency - t.latency)
+            if i == 0 { output = move layer } else { output.add(0,layer,0,frames) }
+        }
+        if output.frames() != frames { fail invalid("empty bus input") }
+        let _ = process_chain(p,bus.field("chain"),ctx,clock,r.frames,step.before,mut output)?
+        if !step.detector.is_empty() {
+            let detector = silence(r.rate,frames)
+            for name in step.detector {
+                let t = mix.timing.get(name) ?? mix.source
+                let layer = route_layer(mix,mut tracks,name,index,true)?
+                let shift = step.output.latency - t.latency
+                detector.add(shift,layer,0,frames.saturating_sub(shift))
+            }
+            delay_pcm(mut output,step.output.latency - step.after.latency)
+            duck(mut output,mut detector,bus.field("duck"))
+        }
+        width(mut output,bus.field("width"),ctx,step.output.latency)?
+        if mix.last.lookup("pre:$id") is .Some(_) { let _ = tracks.store("pre:$id",output.excerpt(0,frames)) }
+        fader(mut output,bus,r.seed,0,step.output.latency)?
+        let _ = tracks.store("post:$id",move output)
+    }
+    let out = tracks.take(mix.target)?
+    if r.target == master_id(p) {
+        let chain = p.field("masters").field(r.target).field("chain")
+        let _ = process_chain(p,chain,ctx,clock,r.frames,mix.steps[mix.steps.len() - 1].output,mut out)?
+    }
+    out
+}

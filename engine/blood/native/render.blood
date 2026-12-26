@@ -94,34 +94,6 @@ priv fn commit_render(p: J, r: Request, mut cache: Cache, mut result: ResultAudi
     ])
 }
 
-pub struct RenderPlan {
-    graph: Graph, performance: Performance,
-}
-
-priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { Libm } fails { EngineError } {
-    let source = RenderPlan { graph: Graph { rate: r.rate, spare: Pcm {} },
-                              performance: Performance { rate: r.rate, frames: r.frames, seed: r.seed } }
-    if source_kind(p) == "playable" {
-        source.performance = playable(p, r.rate, r.frames, r.seed)?
-        r.latency = source.performance.latency
-    } else {
-        let ir = p.field("dspGraphs").field(r.graph_id)
-        let ctx = Binding { rate: r.hz(), seed: r.seed }
-        source.graph = compile_graph(ir, r.node, ctx, bank, r.frames)?
-        r.latency = source.graph.latency
-    }
-    source
-}
-
-priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan) -> Pcm needs { Libm } fails { EngineError } {
-    if source_kind(p) == "playable" {
-        let audio = play_parts(p, mut source.performance, bank, r.stop())?
-        if r.start == 0 { return audio }
-        return audio.excerpt(r.start, r.stop() - r.start)
-    }
-    source.graph.render(bank, r.start, r.stop())?
-}
-
 priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Bank, mut source: RenderPlan,
                         started: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let dir = "${cache.dir}/renders/${hex_hash(hash)}"
@@ -139,9 +111,7 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Ban
     }
     cache.record(key, false)
     if cache.readonly { return estimate(p, r, cache, false, 0)? }
-    let bus = p.field("buses").field(main_bus_id(p))
     let out = render_source(p, r, bank, mut source)?
-    fader(mut out, bus, r.seed, r.start, 0)?
     let result = finish_audio(p, r, hash, out)?
     commit_render(p, r, mut cache, mut result, dir, false, started)?
 }
@@ -156,7 +126,7 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
     let duration = project_duration(p, r.hz(), 0)?
     resolve_range(mut r, p, o.field("range"), duration)?
     let source = prepare_render(p, mut r, bank)?
-    let tail = source.graph.tail
+    let tail = source.mix.result.tail
     resolve_tail(mut r, o.field("tail"), tail)?
     let hash = render_identity(p, r, cache.profile_hash)
     if cache.readonly { return execute_request(p, r, mut cache, hash, bank, mut source, started)? }

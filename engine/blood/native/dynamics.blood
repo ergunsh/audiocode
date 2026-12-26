@@ -1,0 +1,138 @@
+namespace audiocode
+
+priv fn stereo_level(l: f32, r: f32, rms: bool) -> f64 needs { Libm } {
+    let a = l.to_f64()
+    let b = r.to_f64()
+    if rms { Libm.sqrt((a * a + b * b) * 0.5) } else { std.num.max(a.abs(), b.abs()) }
+}
+priv fn time_coefficient(ms: f64, rate: f64) -> f64 needs { Libm } {
+    if ms == 0.0 { 0.0 } else { Libm.exp(-1.0 / (ms * 0.001 * rate)) }
+}
+
+priv fn width(mut audio: Pcm, w: J, ctx: Binding, latency_frames: u64) needs { Libm } fails { EngineError } {
+    if w.empty() { return }
+    let amount = param(w.field("amount"), ctx)?
+    let split = !w.field("monoBelowHz").empty()
+    let cutoff = std.num.clamp(w.f("monoBelowHz"), 1.0, ctx.rate * 0.499)
+    let alpha = if split { 1.0 - Libm.exp(-std.f64.TAU * cutoff / ctx.rate) } else { 0.0 }
+    let low: f64 = 0.0
+    for i in 0..audio.frames() {
+        let scale = amount.sample(i.saturating_sub(latency_frames), ctx.rate)?
+        if scale < 0.0 || scale > 1.0 { fail bad_value("width must be normalized") }
+        if !split && scale == 1.0 { continue }
+        let l = audio.left[i].to_f64()
+        let r = audio.right[i].to_f64()
+        let mid = (l + r) * 0.5
+        let side = (l - r) * 0.5
+        if split { low += alpha * (side - low) }
+        let retained = scale * (side - low)
+        audio.left[i] = (mid + retained).to_f32()
+        audio.right[i] = (mid - retained).to_f32()
+    }
+}
+
+priv fn duck(mut program: Pcm, mut detector: Pcm, config: J) needs { Libm } {
+    let rate = program.rate.to_f64()
+    let attack = time_coefficient(config.f("attackMs"), rate)
+    let release = time_coefficient(config.f("releaseMs"), rate)
+    let hold = (config.f("holdMs") * 0.001 * rate).round().to_u64()
+    let amount = config.f("amountDb")
+    let rms = config.s("detector") == "rms"
+    let band = config.field("band")
+    if !band.empty() {
+        fixed_band(mut detector, eq_fixed(.High, band.f("lowHz"), 0.0, 0.7071067811865476, rate))
+        fixed_band(mut detector, eq_fixed(.Low, band.f("highHz"), 0.0, 0.7071067811865476, rate))
+    }
+    let level: f64 = 0.0
+    let remaining: u64 = 0
+    for i in 0..program.frames() {
+        let detected = stereo_level(detector.left[i], detector.right[i], rms)
+        if detected >= level {
+            level = attack * level + (1.0 - attack) * detected
+            remaining = hold
+        } else if remaining > 0 { remaining -= 1 }
+        else { level = release * level + (1.0 - release) * detected }
+        let factor = Libm.pow(10.0, amount * std.num.clamp(level, 0.0, 1.0) / 20.0)
+        program.left[i] = (program.left[i].to_f64() * factor).to_f32()
+        program.right[i] = (program.right[i].to_f64() * factor).to_f32()
+    }
+}
+
+priv fn gain_reduction(level: f64, threshold: f64, ratio: f64, knee: f64) -> f64 {
+    let slope = 1.0 / ratio - 1.0
+    let lower = threshold - knee * 0.5
+    if level <= lower { return 0.0 }
+    if level >= threshold + knee * 0.5 { return slope * (level - threshold) }
+    let distance = level - lower
+    slope * 0.5 * distance * (distance / knee)
+}
+
+priv fn compress(mut audio: Pcm, effect: J, ctx: Binding, upstream: u64, lookahead: u64)
+    needs { Libm } fails { EngineError } {
+    let threshold = param(effect.field("threshold"), ctx)?
+    let makeup = param(effect.field("makeup"), ctx)?
+    let ratio = effect.f("ratio")
+    let knee = effect.f("knee")
+    let attack = time_coefficient(effect.f("attack"), ctx.rate)
+    let release = time_coefficient(effect.f("release"), ctx.rate)
+    let rms = effect.s("detector") == "rms"
+    let delay = silence(audio.rate, lookahead)
+    let level: f64 = 0.0
+    for i in 0..audio.frames() {
+        let frame = i.saturating_sub(upstream + lookahead)
+        let l = audio.left[i]
+        let r = audio.right[i]
+        let detected = stereo_level(l, r, rms)
+        let c = if detected > level { attack } else { release }
+        level = c * level + (1.0 - c) * detected
+        let db = 20.0 * Libm.log10(std.num.max(level, 1.0e-30))
+        let reduction = gain_reduction(db, threshold.sample(frame, ctx.rate)?, ratio, knee)
+        let factor = Libm.pow(10.0, (reduction + makeup.sample(frame, ctx.rate)?) / 20.0)
+        if lookahead > 0 {
+            let at = i % lookahead
+            std.mem.swap(mut delay.left[at], mut l)
+            std.mem.swap(mut delay.right[at], mut r)
+        }
+        audio.left[i] = (l.to_f64() * factor).to_f32()
+        audio.right[i] = (r.to_f64() * factor).to_f32()
+    }
+}
+
+priv fn peak_maximum(table: PeakTable, left: [f32], right: [f32]) -> f64 {
+    let peak: f64 = 0.0
+    for i in 0..left.len() {
+        peak = std.num.max(peak, frame_peak(table, left, i))
+        peak = std.num.max(peak, frame_peak(table, right, i))
+    }
+    peak.to_f32().to_f64()
+}
+
+priv fn limit_peak(mut audio: Pcm, effect: J, lookahead: u64, finalize: bool) needs { Libm } {
+    let table = peak_table()
+    let ceiling = Libm.pow(10.0, effect.f("ceiling") / 20.0)
+    let release = time_coefficient(effect.f("release"), audio.rate.to_f64())
+    let src = audio.excerpt(0, audio.frames())
+    let gain: f64 = 1.0
+    for i in 0..audio.frames() {
+        let peak = if i < 12 { 0.0 } else {
+            std.num.max(frame_peak(table, src.left, i - 12), frame_peak(table, src.right, i - 12))
+        }
+        let desired = if peak > ceiling && peak > 0.0 { ceiling / peak } else { 1.0 }
+        gain = if desired < gain { desired } else { release * gain + (1.0 - release) * desired }
+        gain = std.num.clamp(gain, 0.0, 1.0)
+        audio.left[i] = if i < lookahead { 0.0 } else { (src.left[i - lookahead].to_f64() * gain).to_f32() }
+        audio.right[i] = if i < lookahead { 0.0 } else { (src.right[i - lookahead].to_f64() * gain).to_f32() }
+    }
+    if !finalize || lookahead >= audio.frames() { return }
+    // A gain envelope may itself create a new intersample peak. Offline
+    // renders measure and correct the complete project before slicing.
+    for pass in 0u64..3 {
+        let peak = peak_maximum(table, audio.left[lookahead..audio.frames()], audio.right[lookahead..audio.frames()])
+        if peak <= ceiling || peak == 0.0 { break }
+        let scale = std.num.clamp(ceiling / peak * 0.999999, 0.0, 1.0)
+        for i in 0..audio.frames() {
+            audio.left[i] = (audio.left[i].to_f64() * scale).to_f32()
+            audio.right[i] = (audio.right[i].to_f64() * scale).to_f32()
+        }
+    }
+}

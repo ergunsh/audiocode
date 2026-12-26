@@ -1,0 +1,96 @@
+namespace audiocode
+
+pub struct RenderPlan {
+    graph: Graph, performance: Performance, ghosts: Performance, layout: Layout = Layout {},
+    clock: MusicalClock, mix: Mixer, clips: Vec<Graph> = [],
+}
+
+priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { Libm } fails { EngineError } {
+    let source = RenderPlan { graph: Graph { rate:r.rate,spare:Pcm {} },
+        performance: Performance { rate:r.rate, frames:r.frames, seed:r.seed },
+        ghosts: Performance { rate:r.rate, frames:r.frames, seed:r.seed },
+        clock:musical_clock(p)?,mix:Mixer { target:"",source:Timing {} } }
+    let ctx = Binding { rate:r.hz(),seed:r.seed }
+    let timing = Timing {}
+    if source_kind(p) == "arrangement" {
+        source.layout = arrangement_layout(p,source.clock,r.rate)?
+        source.performance = arrangement(p,r.rate,r.frames,r.seed,source.layout,source.clock)?
+        source.ghosts = ghost_patterns(p,r.rate,r.frames,r.seed,source.clock)?
+        timing.latency = std.num.max(source.performance.latency,source.ghosts.latency)
+        for clip in source.layout.clips {
+            let definition = p.field("clips").field(clip.name)
+            let g = p.field("dspGraphs").field(definition.s("graph"))
+            let graph = compile_graph(g,definition.s("root"),ctx,bank,clip.end - clip.start)?
+            timing.latency = std.num.max(timing.latency,graph.latency)
+            source.clips.push(graph)
+        }
+    } else if source_kind(p) == "playable" {
+        source.performance = playable(p,r.rate,r.frames,r.seed)?
+        timing.latency = source.performance.latency
+    } else {
+        let ir = p.field("dspGraphs").field(r.graph_id)
+        source.graph = compile_graph(ir,r.node,ctx,bank,r.frames)?
+        timing = Timing { latency:source.graph.latency, tail:source.graph.tail }
+    }
+    source.mix = mixer(p,r,source.clock,timing)?
+    r.latency = source.mix.result.latency
+    source
+}
+
+priv fn part_tracks(p: J, mut perf: Performance, bank: Bank, mut tracks: Bank, mix: Mixer, frames: u64,
+                    mut sum: Pcm) needs { Libm } fails { EngineError } {
+    let offset = mix.source.latency
+    let count = std.num.min(perf.frames,frames.saturating_sub(offset))
+    for i in 0..perf.parts.len() {
+        let name = if perf.parts[i].ghost { "ghost:${perf.parts[i].id}" } else { "pattern:${perf.parts[i].id}" }
+        let tap = mix.last.lookup(name) is .Some(_)
+        if !tap && (perf.parts[i].ghost || sum.frames() == 0) { continue }
+        allocate_part(p,mut perf.parts[i],perf.rate,perf.seed,bank)?
+        let audio = part_audio(p,perf.parts[i],perf.rate,perf.seed,bank,count)?
+        if tap { tracks.accumulate(name,offset,audio,frames) }
+        if !perf.parts[i].ghost && sum.frames() > 0 { sum.add(offset,audio,0,count) }
+    }
+}
+priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, frames: u64)
+    -> Bank needs { Libm } fails { EngineError } {
+    let tracks = Bank {}
+    let sum = if source.mix.last.lookup("sum") is .Some(_) { silence(r.rate,frames) } else { Pcm {} }
+    if timeline(p) {
+        part_tracks(p,mut source.performance,bank,mut tracks,source.mix,frames,mut sum)?
+        part_tracks(p,mut source.ghosts,bank,mut tracks,source.mix,frames,mut sum)?
+        for i in 0..source.layout.clips.len() {
+            let clip = source.layout.clips[i]
+            let name = "clip:${clip.name}"
+            let gain = Libm.powf(10.0,p.field("clips").field(clip.name).f("gainDb").to_f32() / 20.0)
+            let offset = clip.start + source.mix.source.latency
+            let count = std.num.min(clip.end - clip.start,frames.saturating_sub(offset))
+            let layer = source.clips[i].render(bank,0,count)?
+            for j in 0..count {
+                let w = clip.window.gain(clip.start + j)
+                layer.left[j] = layer.left[j] * gain * w
+                layer.right[j] = layer.right[j] * gain * w
+            }
+            if source.mix.last.lookup(name) is .Some(_) { tracks.accumulate(name,offset,layer,frames) }
+            if sum.frames() > 0 { sum.add(offset,layer,0,count) }
+        }
+    } else {
+        let output = source.graph.outputs.len() - 1
+        while source.graph.cursor < frames {
+            let at = source.graph.cursor
+            let count = std.num.min(BLOCK,frames - at)
+            source.graph.process(bank,count)?
+            sum.copy_from(at,source.graph.outputs[output],0,count)
+        }
+    }
+    if sum.frames() > 0 { let _ = tracks.store("sum",move sum) }
+    tracks
+}
+
+priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan) -> Pcm needs { Libm } fails { EngineError } {
+    let end = if source.mix.result.global { std.num.max(r.frames,r.stop()) } else { r.stop() }
+    let frames = end + r.latency
+    let tracks = render_tracks(p,r,bank,mut source,frames)?
+    let out = mix_tracks(p,r,source.mix,source.clock,mut tracks,frames)?
+    if r.latency == 0 && r.start == 0 && end == r.stop() { return out }
+    out.excerpt(r.start + r.latency,r.stop() - r.start)
+}

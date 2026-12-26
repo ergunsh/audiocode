@@ -1,0 +1,126 @@
+namespace audiocode
+
+// Use different prime lengths for the stereo combs and diffusers.
+// Modulated rooms interpolate between the two extremal topologies.
+priv fn room_length(reference: u64, scale: f64, rate: f64) -> u64 {
+    let n: u64 = std.num.max(2, round_even(reference.to_f64() * scale * rate / 44100.0).to_u64())
+    loop {
+        let factor: u64 = 2
+        while factor * factor <= n && n % factor != 0 { factor += 1 }
+        if factor * factor > n { return n }
+        n += 1
+    }
+}
+@derive(Copy)
+pub struct RoomTap {
+    length: u64, lower: f64, width: f64, feedback: f32,
+}
+pub struct Room {
+    taps: Vec<RoomTap> = [], predelay: u64, tail: u64 = 0, moving: bool, damping: f32,
+    size: Param, decay: Param, mix: Param,
+}
+
+priv fn room_config(e: J, ctx: Binding) -> Room needs { Libm } fails { EngineError } {
+    let size = param(e.field("size"), ctx)?
+    let decay = param(e.field("decay"), ctx)?
+    let mix = param(e.field("mix"), ctx)?
+    let size_range = size.bounds()
+    let decay_range = decay.bounds()
+    size_range.check(0.0, 1.0)?
+    decay_range.check(0.0, 1800000.0)?
+    mix.bounds().check(0.0, 1.0)?
+    if decay_range.lo <= 0.0 || e.f("damping") < 0.0 || e.f("damping") > 1.0 || e.f("predelay") < 0.0 || e.f("predelay") > 60000.0 {
+        fail bad_value("invalid room parameters")
+    }
+    let moving = !size.literal() || !decay.literal()
+    let seconds = decay_range.hi * 0.001
+    let predelay = milliseconds_frames(e.f("predelay"), ctx.rate)
+    let room = Room { predelay, moving, damping: e.f("damping").to_f32(), size, decay, mix }
+    let refs: [u64; 12] = [1117,1187,1277,1361,557,443,1151,1213,1301,1381,577,467]
+    let decay_frames = if moving { 0 } else { round_even(2.0 * seconds * ctx.rate).to_u64() }
+    let automatic = !static_zero(e.field("mix")) && e.field("maxTail").empty()
+    for i in 0..12 {
+        let lower = room_length(refs[i], 0.5, ctx.rate).to_f64()
+        let width = room_length(refs[i], 2.0, ctx.rate).to_f64() - lower
+        let length = if moving { (lower + width * size_range.hi).ceil().to_u64() + 2 }
+            else { room_length(refs[i], 0.5 + 1.5 * size_range.hi, ctx.rate) }
+        let feedback = Libm.pow(10.0, -3.0 * (length.to_f64() / ctx.rate) / seconds).to_f32()
+        room.taps.push(RoomTap { length, lower, width, feedback })
+        if moving && automatic && i % 6 < 4 {
+            let gain = Libm.pow(10.0, -3.0 * (lower + width * size_range.lo) / ctx.rate / seconds).to_f32()
+            let frames = length.to_f64() * repeats(gain.to_f64())
+            if gain >= 1.0 || !frames.is_finite() || frames > ctx.rate * 3600.0 {
+                fail limit("moving room tail exceeds one hour")
+            }
+            decay_frames = std.num.max(decay_frames, frames.ceil().to_u64())
+        }
+    }
+    if automatic {
+        room.tail = predelay + decay_frames
+        for i in 4..6 { room.tail += std.num.max(room.taps[i].length,room.taps[i + 6].length) * 20 }
+    } else if !static_zero(e.field("mix")) {
+        if e.f("maxTail") <= 0.0 || e.f("maxTail") > 3600000.0 { fail bad_value("invalid reverb tail") }
+        room.tail = milliseconds_frames(e.f("maxTail"), ctx.rate)
+    }
+    room
+}
+
+pub struct DelayLine {
+    samples: Vec<f32>, at: u64 = 0, damped: f32 = 0.0,
+}
+pub fn DelayLine.write(mut line: DelayLine, sample: f32) {
+    line.samples[line.at] = sample
+    line.at += 1
+    if line.at == line.samples.len() { line.at = 0 }
+}
+
+priv fn room_channel(mut lines: [DelayLine], mut pre: DelayLine, taps: [RoomTap], dry: f32, moving: bool, size: f64,
+                     decay: f64, rate: f64, alpha: f32, mix: f32) -> f32 needs { Libm } {
+    let input = dry
+    if pre.samples.len() > 0 {
+        input = pre.samples[pre.at]
+        pre.write(dry)
+    }
+    let wet: f32 = 0.0
+    for i in 0..6 {
+        let delayed = lines[i].samples[lines[i].at]
+        let feedback = taps[i].feedback
+        if moving {
+            let distance = taps[i].lower + taps[i].width * size
+            delayed = read_fractional(lines[i].samples, lines[i].at, distance)
+            if i < 4 { feedback = Libm.pow(10.0, -3.0 * distance / rate / decay).to_f32() }
+        }
+        if i < 4 {
+            let damped = lines[i].damped + (delayed - lines[i].damped) * alpha
+            lines[i].damped = damped
+            lines[i].write(input + damped * feedback)
+            wet += delayed
+            if i == 3 { wet *= 0.25 }
+        } else {
+            lines[i].write(wet + delayed * 0.5)
+            wet = delayed - wet
+        }
+    }
+    blend(dry,wet,mix)
+}
+priv fn reverberate(mut audio: Pcm, mut room: Room, upstream: u64) needs { Libm } fails { EngineError } {
+    let lines: Vec<DelayLine> = []
+    for tap in room.taps { lines.push(DelayLine { samples: Vec.filled<f32>(tap.length, 0.0) }) }
+    let left = DelayLine { samples: Vec.filled<f32>(room.predelay, 0.0) }
+    let right = DelayLine { samples: Vec.filled<f32>(room.predelay, 0.0) }
+    let rate = audio.rate.to_f64()
+    let alpha = 1.0 - Libm.exp(-1.0 / (0.01 * rate))
+    let damping: f32 = 1.0 - room.damping * 0.98
+    let size = room.size.sample(0,rate)?
+    let decay = room.decay.sample(0,rate)?
+    for i in 0..audio.frames() {
+        let frame = i.saturating_sub(upstream)
+        if room.moving && frame > 0 {
+            size += alpha * (room.size.sample(frame,rate)? - size)
+            decay += alpha * (room.decay.sample(frame,rate)? - decay)
+        }
+        let mix = room.mix.sample(frame, rate)?.to_f32()
+        audio.left[i] = room_channel(mut lines[0..6],mut left,room.taps[0..6],audio.left[i],room.moving,size,decay * 0.001,rate,damping,mix)
+        audio.right[i] = room_channel(mut lines[6..12],mut right,room.taps[6..12],audio.right[i],room.moving,size,decay * 0.001,rate,damping,mix)
+    }
+}

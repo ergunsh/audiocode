@@ -1,0 +1,120 @@
+namespace audiocode
+
+@derive(Copy)
+pub enum BandKind { Low, High, Peak, LowShelf, HighShelf }
+@derive(Copy)
+pub struct Biquad { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64 }
+@derive(Copy)
+pub struct FilterMemory { z1: f64 = 0.0, z2: f64 = 0.0 }
+
+priv fn band_kind(name: str) -> BandKind fails { EngineError } {
+    match name {
+        "lowpass" => .Low, "highpass" => .High, "peak" => .Peak,
+        "low-shelf" => .LowShelf, "high-shelf" => .HighShelf,
+        _ => fail error("INVALID_EFFECT", "unknown EQ band"),
+    }
+}
+
+priv fn normalize_filter(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Biquad {
+    Biquad { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
+}
+priv fn eq_fixed(shape: BandKind, frequency: f64, gain: f64, q: f64, rate: f64) -> Biquad needs { Libm } {
+    let w = std.f64.TAU * std.num.clamp(frequency, 1.0, rate * 0.499) / rate
+    let s = Libm.sin(w)
+    let c = Libm.cos(w)
+    let a = Libm.pow(10.0, gain / 40.0)
+    let alpha = s / (2.0 * q)
+    match shape {
+        .Peak => normalize_filter(1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a),
+        .Low => normalize_filter((1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha),
+        .High => normalize_filter((1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha),
+        _ => {
+            let beta = 2.0 * Libm.sqrt(a) * (s / 2.0 * Libm.sqrt(2.0))
+            let plus = a + 1.0
+            let minus = a - 1.0
+            if shape is .LowShelf {
+                normalize_filter(a * (plus - minus * c + beta), 2.0 * a * (minus - plus * c), a * (plus - minus * c - beta),
+                                 plus + minus * c + beta, -2.0 * (minus + plus * c), plus + minus * c - beta)
+            } else {
+                normalize_filter(a * (plus + minus * c + beta), -2.0 * a * (minus + plus * c), a * (plus + minus * c - beta),
+                                 plus - minus * c + beta, 2.0 * (minus - plus * c), plus - minus * c - beta)
+            }
+        },
+    }
+}
+pub fn Biquad.apply(b: Biquad, input: f64, mut memory: FilterMemory) -> f64 {
+    let out = b.b0 * input + memory.z1
+    memory.z1 = b.b1 * input - b.a1 * out + memory.z2
+    memory.z2 = b.b2 * input - b.a2 * out
+    out
+}
+priv fn fixed_band(mut audio: Pcm, b: Biquad) {
+    let l = FilterMemory {}
+    let r = FilterMemory {}
+    for i in 0..audio.frames() {
+        audio.left[i] = b.apply(audio.left[i].to_f64(), mut l).to_f32()
+        audio.right[i] = b.apply(audio.right[i].to_f64(), mut r).to_f32()
+    }
+}
+
+// Moving controls use the trapezoidal two-integrator form. Only the
+// coefficients change, so modulation never reinterprets the filter state.
+@derive(Copy)
+pub struct MovingBand { a1: f64, a2: f64, a3: f64, m0: f64, m1: f64, m2: f64 }
+
+priv fn eq_moving(shape: BandKind, hz: f64, gain: f64, q: f64, rate: f64) -> MovingBand needs { Libm } {
+    let g = Libm.tan(std.f64.PI * std.num.clamp(hz, 1.0, rate * 0.499) / rate)
+    let a = Libm.pow(10.0, gain / 40.0)
+    let k = 1.0 / q
+    let m0: f64 = 1.0
+    let m1: f64 = 0.0
+    let m2: f64 = 0.0
+    match shape {
+        .Low => { m0 = 0.0; m2 = 1.0 },
+        .High => { m1 = -k; m2 = -1.0 },
+        .Peak => { k /= a; m1 = k * (a * a - 1.0) },
+        .LowShelf => { g /= Libm.sqrt(a); k = Libm.sqrt(2.0); m1 = k * (a - 1.0); m2 = a * a - 1.0 },
+        .HighShelf => { g *= Libm.sqrt(a); k = Libm.sqrt(2.0); m0 = a * a; m1 = k * (1.0 - a) * a; m2 = 1.0 - a * a },
+    }
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    MovingBand { a1, a2: g * a1, a3: g * g * a1, m0, m1, m2 }
+}
+pub fn MovingBand.apply(b: MovingBand, value: f32, mut state: FilterMemory) -> f32 {
+    let x = value.to_f64()
+    let v3 = x - state.z2
+    let v1 = b.a1 * state.z1 + b.a2 * v3
+    let v2 = state.z2 + b.a2 * state.z1 + b.a3 * v3
+    state.z1 = 2.0 * v1 - state.z1
+    state.z2 = 2.0 * v2 - state.z2
+    (b.m0 * x + b.m1 * v1 + b.m2 * v2).to_f32()
+}
+
+priv fn equalize(mut audio: Pcm, effect: J, ctx: Binding, latency_frames: u64) needs { Libm } fails { EngineError } {
+    for band in effect.field("bands").items() {
+        let kind = band_kind(band.s("type"))?
+        let hz = param(band.field("frequency"), ctx)?
+        let db = if band.field("gain").empty() { fixed(0.0) } else { param(band.field("gain"), ctx)? }
+        let q = if band.field("q").empty() { fixed(0.7071067811865476) } else { param(band.field("q"), ctx)? }
+        if hz.literal() && db.literal() && q.literal() {
+            fixed_band(mut audio, eq_fixed(kind, hz.constant(), db.constant(), q.constant(), ctx.rate))
+            continue
+        }
+        let l = FilterMemory {}
+        let r = FilterMemory {}
+        let last = (0.0f64, 0.0f64, 0.0f64)
+        let coeff = eq_moving(kind, 1.0, 0.0, 1.0, ctx.rate)
+        for i in 0..audio.frames() {
+            let frame = i.saturating_sub(latency_frames)
+            let f = hz.sample(frame, ctx.rate)?
+            let g = db.sample(frame, ctx.rate)?
+            let resonance = q.sample(frame, ctx.rate)?
+            if f != last.0 || g != last.1 || resonance != last.2 {
+                if resonance <= 0.0 || f <= 0.0 { fail bad_value("EQ frequency and resonance must be positive") }
+                coeff = eq_moving(kind, f, g, resonance, ctx.rate)
+                last = (f, g, resonance)
+            }
+            audio.left[i] = coeff.apply(audio.left[i], mut l)
+            audio.right[i] = coeff.apply(audio.right[i], mut r)
+        }
+    }
+}

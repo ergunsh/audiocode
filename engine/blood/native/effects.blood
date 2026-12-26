@@ -1,0 +1,114 @@
+namespace audiocode
+
+@derive(Copy)
+pub struct Timing { latency: u64 = 0, tail: u64 = 0, global: bool = false }
+pub fn Timing.include(mut t: Timing, other: Timing) {
+    t.latency = std.num.max(t.latency,other.latency)
+    t.tail = std.num.max(t.tail,other.tail)
+    t.global = t.global || other.global
+}
+priv fn truncate_pcm(mut x: Pcm, stop: u64) {
+    for i in std.num.min(stop,x.frames())..x.frames() { x.left[i] = 0.0; x.right[i] = 0.0 }
+}
+priv fn distort(mut audio: Pcm, kind: Transfer, mut drive: Param, mut mix: Param, start: u64, end: u64)
+    needs { Libm } fails { EngineError } {
+    let n = audio.frames()
+    if start >= n || start >= end { audio.clear(n); return }
+    let rate = audio.rate.to_f64()
+    let last = end - start - 1
+    let stop = std.num.min(n, end + 800)
+    let dry = silence(audio.rate,800)
+    let curves = Vec.filled<Drive>(32,Drive {})
+    let s = shaper(if kind is .Fold { 512 } else { 32 })
+    let at = start
+    let amount = -1.0
+    let curve = Drive {}
+    audio.clear(start)
+    while at < stop {
+        let count = std.num.min(32, stop - at)
+        for i in 0..count {
+            let frame = at + i
+            let src = std.num.min(end - 1, frame)
+            if frame < end { s.last = Pair { l: audio.left[src].to_f64(), r: audio.right[src].to_f64() } }
+            s.a[i] = s.last
+            let value = drive.sample(std.num.min(last,frame.saturating_sub(start + 272)),rate)?
+            if amount != value { amount = value; curve = saturation_curve(kind, value) }
+            curves[i] = curve
+        }
+        s.batch(count, curves)
+        for i in 0..count {
+            let frame = at + i
+            let k = frame % 800
+            let l = dry.left[k]
+            let r = dry.right[k]
+            dry.left[k] = audio.left[frame]
+            dry.right[k] = audio.right[frame]
+            if frame < start + 800 {
+                audio.left[frame] = 0.0
+                audio.right[frame] = 0.0
+            } else {
+                let w = mix.sample(std.num.min(last, frame - start - 800),rate)?.to_f32()
+                audio.left[frame] = blend(l,s.a[i].l.to_f32(),w)
+                audio.right[frame] = blend(r,s.a[i].r.to_f32(),w)
+            }
+        }
+        at += count
+    }
+    truncate_pcm(mut audio,stop)
+}
+
+// The planner and processor share one definition of effect latency, active
+// extent and tail. A zero-length buffer does the validation and timing pass.
+priv fn process_chain(p: J, chain: J, ctx: Binding, clock: MusicalClock, frames: u64, input: Timing, mut audio: Pcm)
+    -> Timing needs { Libm } fails { EngineError } {
+    let t = input
+    let process = audio.frames() > 0
+    for id in chain.items() {
+        let effect = p.field("effects").field(id.text())
+        let kind = effect.s("type")
+        match kind {
+            "eq" => { equalize(mut audio, effect, ctx, t.latency)? },
+            "compressor" | "limiter" => {
+                let ms = effect.f("lookahead")
+                if ms < 0.0 || ms > 60000.0 { fail bad_value("invalid dynamics lookahead") }
+                let lookahead = milliseconds_frames(ms,ctx.rate)
+                if kind == "limiter" {
+                    lookahead += 12
+                    t.global = true
+                    if process { limit_peak(mut audio, effect, lookahead, true) }
+                } else if process { compress(mut audio,effect,ctx,t.latency,lookahead)? }
+                t.latency += lookahead
+            },
+            "delay" => {
+                let delay = echo_config(effect,ctx,clock)?
+                t.tail += delay.tail
+                if process {
+                    if !static_zero(effect.field("mix")) { echo(mut audio,mut delay,clock,t.latency)? }
+                    truncate_pcm(mut audio,frames + t.latency + t.tail)
+                }
+            },
+            "reverb" => {
+                let room = room_config(effect,ctx)?
+                t.tail += room.tail
+                if process {
+                    if !static_zero(effect.field("mix")) { reverberate(mut audio,mut room,t.latency)? }
+                    truncate_pcm(mut audio,frames + t.latency + t.tail)
+                }
+            },
+            "distortion" => {
+                let transfer = saturation_kind(effect.s("kind"))?
+                let drive = param(effect.field("drive"),ctx)?
+                let mix = param(effect.field("mix"),ctx)?
+                drive.bounds().check(0.0,1.0)?
+                mix.bounds().check(0.0,1.0)?
+                if !static_zero(effect.field("drive")) && !static_zero(effect.field("mix")) {
+                    if process { distort(mut audio,transfer,mut drive,mut mix,t.latency,frames + t.latency + t.tail)? }
+                    t.latency += 800
+                }
+            },
+            _ => fail error("INVALID_EFFECT","unknown processor $kind"),
+        }
+        if t.latency > 345600000 || t.tail > 345600000 { fail limit("processor extent is too large") }
+    }
+    t
+}
