@@ -1,0 +1,113 @@
+namespace audiocode
+
+test "stretch validates planar geometry and finite workspace before entering C++" {
+    provide { NativeStretch } {
+        for rate in [0u64, 7999, 192001, std.u64.MAX] {
+            assert (try { stretch(silence(rate,1),3,false)? }) is .Err(_)
+        }
+        let x = silence(48000,1)
+        assert (try { stretch(Pcm {},3,false)? }) is .Err(_)
+        assert (try { stretch(Pcm { left:[0.0],right:[0.0,0.0] },3,false)? }) is .Err(_)
+        assert (try { stretch(x,0,false)? }) is .Err(_)
+        for channels in [0u64,3] {
+            x.channels = channels
+            assert (try { stretch(x,1,false)? }) is .Err(_)
+        }
+        x.channels = 2
+        for bits in [0x7FC00000u32,0x7F800000,0xFF800000] {
+            x.right[0] = std.f32.from_bits(bits)
+            assert (try { stretch(x,1,false)? }) is .Err(_)
+            assert (try { stretch(x,3,true)? }) is .Err(_)
+        }
+        assert (try { stretch_workspace(1,std.u64.MAX,1,48000)? }) is .Err(_)
+        assert (try { stretch_workspace(1,100000000,2,48000)? }) is .Err(_)
+        // The discarded lookahead for a single output frame must also fit i32.
+        assert (try { stretch_workspace(100000,1,2,192000)? }) is .Err(_)
+        assert stretch_workspace(1,1000000,2,48000)? == 33554432+2000001*8
+    }
+}
+
+test "stretch identity preserves both signs of zero and every sample bit" {
+    provide { NativeStretch } {
+        let x = Pcm { channels:1, left:[-0.0,0.0,std.f32.from_bits(0x00800000),0.12345678] }
+        x.right = x.left.clone()
+        for preview in [true,false] {
+            let y = stretch(x,4,preview)?
+            assert y.channels == 1 && y.frames() == 4
+            for i in 0..4 {
+                assert y.left[i].to_bits() == x.left[i].to_bits()
+                assert y.right[i].to_bits() == x.right[i].to_bits()
+            }
+        }
+    }
+}
+
+test "stretch preserves panned mono gain and polarity on either side" {
+    provide { NativeStretch, Libm } {
+        let x = silence(48000,4800)
+        for gain in [-1.0f64,-0.25,0.0,0.5,1.0] {
+            for i in 0..x.frames() {
+                x.left[i] = (0.2 * Libm.sin(i.to_f64()*0.137)).to_f32()
+                x.right[i] = (x.left[i].to_f64()*gain).to_f32()
+            }
+            for side in 0..2 {
+                let y = stretch(x,7200,false)?
+                for i in 0..7200 {
+                    let main = if side == 0 { y.left[i] } else { y.right[i] }
+                    let other = if side == 0 { y.right[i] } else { y.left[i] }
+                    assert (main.to_f64()*gain).to_f32() == other
+                }
+                std.mem.swap(mut x.left,mut x.right)
+            }
+        }
+        x.right[100] += 0.000001
+        let (reference,_) = mono_component(x)
+        assert reference == 2
+    }
+}
+
+test "stretch preserves independent stereo channels when the inputs are exchanged" {
+    provide { NativeStretch, Libm } {
+        let x = silence(48000,4800)
+        for i in 0..4800 {
+            x.left[i] = (0.2 * Libm.sin(i.to_f64()*0.137)).to_f32()
+            x.right[i] = (0.1 * Libm.sin(i.to_f64()*0.213)).to_f32()
+        }
+        let a = stretch(x,7200,false)?
+        std.mem.swap(mut x.left,mut x.right)
+        let b = stretch(x,7200,false)?
+        let distinct = false
+        for i in 0..7200 {
+            assert a.left[i] == b.right[i] && a.right[i] == b.left[i]
+            distinct = distinct || a.left[i] != a.right[i]
+        }
+        assert distinct
+    }
+}
+
+test "stretch repeats short attacks, exact frame counts and silence at every rate" {
+    provide { NativeStretch } {
+        for rate in [44100u64,48000,96000] {
+            for n in [1u64,3,37,1000] {
+                for preview in [true,false] {
+                    let x = silence(rate,n)
+                    x.left[0] = 0.5
+                    x.right[0] = 0.25
+                    let a = stretch(x,3*n,preview)?
+                    let b = stretch(x,3*n,preview)?
+                    assert a.frames() == 3*n && a.rate == rate
+                    x.clear(n)
+                    let zero = stretch(x,3*n,preview)?
+                    let attack = false
+                    for i in 0..3*n {
+                        assert a.left[i] == b.left[i] && a.right[i] == b.right[i]
+                        assert a.right[i] == a.left[i]*0.5
+                        assert zero.left[i] == 0.0 && zero.right[i] == 0.0
+                        attack = attack || a.left[i].abs() > 0.01
+                    }
+                    assert attack
+                }
+            }
+        }
+    }
+}

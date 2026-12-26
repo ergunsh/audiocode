@@ -55,6 +55,7 @@ function checkInstall() {
 run('npm', ['run', 'build']);
 run('npm', ['run', 'check:engine']);
 run('npm', ['run', 'test:engine']);
+run('npm', ['run', 'test:stretch']);
 if (web) run('npm', ['run', 'build:web']);
 run('npm', ['run', 'check:package']);
 checkInstall();

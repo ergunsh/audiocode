@@ -36,11 +36,26 @@ priv fn mono_component(x: Pcm) -> (u64,f64) {
     }
     (side,gain)
 }
+// The adapter receives signed 32-bit frame counts. Check the discarded
+// latency at the most extreme admitted ratio before decoding a source.
+// With these bounds all intermediate arithmetic below fits in u64.
+priv fn stretch_workspace(n: u64, count: u64, channels: u64, rate: u64) -> u64 fails { EngineError } {
+    if n == 0 || count == 0 || channels < 1 || channels > 2 || rate < 8000 || rate > 192000 {
+        fail invalid_clip("invalid stretch duration, channel count or sample rate")
+    }
+    if n > 2147483647 || count > 2147483647 { fail limit("stretch frame count exceeds i32") }
+    let padding = (rate*12+99)/100 * n/count + 1
+    let bytes = (n + 2*count)*channels*4 + 33554432
+    if padding + n > 2147483647 || bytes > 268435456 { fail limit("stretch workspace exceeds its finite bound") }
+    bytes
+}
+
 priv fn stretch(x: Pcm, count: u64, preview: bool) -> Pcm needs { NativeStretch } fails { EngineError } {
     let n = x.frames()
-    if n == 0 || count == 0 || x.rate < 8000 || x.rate > 192000 { fail invalid_clip("invalid stretch duration or sample rate") }
-    if (n + 2 * count) * x.channels * 4 + 33554432 > 268435456 || (x.rate * 12 + 99) / 100 * n / count + 1 + n > 2147483647 {
-        fail limit("stretch workspace exceeds 256 MiB")
+    let _ = stretch_workspace(n,count,x.channels,x.rate)?
+    if x.right.len() != n { fail invalid_clip("stretch requires aligned channel planes") }
+    for i in 0..n {
+        if !x.left[i].is_finite() || !x.right[i].is_finite() { fail invalid_clip("non-finite stretch input") }
     }
     if n == count { return x.excerpt(0,n) }
     let out = silence(x.rate,count)

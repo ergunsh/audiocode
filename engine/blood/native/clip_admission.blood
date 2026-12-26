@@ -105,7 +105,7 @@ priv fn clip_reservation(p: J, item: Clip, rate: u64) -> u64 needs { Libm } fail
     if a.field("stretch").flag() || a.f("transpose") != 0.0 {
         let natural = if a.field("stretch").flag() { window } else { rated }
         let shifted = clip_extent(natural.to_f64() * Libm.pow(2.0,a.f("transpose") / 12.0))?
-        work += 33554432 + (rated + 2 * shifted) * channels * 4
+        work += stretch_workspace(rated,shifted,channels,rate)?
     }
     if work > 268435456 { fail limit("clip preparation exceeds 256 MiB") }
     // Pcm duplicates mono in memory. Reserve the second plane as well

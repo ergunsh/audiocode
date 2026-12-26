@@ -4,7 +4,10 @@ import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
 import { dirname, join, resolve } from 'node:path';
 import { engineBackend, localEngineFile } from '../packages/sdk/src/engine-backend.ts';
 
-const [action, ...args] = process.argv.slice(2);
+const [task, ...args] = process.argv.slice(2);
+const stretch = task === 'test-stretch';
+const action = stretch ? 'test' : task;
+if (args[0] === '--blood') args[0] = '--backend=blood';
 const explicit = args[0]?.startsWith('--backend=') ? args.shift().slice('--backend='.length) : undefined;
 const backend = engineBackend(explicit);
 const target = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target');
@@ -64,8 +67,9 @@ function buildHost() {
 
 if (!['build', 'check', 'test'].includes(action)) throw new Error('Expected build, check or test');
 if (backend === 'rust') {
+  const manifest = stretch ? 'engine/crates/stretch/Cargo.toml' : 'engine/Cargo.toml';
   run('cargo', [action, ...(action === 'build' ? ['--release'] : action === 'check' ? ['--all-targets'] : []),
-    '--manifest-path', 'engine/Cargo.toml', '--offline', ...args]);
+    '--manifest-path', manifest, '--offline', ...args]);
 } else {
   const env = { ...process.env, BLOOD_CPU: process.env.BLOOD_CPU || 'generic' };
   // On glibc >= 2.36 the compiler otherwise packs ELF relocations. Those
@@ -77,6 +81,6 @@ if (backend === 'rust') {
     mkdirSync(dirname(output), { recursive: true });
     run('blood', ['build', 'audiocode.main', '--release', '-o', output, ...args], options);
   } else {
-    run('blood', [action, ...args], options);
+    run('blood', [action, ...(stretch ? ['-k', 'stretch'] : []), ...args], options);
   }
 }
