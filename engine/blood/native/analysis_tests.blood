@@ -1,0 +1,151 @@
+namespace audiocode
+
+test "a direct Fourier sum independently verifies the persisted complex spectrum" {
+    provide { Libm } {
+        let signal = silence(48000,4096)
+        for i in 0..signal.frames() {
+            signal.left[i] = ((i * 13 + 19) % 31).to_f32() * 0.03125 - 0.5
+            signal.right[i] = if i % 23 == 0 { 0.25 } else { -0.125 }
+        }
+        let grid = spectra(signal,true)
+        for bin in [2u64,48,132,817,1706] {
+            let at = (bin - grid.first) * 32
+            for channel in 0..2 {
+                let real = 0.0
+                let imag = 0.0
+                for i in 0..signal.frames() {
+                    let step = std.f64.TAU * i.to_f64() / 4096.0
+                    let window = 0.5 - 0.5 * Libm.cos(step)
+                    let sample = if channel == 0 { signal.left[i] } else { signal.right[i] }
+                    let v = window * sample.to_f64()
+                    real += v * Libm.cos(step * bin.to_f64())
+                    imag -= v * Libm.sin(step * bin.to_f64())
+                }
+                let pos = at + channel * 16
+                let re = std.f64.from_bits(std.bytes.load_u64_le(grid.phases,pos))
+                let im = std.f64.from_bits(std.bytes.load_u64_le(grid.phases,pos + 8))
+                assert (re - real).abs() < 1e-8 && (im - imag).abs() < 1e-8
+            }
+        }
+    }
+}
+
+test "periodic Hann power sums to the mean square of an exact-bin sinusoid at every rate" {
+    provide { Libm } {
+        for rate in [44100u64,48000,96000] {
+            let signal = silence(rate,8192)
+            for i in 0..signal.frames() {
+                let v = (0.25 * Libm.sin(std.f64.TAU * 73.0 * i.to_f64() / 4096.0)).to_f32()
+                signal.left[i] = v
+                signal.right[i] = -v
+            }
+            let grid = spectra(signal,true)
+            assert grid.windows == 3 && !grid.limited
+            assert grid.powers.len() == grid.count * grid.windows * 8
+            assert grid.phases.len() == grid.powers.len() * 4
+            let energy = 0.0
+            let weighted = 0.0
+            let peak = 0u64
+            for i in 0..grid.count {
+                energy += grid.aggregate[i]
+                weighted += grid.aggregate[i] * (grid.first + i).to_f64()
+                if grid.aggregate[i] > grid.aggregate[peak] { peak = i }
+            }
+            assert peak + grid.first == 73
+            assert (energy - 0.03125).abs() < 1e-8
+            assert (weighted / energy - 73.0).abs() < 1e-8
+        }
+    }
+}
+
+test "only complete overlapping FFT windows contribute and metering can omit both payloads" {
+    provide { Libm } {
+        for (frames,count) in [(4095u64,0u64),(4096,1),(6143,1),(6144,2)] {
+            let grid = spectra(silence(48000,frames),false)
+            assert grid.windows == count && grid.first == 2 && grid.count == 1705
+            assert grid.powers.is_empty() && grid.phases.is_empty()
+            for power in grid.aggregate { assert power == 0.0 }
+        }
+    }
+}
+
+test "transient decisions are unchanged by gain, polarity, and channel swaps" {
+    for rate in [44100u64,48000,96000,44117] {
+        let a = silence(rate,rate / 2)
+        let b = silence(rate,rate / 2)
+        for hop in [0u64,10,23,39] {
+            let frame = hop * rate / 100
+            a.left[frame] = 0.75
+            b.right[frame] = -0.25
+        }
+        let left = onsets(a,0.5,rate / 20)
+        let right = onsets(b,0.5,rate / 20)
+        assert left.len() == 4 && right.len() == 4
+        for i in 0..4 { assert left[i] == right[i] }
+        assert left[0] == 0 && left[1] == rate / 10
+        assert left[2] == 23 * rate / 100 && left[3] == 39 * rate / 100
+    }
+}
+
+test "the refractory boundary is inclusive and a trailing partial window never fires" {
+    for rate in [44100u64,48000,96000] {
+        let hop = rate / 100
+        let x = silence(rate,17 * hop - 1)
+        for i in [0u64,5,9,16] { x.left[i * hop] = 1.0 }
+        let hits = onsets(x,0.5,5 * hop)
+        assert hits.len() == 2 && hits[0] == 0 && hits[1] == 5 * hop
+        assert onsets(silence(rate,hop - 1),0.5,0).is_empty()
+    }
+}
+
+test "RMS uses complete 50 ms stereo windows on exact 10 ms boundaries" {
+    provide { Libm } {
+        for rate in [44100u64,48000,96000] {
+            let hop = rate / 100
+            let x = silence(rate,8 * hop - 1)
+            for i in 0..hop { x.left[i] = 0.5; x.right[i] = -0.25 }
+            let values = rms_series(x)
+            assert values.len() == 3
+            assert (values[0] - Libm.sqrt(0.03125)).abs() < 1e-14
+            assert values[1] == 0.0 && values[2] == 0.0
+        }
+    }
+}
+
+test "stereo width and correlation distinguish identical, opposite and silent channels" {
+    provide { Libm } {
+        let x = silence(48000,63)
+        let empty = std.json.Doc.parse(stereo_metrics(x))?
+        assert root(empty).field("correlation").s("reason") == "silence"
+        for sign in [1.0f32,-1.0] {
+            for i in 0..x.frames() { x.left[i] = 0.25; x.right[i] = sign * x.left[i] }
+            let d = std.json.Doc.parse(stereo_metrics(x))?
+            let m = root(d)
+            assert m.field("correlation").f("value") == sign.to_f64()
+            assert m.field("width").f("value") == (if sign > 0.0 { 0.0 } else { 1.0 })
+            assert m.field("midSideBalance").s("reason") == "zero-variance"
+        }
+    }
+}
+
+test "the two integrated loudness gates exclude silent and relatively quiet blocks" {
+    provide { Libm } {
+        let p: [f64;3] = [1e-10,1e-4,0.1]
+        let levels: [f64;3] = [lufs(p[0]),lufs(p[1]),lufs(p[2])]
+        let d = std.json.Doc.parse(integrated(p,levels,false))?
+        assert root(d).s("status") == "ok"
+        assert (root(d).f("value") - lufs(0.1)).abs() < 1e-12
+        assert integrated([],[],true) == unavailable("silence")
+        assert integrated([],[],false) == unavailable("insufficient-duration")
+        assert integrated([0.0],[-std.f64.INFINITY],false) == unavailable("silence")
+    }
+}
+
+test "loudness range reports missing variance and excludes sub-gate blocks" {
+    provide { Libm } {
+        assert loudness_range([],false) == unavailable("insufficient-duration")
+        assert loudness_range([-20.0,-20.0],false) == unavailable("zero-variance")
+        let m = std.json.Doc.parse(loudness_range([-90.0,-80.0,-18.0,-12.0,-15.0],false))?
+        assert root(m).s("status") == "ok" && root(m).f("value") == 6.0
+    }
+}

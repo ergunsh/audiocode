@@ -1,0 +1,168 @@
+namespace audiocode
+
+test "a ping-pong delay alternates channels and applies feedback once per repeat" {
+    let d = std.json.Doc.parse(r#"{"time":1,"feedback":0.5,"mix":1,"damping":0,"stereo":"ping-pong"}"#)?
+    provide { Libm } {
+        let clock = MusicalClock {}
+        let e = echo_config(root(d),Binding { rate:48000.0 },clock)?
+        assert e.length == 48 && e.tail == 960
+        let x = silence(48000,200)
+        x.left[0] = 1.0
+        echo(mut x,mut e,clock,0)?
+        for i in 0..x.frames() {
+            let l: f32 = if i == 48 { 1.0 } else if i == 144 { 0.25 } else { 0.0 }
+            let r: f32 = if i == 96 { 0.5 } else if i == 192 { 0.125 } else { 0.0 }
+            assert x.left[i] == l && x.right[i] == r
+        }
+    }
+}
+
+test "feedback at unity requires a finite tail unless the delayed signal is muted" {
+    let d = std.json.Doc.parse(r#"[
+        {"time":10,"feedback":1,"mix":0},
+        {"time":10,"feedback":1,"mix":1,"maxTail":250},
+        {"time":10,"feedback":1,"mix":1}
+    ]"#)?
+    provide { Libm } {
+        let ctx = Binding { rate:48000.0 }
+        let clock = MusicalClock {}
+        assert echo_config(root(d).at(0),ctx,clock)?.tail == 0
+        assert echo_config(root(d).at(1),ctx,clock)?.tail == 12000
+        let failure = try { echo_config(root(d).at(2),ctx,clock)? }
+        assert failure is .Err(_)
+        if failure is .Err(e) { assert e.code == "UNBOUNDED_EFFECT_TAIL" }
+    }
+}
+
+test "fractional delay reads interpolate across the ring boundary" {
+    let ring: [f32;4] = [1.0,2.0,3.0,4.0]
+    assert read_fractional(ring,1,1.0) == 1.0
+    assert read_fractional(ring,1,1.25) == 1.75
+    assert read_fractional(ring,0,1.5) == 3.5
+}
+
+test "a moving wet mix preserves the delay line during an inaudible span" {
+    let d = std.json.Doc.parse(r#"{
+        "time":5,"damping":0.2,"feedback":0.6,
+        "mix":{"kind":"control-v1","control":{"type":"curve","parameters":{
+            "interpolation":"step","points":[{"at":0,"value":0},{"at":3,"value":1}]}}}
+    }"#)?
+    provide { Libm } {
+        let ctx = Binding { rate:48000.0 }
+        let clock = MusicalClock {}
+        let full = echo_config(root(d),ctx,clock)?
+        let split = echo_config(root(d),ctx,clock)?
+        let src = silence(48000,1024)
+        src.left[0] = 1.0
+        src.right[1] = -0.5
+        let all = src.excerpt(0,1024)
+        echo(mut all,mut full,clock,0)?
+        assert all.left[0] == 1.0 && all.left[240] == 1.0
+        assert all.right[1] == -0.5 && all.right[241] == -0.5
+        let first = 0u64
+        for n in [37u64,113,89,1,2,511,271] {
+            let piece = src.excerpt(first,n)
+            split.process_echo(mut piece,clock,0,first)?
+            assert std.bytes.eq(piece.planar(),all.excerpt(first,n).planar())
+            first += n
+        }
+        assert first == 1024 && full.at == split.at
+        assert std.bytes.eq(full.ring.planar(),split.ring.planar())
+    }
+}
+
+test "constant and moving EQ implementations agree on all five stationary band shapes" {
+    provide { Libm } {
+        for rate in [44100.0f64,48000.0,96000.0] {
+            for shape in [BandKind.Low,.High,.Peak,.LowShelf,.HighShelf] {
+                for hz in [30.0f64,1200.0,18000.0] {
+                    for gain in [-18.0f64,0.0,18.0] {
+                        let fixed = eq_fixed(shape,hz,gain,0.707,rate)
+                        let moving = eq_moving(shape,hz,gain,0.707,rate)
+                        let a = FilterMemory {}
+                        let b = FilterMemory {}
+                        for i in 0..4096 {
+                            let input: f32 = if i == 0 { 0.5 } else { 0.0 }
+                            let actual = moving.apply(input,mut a)
+                            let expected = fixed.apply(input.to_f64(),mut b).to_f32()
+                            assert (actual - expected).abs() < 1e-6
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "EQ integrator energy cannot grow at zero input when parameters change abruptly" {
+    provide { Libm } {
+        for shape in [BandKind.Low,.High,.Peak,.LowShelf,.HighShelf] {
+            let state = FilterMemory { z1:0.7, z2:-0.2 }
+            for i in 0..10000 {
+                let t = uniform(117,i)
+                let coeff = eq_moving(shape,1.0 + 23950.0 * t,120.0 * t - 60.0,Libm.pow(10.0,5.0 * t - 2.0),48000.0)
+                let before = state.z1 * state.z1 + state.z2 * state.z2
+                let _ = coeff.apply(0.0,mut state)
+                let after = state.z1 * state.z1 + state.z2 * state.z2
+                assert after <= before + 1e-13
+            }
+        }
+    }
+}
+
+test "a fixed room reproduces the stereo topology, predelay and automatic tail" {
+    let spec = std.json.Doc.parse(r#"{"size":0,"decay":1000,"damping":0.25,"predelay":10,"mix":1}"#)?
+    provide { Libm } {
+        let room = room_config(root(spec),Binding { rate:44100.0 })?
+        assert room.predelay == 441 && room.tail == 99281
+        let expected = [563u64,599,641,683,281,223,577,607,653,691,293,239]
+        assert room.taps.len() == expected.len()
+        for i in 0..expected.len() { assert room.taps[i].length == expected[i] }
+        assert room.taps[0].feedback > 0.9 && room.taps[0].feedback < 1.0
+    }
+}
+
+test "the first reflection includes predelay and stays on the driven channel" {
+    let spec = std.json.Doc.parse(r#"{"size":0,"decay":1000,"damping":0.25,"predelay":10,"mix":1}"#)?
+    provide { Libm } {
+        for rate in [44100u64,48000,96000] {
+            let room = room_config(root(spec),Binding { rate:rate.to_f64() })?
+            let impulse = silence(rate,8192)
+            impulse.left[0] = 1.0
+            reverberate(mut impulse,mut room,0)?
+            let onset = room.predelay + room.taps[0].length
+            for i in 0..impulse.frames() {
+                if i < onset { assert impulse.left[i] == 0.0 }
+                assert impulse.right[i] == 0.0 && impulse.left[i].is_finite()
+            }
+            assert impulse.left[onset] != 0.0
+        }
+    }
+}
+
+test "varying room size, smoothing and predelay survive a cut inside a delay line" {
+    let spec = std.json.Doc.parse(r#"{
+        "size":{"kind":"control-v1","control":{"type":"curve","parameters":{
+          "points":[{"at":0,"value":0},{"at":160,"value":0.9}]}}},
+        "decay":500,"damping":0.25,"predelay":2,"mix":0.7,"maxTail":250
+    }"#)?
+    provide { Libm } {
+        let ctx = Binding { rate:48000.0 }
+        let full = room_config(root(spec),ctx)?
+        let split = room_config(root(spec),ctx)?
+        assert full.moving && full.tail == 12000
+        let src = silence(48000,8192)
+        src.left[0] = 1.0
+        src.right[103] = -0.5
+        let x = src.excerpt(0,8192)
+        reverberate(mut x,mut full,17)?
+        let at = 0u64
+        for n in [95u64,1,8,325,512,233,1961,5057] {
+            let y = src.excerpt(at,n)
+            split.process_room(mut y,17,at)?
+            assert std.bytes.eq(y.planar(),x.excerpt(at,n).planar())
+            at += n
+        }
+        assert at == x.frames() && full.size_state == split.size_state
+    }
+}

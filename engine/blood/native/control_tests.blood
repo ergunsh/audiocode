@@ -1,0 +1,147 @@
+namespace audiocode
+
+// Pin behavior at individual sample boundaries. A file digest can catch a
+// changed waveform but cannot identify which clock moved by one frame.
+test "step breakpoints are half-open at every rate" {
+    provide { Libm } {
+        for rate in [44100u64,48000,96000] {
+            let x = Param { op:.Curve(0.0,false), interpolation:.Step, points:[(0.0,0.1),(83.0,0.6)] }
+            let at = (rate * 83 + 999) / 1000
+            assert x.sample(at - 1,rate.to_f64())? == 0.1
+            assert x.sample(at,rate.to_f64())? == 0.6
+            assert x.sample(at + 1,rate.to_f64())? == 0.6
+        }
+    }
+}
+
+test "pattern automation changes at exact ticks on the global grid" {
+    provide { Libm } {
+        for rate in [44100u64,48000,96000] {
+            let x = Param { op:.Curve(30.0,false), origin:1234, points:[(4000.0,0.0),(5000.0,1.0)] }
+            let at = rate * 41 / 10
+            assert (x.sample(at - 1,rate.to_f64())? - 2.0 / 30.0).abs() < 1e-14
+            assert (x.sample(at,rate.to_f64())? - 0.1).abs() < 1e-14
+            assert x.sample(0,rate.to_f64())? == 0.0
+            assert x.sample(7 * rate,rate.to_f64())? == 1.0
+        }
+    }
+}
+
+test "a voice envelope releases from its current level even during attack" {
+    provide { Libm } {
+        let e = Envelope { attack:0.01, decay:0.01, sustain:0.5, release:0.01 }
+        let start = 173u64
+        let off = start + 1920
+        for (frame,level) in [(0u64,0.0f64),(240,0.5),(480,1.0),(720,0.75),(1920,0.5),(2160,0.25),(2400,0.0)] {
+            assert (e.sample(start + frame,start,off,48000.0) - level).abs() < 1e-14
+        }
+        assert (e.sample(start + 480,start,start + 240,48000.0) - 0.25).abs() < 1e-14
+    }
+}
+
+test "note, velocity, gate and parameter bindings follow the current voice" {
+    let d = std.json.Doc.parse(r#"[
+        {"scope":"voice","type":"rel-note"},
+        {"scope":"voice","type":"rel-velocity"},
+        {"scope":"voice","type":"rel-gate"},
+        {"scope":"voice","type":"rel-parameter","parameters":{"name":"width","default":0.1}}
+    ]"#)?
+    provide { Libm } {
+        let values = root(d)
+        let ctx = Binding { rate:48000.0, start:64, release:100, note:"a", velocity:0.75, frequency:330.0 }
+        let fallback = param(values.at(3),ctx)?
+        assert fallback.constant() == 0.1
+        ctx.parameters.insert("width",0.7)
+        for (index,value) in [(0u64,330.0f64),(1,0.75),(2,1.0),(3,0.7)] {
+            let x = param(values.at(index),ctx)?
+            assert x.sample(99,ctx.rate)? == value
+            assert x.sample(100,ctx.rate)? == (if index == 2 { 0.0 } else { value })
+            let unbound = Binding { rate:48000.0 }
+            let failure = try { param(values.at(index),unbound)? }
+            assert failure is .Err(_)
+        }
+    }
+}
+
+test "cents, semitones, octaves and a varying octave offset agree" {
+    let d = std.json.Doc.parse(r#"[
+        {"type":"transpose","parameters":{"offset":{"unit":"cents","value":-1200}},"inputs":[{"type":"rel-note"}]},
+        {"type":"transpose","parameters":{"offset":{"unit":"semitones","value":-12}},"inputs":[{"type":"rel-note"}]},
+        {"type":"transpose","parameters":{"offset":{"unit":"octaves","value":-1}},"inputs":[{"type":"rel-note"}]},
+        {"type":"transpose","inputs":[{"type":"rel-note"},{"type":"constant","parameters":{"value":-1}}]}
+    ]"#)?
+    provide { Libm } {
+        for control in root(d).items() {
+            let x = param(control,Binding { rate:44100.0, note:"n", frequency:880.0 })?
+            assert x.sample(11025,44100.0)? == 440.0
+        }
+    }
+}
+
+test "glide is geometric, clamps at the note and rounds its result as f32" {
+    provide { Libm } {
+        let x = Param { origin:97, op:.Glide(110.0,440.0,0.25) }
+        assert x.sample(97,48000.0)? == 110.0
+        assert x.sample(6097,48000.0)? == 220.0
+        assert x.sample(12097,48000.0)? == 440.0
+        assert x.sample(90000,48000.0)? == 440.0
+        let v = x.sample(799,48000.0)?
+        assert v == v.to_f32().to_f64() && v > 110.0 && v < 220.0
+    }
+}
+
+test "project and voice LFOs keep separate phase origins" {
+    provide { Libm } {
+        let project = Param { op:.Lfo(.Sine,0.5,1.0) }
+        let voice = Param { op:.Lfo(.Sine,0.5,1.0), origin:12000 }
+        assert (project.sample(12000,48000.0)? - 1.0).abs() < 1e-14
+        assert voice.sample(12000,48000.0)? == 0.0
+        assert (voice.sample(24000,48000.0)? - 1.0).abs() < 1e-14
+        let sq = Param { op:.Lfo(.Square,0.25,1.0) }
+        assert sq.sample(11999,48000.0)? == 1.0
+        assert sq.sample(12000,48000.0)? == -1.0
+        let tri = Param { op:.Lfo(.Triangle,0.5,1.0) }
+        assert tri.sample(0,48000.0)? == -1.0
+        assert tri.sample(24000,48000.0)? == 1.0
+        let saw = Param { op:.Lfo(.Saw,0.5,1.0) }
+        assert saw.sample(12000,48000.0)? == -0.5
+        assert saw.sample(48000,48000.0)? == -1.0
+    }
+}
+
+test "clamp and arithmetic compose before exponential and linear remapping" {
+    provide { Libm } {
+        for exponential in [true,false] {
+            let sum = Param { op:.Plus, inputs:[fixed(0.125),fixed(0.25)] }
+            let diff = Param { op:.Minus, inputs:[sum,fixed(0.125)] }
+            let product = Param { op:.Times(4.0), inputs:[diff] }
+            let clipped = Param { op:.Clamp(-0.5,0.5), inputs:[product] }
+            let result = Param { op:.MapRange(0.0,1.0,100.0,400.0,exponential), inputs:[clipped] }
+            assert result.sample(200,96000.0)? == (if exponential { 200.0 } else { 250.0 })
+        }
+    }
+}
+
+test "exponential segments reach their endpoints and hold" {
+    provide { Libm } {
+        let x = Param { op:.Exp(4.0,1.0,100.0), origin:800 }
+        let y = Param { op:.Curve(0.0,false), interpolation:.Exponential, points:[(0.0,4.0),(100.0,1.0)], origin:800 }
+        for (frame,expected) in [(800u64,4.0f64),(3200,2.0),(5600,1.0),(6000,1.0)] {
+            assert x.sample(frame,48000.0)? == expected
+            assert y.sample(frame,48000.0)? == expected
+        }
+    }
+}
+
+test "non-finite output and nonpositive integrated rates produce control errors" {
+    provide { Libm } {
+        let overflow = Param { op:.Times(1e300), inputs:[fixed(1e200)] }
+        let zero = Param { op:.IntegratedLfo(.Sine,0.5), inputs:[fixed(0.0)] }
+        for control in [overflow,zero] {
+            let x = control.clone()
+            let result = try { x.sample(1,48000.0)? }
+            assert result is .Err(_)
+            if result is .Err(err) { assert err.code == "INVALID_CONTROL" }
+        }
+    }
+}

@@ -1,0 +1,168 @@
+namespace audiocode
+
+test "peak and RMS detectors link both stereo channels" {
+    provide { Libm } {
+        assert stereo_level(-0.75,0.5,false) == 0.75
+        assert stereo_level(0.5,-0.75,false) == 0.75
+        assert stereo_level(-0.75,0.75,true) == 0.75
+        assert (stereo_level(1.0,0.0,true) - 0.7071067811865476).abs() < 1e-14
+    }
+}
+
+test "compressor gain is continuous at both knee boundaries" {
+    assert gain_reduction(-24.0,-12.0,4.0,6.0) == 0.0
+    assert gain_reduction(-15.0,-12.0,4.0,6.0) == 0.0
+    assert gain_reduction(-12.0,-12.0,4.0,6.0) == -0.5625
+    assert gain_reduction(-9.0,-12.0,4.0,6.0) == -2.25
+    assert gain_reduction(0.0,-12.0,4.0,0.0) == -9.0
+    assert gain_reduction(-12.0,-12.0,4.0,0.0) == 0.0
+    assert gain_reduction(0.0,-12.0,1.0,6.0) == 0.0
+}
+
+test "compressor detector and lookahead survive short blocks with moving thresholds" {
+    let d = std.json.Doc.parse(r#"{
+        "attack":1,"release":8,"detector":"rms","ratio":4,"makeup":2,"knee":6,
+        "threshold":{"type":"curve","parameters":{"points":[{"at":0,"value":-4},{"at":20,"value":-20}]}}
+    }"#)?
+    provide { Libm } {
+        for rate in [44100u64,48000,96000] {
+            let ctx = Binding { rate:rate.to_f64() }
+            let source = silence(rate,2037)
+            for i in 0..source.frames() {
+                source.left[i] = if i % 53 < 20 { -0.875 } else { 0.125 }
+                source.right[i] = source.left[i] * 0.5
+            }
+            let full = source.excerpt(0,source.frames())
+            compress(mut full,root(d),ctx,23,73)?
+            let state = compressor(root(d),ctx,73)?
+            let first = 0u64
+            for n in [1u64,7,17,48,513,128,1323] {
+                let piece = source.excerpt(first,n)
+                state.apply(mut piece,first,23)?
+                for i in 0..n {
+                    let frame = first + i
+                    assert piece.left[i].to_bits() == full.left[frame].to_bits()
+                    assert piece.right[i].to_bits() == full.right[frame].to_bits()
+                    assert piece.right[i] == 0.5 * piece.left[i]
+                    if frame < 73 { assert piece.left[i] == 0.0 }
+                }
+                first += n
+            }
+            assert first == source.frames()
+        }
+    }
+}
+
+test "true peak latency includes the fixed detector horizon and rounds ties to even" {
+    assert 12 + milliseconds_frames(1.0,48000.0) == 60
+    assert 12 + milliseconds_frames(0.03125,48000.0) == 14
+    assert 12 + milliseconds_frames(0.09375,48000.0) == 16
+}
+
+test "audio below the ceiling is an exact delayed identity" {
+    let d = std.json.Doc.parse(r#"{"ceiling":-6,"release":50}"#)?
+    provide { Libm } {
+        let signal = silence(48000,256)
+        for i in 0..signal.frames() {
+            signal.left[i] = (Libm.sin(i.to_f64() * 0.07) * 0.25).to_f32()
+            signal.right[i] = signal.left[i] * 0.5
+        }
+        let expected = silence(48000,256)
+        expected.copy_from(12,signal,0,244)
+        limit_peak(mut signal,root(d),12,true)
+        assert std.bytes.eq(signal.planar(),expected.planar())
+    }
+}
+
+test "offline limiting anticipates peaks, preserves stereo balance and recovers without adding gain" {
+    let d = std.json.Doc.parse(r#"{"ceiling":-3,"release":40}"#)?
+    provide { Libm } {
+        let x = silence(48000,512)
+        for i in 0..x.frames() {
+            let sign: f32 = if i >= 96 && i < 320 && i % 2 == 1 { -1.0 } else { 1.0 }
+            x.left[i] = sign * (if i >= 96 && i < 160 { 1.0 } else { 0.2 })
+            x.right[i] = x.left[i] * 0.25
+        }
+        let latency = 12 + milliseconds_frames(2.0,48000.0)
+        limit_peak(mut x,root(d),latency,true)
+        let top = peak_maximum(peak_table(),x.left,x.right)
+        assert top <= Libm.pow(10.0,-3.0/20.0) * 1.000001
+        assert x.left[latency].abs() < 0.2
+        let peak_gain = x.left[latency + 96].abs()
+        let recovered = x.left[latency + 300].abs() / 0.2
+        assert recovered > peak_gain && recovered <= 1.0
+        for i in 0..x.frames() { assert x.right[i] == x.left[i] * 0.25 }
+    }
+}
+
+test "the retained live limiter matches the causal envelope across interpolator and delay boundaries" {
+    let d = std.json.Doc.parse(r#"{"ceiling":-3,"release":40}"#)?
+    provide { Libm } {
+        for rate in [44100u64,48000,96000] {
+            let source = silence(rate,2048)
+            for i in 0..source.frames() {
+                source.left[i] = if i % 53 < 12 { 1.25 } else { -0.25 }
+                source.right[i] = if i % 127 < 9 { -1.5 } else { 0.25 }
+            }
+            for latency in [12u64,14,23,24,112,279] {
+                let full = source.excerpt(0,source.frames())
+                limit_peak(mut full,root(d),latency,false)
+                let s = LiveLimiter { latency, ceiling:Libm.pow(10.0,-3.0/20.0),
+                    release:time_coefficient(40.0,rate.to_f64()), table:peak_table() }
+                let first = 0u64
+                for n in [1u64,10,1,1,9,1,1,7,129,513,1375] {
+                    let piece = source.excerpt(first,n)
+                    s.process_limiter(mut piece,first)
+                    for i in 0..n {
+                        assert piece.left[i].to_bits() == full.left[first+i].to_bits()
+                        assert piece.right[i].to_bits() == full.right[first+i].to_bits()
+                    }
+                    first += n
+                }
+                assert first == source.frames()
+                assert s.history.frames() == std.num.max(23,latency)
+            }
+        }
+    }
+}
+
+test "ducking holds the detector across a packet boundary then releases" {
+    let d = std.json.Doc.parse(r#"{"attackMs":0,"holdMs":1,"releaseMs":0,"amountDb":-12,"detector":"peak"}"#)?
+    provide { Libm } {
+        let s = DuckState {}
+        let x = silence(48000,9)
+        for i in 0..9 { x.left[i] = 1.0 }
+        let trigger = silence(48000,9)
+        trigger.right[0] = -1.0
+        s.apply(mut x,mut trigger,root(d))
+        assert s.remaining == 40
+        let y = silence(48000,41)
+        for i in 0..41 { y.left[i] = 1.0 }
+        let silent = silence(48000,41)
+        s.apply(mut y,mut silent,root(d))
+        assert x.left[0] < 0.26 && x.left[0] > 0.25
+        assert x.left[8] == x.left[0] && y.left[39] == x.left[0]
+        assert y.left[40] == 1.0 && s.remaining == 0
+    }
+}
+
+test "width preserves mid, rejects invalid automation and keeps low-frequency state across splits" {
+    provide { Libm } {
+        let x = silence(48000,64)
+        for i in 0..x.frames() { x.left[i] = 0.75; x.right[i] = -0.25 }
+        let low = 0.0
+        let amount = fixed(1.0)
+        let first = x.excerpt(0,7)
+        process_width(mut first,mut amount,true,0.25,mut low,0,0)?
+        let rest = x.excerpt(7,57)
+        process_width(mut rest,mut amount,true,0.25,mut low,0,7)?
+        assert first.left[0] == 0.625 && first.right[0] == -0.125
+        assert rest.left[0] < first.left[6] && rest.right[0] > first.right[6]
+        assert (rest.left[56] - 0.25).abs() < 1e-6
+        let mono = fixed(0.0)
+        process_width(mut x,mut mono,false,0.0,mut low,0,0)?
+        assert x.left[0] == 0.25 && x.right[0] == 0.25
+        let invalid = fixed(1.001)
+        assert (try { process_width(mut x,mut invalid,false,0.0,mut low,0,0)? }) is .Err(_)
+    }
+}

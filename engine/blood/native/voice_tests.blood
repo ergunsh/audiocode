@@ -1,0 +1,142 @@
+namespace audiocode
+
+priv fn test_note(index: u64, start: u64, off: u64) -> ScheduledNote {
+    ScheduledNote { id:"event-$index", index, start, off, end:96000, pitch:220.0, glide_from:220.0,
+        velocity:1.0, midi:57, onset:whole(start), gate_end:whole(off) }
+}
+
+priv fn test_part(move notes: Vec<ScheduledNote>) -> Part {
+    Part { id:"test", instrument:"synth", graph:"graph", root_id:"raw", stream:"stream",
+        choke:"", steal:"oldest", gain:1.0, voices:1024, notes:move notes }
+}
+
+test "voice capacity considers release time, block retirement and the authored maximum" {
+    let a = test_part([test_note(0,0,100),test_note(1,611,700),test_note(2,1212,1300)])
+    assert voice_capacity(a,48000,false) == 2
+    assert voice_capacity(a,48000,true) == 3
+    a.envelope.release = 1.0 / 48.0
+    assert voice_capacity(a,48000,false) == 3
+    a.voices = 1
+    assert voice_capacity(a,48000,false) == 1
+}
+
+test "a gate ending on its onset and a missing note-off stay held in the pool" {
+    let a = test_part([test_note(0,0,0),test_note(1,1000,std.u64.MAX),
+        test_note(2,2000,2000),test_note(3,3000,3001)])
+    assert voice_capacity(a,48000,false) == 4
+    a.voices = 2
+    assert voice_capacity(a,48000,false) == 2
+}
+
+test "only unoccupied or retired slots can be used when stealing is disabled" {
+    let d = std.json.Doc.parse("{}")?
+    provide { Libm } {
+        let a = test_part([test_note(0,0,100),test_note(1,1,100)])
+        a.steal = "none"
+        let bank = Bank {}
+        assert choose_slot(root(d),a,[0,std.u64.MAX],48000,0,bank,50)? == 1
+        let full = try { choose_slot(root(d),a,[0,1],48000,0,bank,50)? }
+        assert full is .Err(_)
+        if full is .Err(e) { assert e.code == "VOICE_OVERFLOW" }
+        a.notes[1].end = 50
+        assert choose_slot(root(d),a,[0,1],48000,0,bank,50)? == 1
+        a.steal = "oldest"
+        assert choose_slot(root(d),a,[1,0],48000,0,bank,49)? == 1
+    }
+}
+
+test "a monophonic retrigger glides from the current pitch and truncates its predecessor" {
+    let d = std.json.Doc.parse("{}")?
+    provide { Libm } {
+        let a = test_part([test_note(0,0,9000),test_note(1,1000,9000),test_note(2,7000,9000)])
+        a.glide = 0.25
+        a.voices = 1
+        a.notes[1].pitch = 880.0
+        allocate_part(root(d),mut a,48000,0,Bank {})?
+        assert a.notes[0].end == 1000 && a.notes[1].end == 7000
+        assert a.notes[1].glide_from == 220.0 && a.notes[2].glide_from == 440.0
+        for note in a.notes { assert note.slot == 0 }
+    }
+}
+
+test "a choke during release uses the current level and does not silence simultaneous onsets" {
+    provide { Libm } {
+        for rate in [44100u64,48000,96000] {
+            let at = rate / 10
+            let a = test_part([test_note(0,0,0),test_note(1,at,2 * at)])
+            a.choke = "metal"
+            let b = test_part([test_note(2,0,at / 2),test_note(3,at,2 * at)])
+            b.choke = "metal"
+            b.envelope.release = 0.1
+            let perf = Performance { rate, frames:96000, seed:0, parts:[a,b] }
+            set_gates(mut perf)
+            let count = (rate * 3 + 999) / 1000
+            let released = perf.parts[1].notes[0]
+            assert released.choked && released.release == at && released.end == at + count
+            assert (released.release_level - 0.5).abs() < 1e-14
+            assert gate_level(released,perf.parts[1].envelope,released.end,rate.to_f64()) == 0.0
+            assert perf.parts[0].notes[0].choked && perf.parts[0].notes[0].release == at
+            assert !perf.parts[1].notes[1].choked && !perf.parts[0].notes[1].choked
+        }
+    }
+}
+
+test "one-shot and gated notes have distinct retirement boundaries" {
+    provide { Libm } {
+        let one = test_part([test_note(0,50,100)])
+        one.one_shot = true
+        let gated = test_part([test_note(1,50,100)])
+        gated.envelope.release = 0.01
+        let perf = Performance { rate:48000,frames:96000,seed:0,parts:[one,gated] }
+        set_gates(mut perf)
+        assert perf.parts[0].notes[0].end == 96000 && perf.parts[0].notes[0].release == std.u64.MAX
+        assert perf.parts[1].notes[0].release == 100 && perf.parts[1].notes[0].end == 580
+    }
+}
+
+test "retirement uses the first f32 sample at or below minus 80 dB of the slowest partial" {
+    provide { Libm } {
+        for rate in [44100.0f64,48000.0,96000.0] {
+            let s = Synth { parts:[Partial {wave:0,decay:0.012},Partial {wave:1,decay:0.032}] }
+            let at = s.end(200,96000,rate)
+            assert at > 200 && at < 96000
+            assert decay_level(at - 201,rate,0.032) > 0.0001
+            assert decay_level(at - 200,rate,0.032) <= 0.0001
+            assert s.end(200,210,rate) == 210
+            s.parts[0].decay = 0.0
+            assert s.end(200,96000,rate) == 96000
+        }
+    }
+}
+
+test "fades are complementary over the overlap and the cut excludes its own frame" {
+    let a = SectionWindow { fade_out_start:100, fade_out_end:200 }
+    let b = SectionWindow { fade_in_start:100, fade_in_end:200, cut:217 }
+    for i in 0..217 { assert (a.gain(i) + b.gain(i) - 1.0).abs() < 1e-6 }
+    assert a.gain(100) == 1.0 && a.gain(200) == 0.0
+    assert b.gain(100) == 0.0 && b.gain(200) == 1.0
+    assert b.gain(217) == 0.0
+}
+
+test "a pitched looping sample restarts at an interior position with uninterrupted f32 output" {
+    provide { Libm } {
+        let bank = Bank {}
+        let x = silence(44100,512)
+        for i in 0..x.frames() { x.left[i] = (i % 7).to_f32() * 0.125; x.right[i] = -x.left[i] }
+        let _ = bank.store("test",move x)
+        let step = playback_rate(44100,48000,330.0,220.0)?
+        let event = SampleEvent { source:0, sinc:true, step, window:Region {start:17,end:465,repeat:33,stop:401,fade:64} }
+        bank.admit(event)?
+        let bytes = bank.table_bytes
+        bank.admit(event)?
+        assert bank.tables.len() == 1 && bank.table_bytes == bytes
+        let note = test_note(0,19,1513)
+        let env = Envelope { attack:0.003,release:0.005 }
+        release_note(mut note,env,note.off,env.release,48000.0)
+        let full = sample_region_audio(event,0,bank,note,env,false,48000,0,note.end-note.start)?
+        for offset in [1u64,67,302,729,1441] {
+            let excerpt = sample_region_audio(event,0,bank,note,env,false,48000,offset,235)?
+            assert std.bytes.eq(excerpt.planar(),full.excerpt(offset,235).planar())
+        }
+    }
+}
