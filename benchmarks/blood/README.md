@@ -88,8 +88,9 @@ Run the additional [package workflow](package.mjs) with a trusted npm
 archive containing both engines for the local host. The benchmark installs
 it offline in a private directory. It clears `AUDIOCODE_ENGINE`, switches
 `AUDIOCODE_BACKEND` and verifies the selected executable's digest against
-every output manifest. It uses the SDK and CLI from the install. No local
-engine build is needed for this command.
+every output manifest. It uses the SDK and CLI from the install. This command needs
+Node.js 24+, npm, Git and the source checkout. It works before building the
+SDK or installing either engine toolchain.
 
 ```sh
 node benchmarks/blood/run.mjs --suite package --archive /path/to/audiocode.tgz --pairs 30

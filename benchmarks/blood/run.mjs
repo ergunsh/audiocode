@@ -8,7 +8,6 @@ import {hash} from '../../scripts/production-capture.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
 import {enginePair, sha256} from '../../scripts/engine-pair.mjs';
 import {projectFiles, copyProject, projects, liveProjects, cliRequest} from './projects.mjs';
-import {cases, routingCases} from './cases.mjs';
 import {checkRender, compare, workloadTotals} from './stats.mjs';
 import {checkArtifacts} from './artifacts.mjs';
 import {checkSamples} from './matrix-checks.mjs';
@@ -89,6 +88,9 @@ async function rounds(scenarios, run) {
 }
 
 async function nativeBench() {
+  // Loading the native case builders pulls in the checkout's dist/. Keep
+  // the archive workflow independent of any previous local SDK build.
+  const {cases, routingCases} = await import('./cases.mjs');
   const engines = enginePair(scratch.path);
   const {rust, blood} = engines;
   metadata.rust = rust.sha256;
