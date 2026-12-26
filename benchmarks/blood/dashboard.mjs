@@ -2,7 +2,7 @@
 // long runs. Keep executable paths, flags and input data in the JSON record.
 export function dashboard(reports) {
   const data = reports.map(({metadata: m, cases}) => ({
-    label: `${m.sampleRate / 1000} kHz · Blood CPU ${m.bloodCpu ?? 'default'} · ${m.pairs} pairs · ${m.date.slice(11, 16)} UTC`,
+    label: `${m.suite ?? 'pipeline'} · ${m.sampleRate / 1000} kHz · Blood CPU ${m.bloodCpu ?? 'default'} · ${m.pairs} pairs · ${m.date.slice(11, 16)} UTC`,
     detail: `${m.date.slice(0, 10)} · ${m.cpu} · ${m.platform} ${m.arch} · ${m.rustc} · ${m.bloodc} · ${m.revision.slice(0, 8)}${m.dirty ? ' + edits' : ''}`,
     rows: cases.map(({name, summary}) => ({name, summary})),
   }));

@@ -8,6 +8,9 @@ function table(headers, rows) {
 }
 
 export function markdown({metadata: m, cases}) {
+  const context = m.suite === 'routing' ?
+    'The routing graph is followed by two-second chains of 24 nodes of a single type. Each chain includes the source and graph dispatch.' :
+    'Cache hits skip DSP and encoding. The range case includes preroll. The voices case exercises the Rust instrument path.';
   const sections = [
     '# AudioCode rendering performance',
     `${m.cpu}, ${m.platform} ${m.arch}, ${m.parallelism} logical CPUs available. ${m.sampleRate} Hz stereo.
@@ -37,6 +40,6 @@ Lower or higher requires the whole interval to clear ±5%. Unclear includes smal
         const unit = key === 'peakRssBytes' ? 1024 ** 2 : 1;
         return x ? number(x.rust / unit) + ' / ' + number(x.blood / unit) : '—';
       })])),
-    'Cache hits skip DSP and encoding. The range case includes preroll. The voices case exercises the Rust instrument path. These comparisons describe this machine and these workloads. The intervals assume independent pairs and are exploratory across multiple cases.');
+    context + ' These comparisons describe this machine and these workloads. The intervals assume independent pairs and are exploratory across multiple cases.');
   return sections.join('\n\n') + '\n';
 }

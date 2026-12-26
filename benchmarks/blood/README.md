@@ -68,6 +68,21 @@ attribute a difference to a single instruction, compiler or language.
 | voices | Instrument chord running the existing Rust voice engine as a control |
 | preview-hit, export-hit | Repeat the corresponding render on its own populated artifact root in a fresh process |
 
+## Routing diagnostics
+
+Run `BLOOD_CPU=generic npm run bench:blood -- --suite routing` for the
+48 kHz follow-up. It repeats the parallel routing graph, then exercises
+seven two-second chains. Each applies the same operation 24 times in series
+to an attenuated sine. Serial nodes keep the compiler from collapsing
+identical parallel branches. The mix adds a constant signal, the multipliers
+use a signal, scalar or envelope, and the panners use a fixed position with
+either linear or equal-power gains. The panning chains become very quiet
+and use floating-point output to retain small values.
+
+These are deliberately concentrated workloads. Use their DSP times to
+prioritize profiling. Individual chain times cannot be added to predict
+the parallel graph's performance.
+
 ## Reading the comparison
 
 At each rate, both builds render the same canonical project and options with

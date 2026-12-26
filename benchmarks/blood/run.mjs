@@ -6,14 +6,17 @@ import {join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {hash} from '../../scripts/production-capture.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
-import {cases} from './cases.mjs';
+import {cases, routingCases} from './cases.mjs';
 import {checkRender, compare} from './stats.mjs';
 import {markdown} from './report.mjs';
 import {dashboard} from './dashboard.mjs';
 
 const {values} = parseArgs({options: {
+  suite: {type: 'string', default: 'pipeline'},
   pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
 }});
+const {suite} = values;
+assert(['pipeline', 'routing'].includes(suite), 'Use --suite pipeline or --suite routing');
 const pairs = Number(values.pairs);
 const sampleRate = Number(values.rate);
 assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0,
@@ -50,13 +53,13 @@ const metadata = {
   rust: rust.sha256, blood: blood.sha256, rustc: command('rustc', '--version'),
   bloodc: execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
   platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model,
-  parallelism: availableParallelism(), node: process.version, sampleRate, pairs, warmups,
+  parallelism: availableParallelism(), node: process.version, suite, sampleRate, pairs, warmups,
   rustFlags: process.env.RUSTFLAGS ?? null, bloodCpu: process.env.BLOOD_CPU ?? null,
 };
 const importImpulse = (bin, file, root) => JSON.parse(command(bin, 'import', '--source', file,
   '--as', 'bench/ir', '--project-root', root, '--artifact-root', root));
 
-const scenarios = cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
+const scenarios = suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
 const rows = new Map();
 for (const item of scenarios) {
   item.settings = {range: 'all', quality: 'preview', intent: 'preview', seed: 0,
