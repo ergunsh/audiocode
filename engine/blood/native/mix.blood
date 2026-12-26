@@ -32,7 +32,7 @@ priv fn input_keys(from: J) -> Vec<str> fails { EngineError } {
     ids
 }
 priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
-                  mut mix: Mixer, mut active: Set<str>) needs { Libm } fails { EngineError } {
+                  mut mix: Mixer, mut active: Set<str>) needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let key = "post:$id"
     if mix.timing.lookup(key) is .Some(_) { return }
     if active.len() > 256 { fail limit("bus chain is too deep") }
@@ -74,7 +74,7 @@ priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
     mix.steps.push(step)
 }
 
-priv fn mixer(p: J, r: Request, clock: MusicalClock, source: Timing) -> Mixer needs { Libm } fails { EngineError } {
+priv fn mixer(p: J, r: Request, clock: MusicalClock, source: Timing) -> Mixer needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let ctx = Binding { rate:r.hz(), seed:r.seed }
     let id = if source_kind(p) == "arrangement" && r.target != master_id(p) { r.target.clone() } else { main_bus_id(p) }
     let mix = Mixer { source, target:"post:$id" }
@@ -127,7 +127,7 @@ priv fn route_layer(mix: Mixer, mut tracks: Bank, key: str, index: u64, release:
 }
 
 priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks: Bank, frames: u64, mut captured: Vec<Capture>)
-    -> Pcm needs { Libm } fails { EngineError } {
+    -> Pcm needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let ctx = Binding { rate:r.hz(), seed:r.seed }
     let inspect = r.analysis() && source_kind(p) == "arrangement"
     for index in 0..mix.steps.len() {

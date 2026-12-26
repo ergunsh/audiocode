@@ -5,7 +5,7 @@ pub struct RenderPlan {
     clock: MusicalClock, mix: Mixer, clips: Vec<Graph> = [],
 }
 
-priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { Libm } fails { EngineError } {
+priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let source = RenderPlan { graph: Graph { rate:r.rate,spare:Pcm {} },
         performance: Performance { rate:r.rate, frames:r.frames, seed:r.seed },
         ghosts: Performance { rate:r.rate, frames:r.frames, seed:r.seed },

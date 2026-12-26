@@ -10,10 +10,70 @@ pub fn Timing.include(mut t: Timing, other: Timing) {
 priv fn truncate_pcm(mut x: Pcm, stop: u64) {
     for i in std.num.min(stop,x.frames())..x.frames() { x.left[i] = 0.0; x.right[i] = 0.0 }
 }
-priv fn distort(mut audio: Pcm, kind: Transfer, mut drive: Param, mut mix: Param, start: u64, end: u64)
-    needs { Libm } fails { EngineError } {
-    let fx = distortion(kind)
-    fx.run_distortion(mut audio,mut drive,mut mix,0,start,end)?
+// A distortion stage is a finite up/down FIR with a pointwise nonlinear
+// transfer. Its combined group delay is 800 base-rate frames at both
+// oversampling factors. 2048 preceding input frames cover the full 1600
+// frame response, delayed dry path and startup extension. No such split
+// is valid for feedback stages or stateful controls.
+priv fn seekable(x: Param) -> bool {
+    if x.op is .IntegratedLfo(_,_) || x.op is .Stochastic(_,_,_,_) { return false }
+    if x.points.len() > 1024 { return false }
+    for input in x.inputs { if !seekable(input) { return false } }
+    true
+}
+
+priv fn distort(mut audio: Pcm, kind: Transfer, effect: J, ctx: Binding,
+                mut drive: Param, mut mix: Param, start: u64, end: u64)
+    needs { std.tasks.Tasks, Libm } fails { EngineError } {
+    let stop = std.num.min(audio.frames(),end+800)
+    let width = std.num.min(std.tasks.Tasks.width(),4)
+    if stop <= start+32768 || width < 2 || !seekable(drive) || !seekable(mix) {
+        let fx = distortion(kind)
+        fx.run_distortion(mut audio,mut drive,mut mix,0,start,end)?
+        return
+    }
+    distortion_spans(mut audio,kind,effect,ctx,start,end,stop,width,65536)?
+}
+
+priv fn distortion_spans(mut audio: Pcm, kind: Transfer, effect: J, ctx: Binding,
+                         start: u64, end: u64, stop: u64, width: u64, capacity: u64)
+    needs { std.tasks.Tasks, Libm } fails { EngineError } {
+    // Process bounded batches backwards so every worker still reads original
+    // input, including its overlap with the preceding batch. Only completed
+    // spans are copied back. Scratch never scales with the project duration.
+    let right = stop
+    while right > start {
+        let left = std.num.max(start,right.saturating_sub(width*capacity))
+        let step = (right-left+width-1)/width
+        let spans: Vec<(u64,u64)> = []
+        let at = left
+        while at < right {
+            let next = std.num.min(right,at+step)
+            spans.push((at,next))
+            at = next
+        }
+        let work = std.tasks.par_map(spans, |span: (u64,u64)| -> std.Result<Pcm,EngineError> {
+            try {
+                let first = std.num.max(start,span.0.saturating_sub(2048))
+                let input = audio.excerpt(first,span.1-first)
+                let fx = distortion(kind)
+                let d = param(effect.field("drive"),ctx)?
+                let w = param(effect.field("mix"),ctx)?
+                fx.run_distortion(mut input,mut d,mut w,first,start,end)?
+                input
+            }
+        })
+        for i in 0..work.len() {
+            let span = spans[i]
+            match work[i] {
+                .Ok(data) => audio.copy_from(span.0,data,data.frames()-(span.1-span.0),span.1-span.0),
+                .Err(e) => fail EngineError { code:e.code.clone(),message:e.message.clone(),details:e.details.clone() },
+            }
+        }
+        right = left
+    }
+    audio.clear(start)
+    truncate_pcm(mut audio,stop)
 }
 
 pub struct Distortion {
@@ -69,7 +129,7 @@ pub fn Distortion.run_distortion(mut s: Distortion, mut audio: Pcm, mut drive: P
 // The planner and processor share one definition of effect latency, active
 // extent and tail. A zero-length buffer does the validation and timing pass.
 priv fn process_chain(p: J, chain: J, ctx: Binding, clock: MusicalClock, frames: u64, input: Timing, mut audio: Pcm)
-    -> Timing needs { Libm } fails { EngineError } {
+    -> Timing needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let t = input
     let process = audio.frames() > 0
     let finite_stages = source_kind(p) == "arrangement" && chain.len() > 1
@@ -127,7 +187,7 @@ priv fn process_chain(p: J, chain: J, ctx: Binding, clock: MusicalClock, frames:
                 drive.bounds().check(0.0,1.0)?
                 mix.bounds().check(0.0,1.0)?
                 if !static_zero(effect.field("drive")) && !static_zero(effect.field("mix")) {
-                    if process { distort(mut audio,transfer,mut drive,mut mix,t.latency,frames + t.latency + t.tail)? }
+                    if process { distort(mut audio,transfer,effect,ctx,mut drive,mut mix,t.latency,frames + t.latency + t.tail)? }
                     t.latency += 800
                 }
             },
@@ -136,4 +196,29 @@ priv fn process_chain(p: J, chain: J, ctx: Binding, clock: MusicalClock, frames:
         if t.latency > 345600000 || t.tail > 345600000 { fail limit("processor extent is too large") }
     }
     t
+}
+
+test "offline FIR batches preserve all bits across lookback, startup and tail" {
+    provide { std.tasks.PoolTasks, Libm } {
+        let doc = std.json.Doc.parse(r#"{"drive":0.432,"mix":0.79}"#)?
+        let ctx = Binding { rate:48000.0,seed:0 }
+        let frames = 12731u64
+        let first = 13u64
+        let last = frames-851
+        let expected = silence(48000,frames)
+        for i in 0..frames {
+            expected.left[i] = (i%89).to_f32()/89.0-0.5
+            expected.right[i] = 0.41-(i%271).to_f32()/271.0
+        }
+        let actual = expected.excerpt(0,frames)
+        let drive = fixed(0.432)
+        let mix = fixed(0.79)
+        let fx = distortion(.Tube)
+        fx.run_distortion(mut expected,mut drive,mut mix,0,first,last)?
+        distortion_spans(mut actual,.Tube,root(doc),ctx,first,last,last+800,3,3087)?
+        for i in 0..frames {
+            assert actual.left[i].to_bits() == expected.left[i].to_bits()
+            assert actual.right[i].to_bits() == expected.right[i].to_bits()
+        }
+    }
 }
