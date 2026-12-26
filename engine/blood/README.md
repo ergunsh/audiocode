@@ -58,9 +58,11 @@ source graph, matching the samples used during rendering.
 
 ## Builds and hosts
 
-* Use Clang 16+ on glibc Linux x64 or arm64, or Xcode Command Line Tools on
+* Use Clang 16+ on Linux x64 or arm64 with glibc 2.35+, or Xcode Command Line Tools on
   macOS 15+ with Apple silicon. The compiler itself has [CPU requirements](https://github.com/anomalyco/blood#requirements)
-  even when producing a generic executable.
+  even when producing a generic executable. Linux builds set `BLOOD_NO_RELR=1`
+  to support glibc 2.35 even on newer build machines. The package check
+  rejects binaries that require glibc 2.36 or packed ELF relocations.
 * Blood distributes no compiler for Intel Macs. On Apple silicon,
   `npm run build:engine:blood -- --target=macos-x64` cross-builds
   `engine/target/blood/macos-x64/release/audio-engine` with the macOS SDK.

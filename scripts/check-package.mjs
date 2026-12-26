@@ -34,6 +34,13 @@ for (const [target, backend] of checks) {
     assert.equal(header[4], 2, 'expected ELF64');
     assert.equal(header[5], 1, 'expected little-endian ELF');
     assert.equal(header.readUInt16LE(18), arch === 'arm64' ? 183 : 62, `wrong architecture: ${target}`);
+    // Read NUL-terminated ELF version names without executing foreign binaries.
+    // The packed relocation requirement is non-numeric and also needs 2.36.
+    assert(!header.includes('GLIBC_ABI_DT_RELR\0'), engine + ' uses packed ELF relocations unsupported on glibc 2.35');
+    for (const [, version, major, minor] of header.toString('latin1').matchAll(/\0(GLIBC_(\d+)\.(\d+)(?:\.\d+)?)(?=\0)/g)) {
+      assert(Number(major) === 2 && Number(minor) <= 35,
+        engine + ' requires ' + version + ', unsupported on glibc 2.35');
+    }
   }
   engines.push(engine);
 }

@@ -67,7 +67,11 @@ if (backend === 'rust') {
   run('cargo', [action, ...(action === 'build' ? ['--release'] : action === 'check' ? ['--all-targets'] : []),
     '--manifest-path', 'engine/Cargo.toml', '--offline', ...args]);
 } else {
-  const options = { cwd, env: { ...process.env, BLOOD_CPU: process.env.BLOOD_CPU || 'generic' } };
+  const env = { ...process.env, BLOOD_CPU: process.env.BLOOD_CPU || 'generic' };
+  // On glibc >= 2.36 the compiler otherwise packs ELF relocations. Those
+  // binaries cannot load on our 2.35 baseline, even with no newer imports.
+  if (process.platform === 'linux') env.BLOOD_NO_RELR = '1';
+  const options = { cwd, env };
   if (action !== 'check') buildHost();
   if (action === 'build') {
     mkdirSync(dirname(output), { recursive: true });
