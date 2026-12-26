@@ -77,6 +77,18 @@ pub fn Machine.invoke(mut vm: Machine, mut m: WasmModule, args: [u64]) -> u64 fa
         let code = function.code[frame.pc]
         let op = code.op
         frame.pc += 1
+        if code.batch != 0 {
+            let block = function.blocks[code.batch.to_u64()-1]
+            // Charge the original instructions. If the remaining budget is
+            // smaller, execute singly to preserve trap vs fuel error order.
+            if fuel >= block.count-1 && sp == frame.base+block.before {
+                fuel -= block.count-1
+                run_registers(block,mut m.registers,mut vm.values[frame.base..vm.values.len()],mut m.memory)?
+                sp = frame.base+block.after
+                frame.pc += block.count-1
+                continue
+            }
+        }
         if op == 0x20 {
             vm.values[sp] = vm.values[frame.base+code.a]
             sp += 1

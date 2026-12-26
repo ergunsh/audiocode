@@ -102,7 +102,7 @@ priv fn read_instruction(mut r: WasmReader, module: WasmModule, mut f: WasmFunct
     code
 }
 
-priv fn read_function(mut r: WasmReader, m: WasmModule, index: u64) -> WasmFunction fails { EngineError } {
+priv fn read_function(mut r: WasmReader, m: WasmModule, index: u64) -> (WasmFunction,Vec<u64>) fails { EngineError } {
     let sig = m.functions[index].signature
     let ty = m.types[sig]
     let f = WasmFunction { signature:sig,locals:ty.input.clone(),code:[WasmCode { op:0xff }] }
@@ -116,12 +116,16 @@ priv fn read_function(mut r: WasmReader, m: WasmModule, index: u64) -> WasmFunct
     }
     let s = TypeStack {}
     s.begin(0xff,0,WasmType { input:[],output:ty.output.clone() })?
+    let heights: Vec<u64> = [0]
     while !s.blocks.is_empty() {
+        if index == m.main {
+            heights.push(if s.blocks[s.blocks.len()-1].unreachable { std.u64.MAX } else { s.values.len() })
+        }
         let code = read_instruction(mut r,m,mut f,mut s)?
         f.code.push(code)
     }
     wasm_require(r.at == r.end)?
     f.depth = s.depth
     wasm_require(f.depth + f.locals.len() <= W_LIMIT)?
-    f
+    (f,heights)
 }

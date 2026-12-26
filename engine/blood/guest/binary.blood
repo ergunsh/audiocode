@@ -99,11 +99,13 @@ pub struct WasmType { input: Vec<u8>, output: Vec<u8> }
 @derive(Copy)
 pub struct WasmBranch { label: u64 = 0, height: u64 = 0, count: u64 = 0 }
 @derive(Copy)
-pub struct WasmCode { op: u32, a: u64 = 0, b: u64 = 0 }
+pub struct WasmCode { op: u32, batch: u32 = 0, a: u64 = 0, b: u64 = 0 }
 pub struct WasmFunction {
+    blocks: Vec<RegBlock> = [],
     signature: u64, locals: Vec<u8> = [], code: Vec<WasmCode> = [], targets: Vec<WasmBranch> = [], depth: u64 = 0,
 }
 pub struct WasmModule {
+    registers: Vec<u64> = [],
     types: Vec<WasmType> = [], functions: Vec<WasmFunction> = [], table: Vec<u64> = [], has_table: bool = false,
     global_types: Vec<u8> = [], stack: u64 = std.u64.MAX, globals: Vec<u64> = [],
     memory: Vec<u8> = [], main: u64 = std.u64.MAX, declared_data: u64 = std.u64.MAX,

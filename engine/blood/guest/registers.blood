@@ -1,0 +1,133 @@
+namespace audiocode
+
+// Lower straight-line stretches of validated sample code. Local gets, sets,
+// tees and constants become register aliases. Each arithmetic result receives
+// a fresh slot, so a later set never changes an earlier stack value. Control
+// transfers, calls, global access and bulk memory always use the stack VM.
+@derive(Copy)
+pub struct RegOp { op: u16, dst: u16, x: u16, y: u16, arg: u32 }
+pub struct RegBlock {
+    count: u64, before: u64, after: u64, ops: Vec<RegOp> = [], out: Vec<(u16,u16)> = [],
+}
+
+priv fn lowerable(op: u32) -> bool {
+    (op >= 0x1a && op <= 0x1c) || (op >= 0x20 && op <= 0x22) ||
+        (op >= 0x28 && op <= 0x3e) || (op >= 0x41 && op <= 0xc4) ||
+        (op >= 0xfc00 && op <= 0xfc07)
+}
+
+priv fn lower_block(stream: [WasmCode], locals: u64, height: u64, mut regs: Vec<u64>) -> RegBlock {
+    let count = stream.len()
+    let sp = locals+height
+    let block = RegBlock { count,before:sp,after:0 }
+    let slots: [u16;128] = [0;128]
+    for i in 0..sp { slots[i] = i.to_u16() }
+    let next: u16 = 128
+    for code in stream {
+        let op = code.op
+        if op == 0x20 { slots[sp] = slots[code.a]; sp += 1 }
+        else if op == 0x21 || op == 0x22 { slots[code.a] = slots[sp-1]; if op == 0x21 { sp -= 1 } }
+        else if op == 0x1a { sp -= 1 }
+        else if op >= 0x41 && op <= 0x44 {
+            slots[sp] = regs.len().to_u16()
+            regs.push(code.a)
+            sp += 1
+        } else if op >= 0xbc && op <= 0xbf {
+            // Reinterpretation is the identity on the register bit pattern.
+        } else {
+            let store = op >= 0x36 && op <= 0x3e
+            let select = op == 0x1b || op == 0x1c
+            let binary = store || (op >= 0x45 && code.b == 1)
+            sp -= if select { 3 } else if binary { 2 } else { 1 }
+            block.ops.push(RegOp { op:op.to_u16(),dst:next,x:slots[sp],
+                y:if select || binary { slots[sp+1] } else { 0 },
+                arg:if select { slots[sp+2].to_u32() } else { code.a.to_u32() } })
+            if !store { slots[sp] = next; sp += 1; next += 1 }
+        }
+    }
+    block.after = sp
+    for i in 0..sp {
+        if i != slots[i].to_u64() { block.out.push((i.to_u16(),slots[i])) }
+    }
+    block
+}
+
+priv fn lower_entry(mut f: WasmFunction, heights: [u64], mut regs: Vec<u64>) {
+    // Limit both extra memory and setup time. Larger functions execute
+    // directly in the validated stack interpreter, as do cold helper calls.
+    if f.code.len() > 4096 || f.locals.len()+f.depth > 128 { return }
+    let i: u64 = 1
+    while i < f.code.len() {
+        let first = i
+        while i < f.code.len() && heights[i] != std.u64.MAX && lowerable(f.code[i].op) { i += 1 }
+        if i-first >= 8 {
+            if regs.is_empty() { regs = Vec.filled<u64>(128+f.code.len(),0) }
+            let block = lower_block(f.code[first..i],f.locals.len(),heights[first],mut regs)
+            f.blocks.push(block)
+            f.code[first].batch = f.blocks.len().to_u32()
+        }
+        if first == i { i += 1 }
+    }
+}
+
+priv fn run_registers(block: RegBlock, mut regs: [u64], mut values: [u64], mut mem: [u8]) fails { EngineError } {
+    let _ = std.slice.copy_from(mut regs,values[0..block.before])
+    for instruction in block.ops {
+        let op = instruction.op.to_u32()
+        let x = regs[instruction.x.to_u64()]
+        let y = regs[instruction.y.to_u64()]
+        let value: u64 = 0
+        if op >= 0x92 && op <= 0x95 {
+            let a = std.f32.from_bits(x.to_u32())
+            let b = std.f32.from_bits(y.to_u32())
+            let result = match op { 0x92 => a+b, 0x93 => a-b, 0x94 => a*b, _ => a/b }
+            value = result.to_bits().to_u64()
+        } else if op >= 0x28 && op <= 0x3e {
+            let at = x.to_u32().to_u64()+instruction.arg.to_u64()
+            let width = 1u64 << guest_alignment(op)
+            if at+width > mem.len() { fail guest_trap() }
+            if op >= 0x36 { guest_store(mut mem,at,width,y); continue }
+            value = guest_load(mem,at,op)
+        } else {
+            value = match op {
+                0x1b | 0x1c => if regs[instruction.arg.to_u64()] == 0 { y } else { x },
+                0x6a => x.to_u32().wrapping_add(y.to_u32()).to_u64(),
+                0x6b => x.to_u32().wrapping_sub(y.to_u32()).to_u64(),
+                0x71 => x & y,
+                0x74 => (x.to_u32() << (y.to_u32() & 31)).to_u64(),
+                _ => guest_math(op,x,y)?,
+            }
+        }
+        regs[instruction.dst.to_u64()] = value
+    }
+    for pair in block.out { values[pair.0.to_u64()] = regs[pair.1.to_u64()] }
+}
+
+test "register and stack execution preserve aliases and independent guest memory" {
+    // One fixed page and an exported stack pointer. The sample function
+    // stores sum += left, reassigns its local while the previous value is
+    // still on the stack, then returns (sum, right - left) packed in i64.
+    let bytes = "0061736d01000000011101600c7d7d7d7e7d7d7d7d7d7d7d7d017e030201000504010101010608017f01418080020b072f03066d656d6f727902000f5f5f737461636b5f706f696e746572030010617564696f636f64655f76315f315f7800000a28012601017d410041002a0200200092220c380200200c2000210cbcad2001200c93bcad422086840b"
+    let entry = "audiocode_v1_1_x"
+    let fast = wasm_module(bytes,entry)?
+    let slow = wasm_module(bytes,entry)?
+    assert !fast.functions[0].blocks.is_empty()
+    for i in 0..slow.functions[0].code.len() { slow.functions[0].code[i].batch = 0 }
+    let vm = Machine {}
+    let args: [u64;12] = [0;12]
+    let sum: f32 = 0.0
+    for i in 0u64..127 {
+        let x = i.to_f32()/100.0 - 0.55
+        args[0] = x.to_bits().to_u64()
+        args[1] = 0.5f32.to_bits().to_u64()
+        sum += x
+        let actual = vm.invoke(mut fast,args)?
+        assert actual == vm.invoke(mut slow,args)?
+        assert actual.to_u32() == sum.to_bits()
+        assert (actual >> 32).to_u32() == (0.5f32-x).to_bits()
+    }
+    let missing = try { wasm_module(bytes,"audiocode_v1_1_y")? }
+    assert missing is .Err(_)
+    let cut = try { wasm_module("0061736d01000000011101600c7d7d7d7e7d7d7d7d7d7d7d7d017e",entry)? }
+    assert cut is .Err(_)
+}

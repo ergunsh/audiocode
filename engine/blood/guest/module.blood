@@ -106,7 +106,8 @@ priv fn wasm_section(mut m: WasmModule, mut r: WasmReader, kind: u8, entry: str)
             for i in 0..count {
                 let end = r.end
                 r.end = r.extent()?
-                let f = read_function(mut r,m,i)?
+                let (f,heights) = read_function(mut r,m,i)?
+                if i == m.main { lower_entry(mut f,heights,mut m.registers) }
                 m.total_locals += f.locals.len()
                 m.total_targets += f.targets.len()
                 if m.total_locals > 131072 || m.total_targets > 32768 { fail guest_error("module workspace exceeds limit") }
