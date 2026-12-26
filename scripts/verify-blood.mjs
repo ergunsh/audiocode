@@ -90,7 +90,8 @@ for (const path of fixturePaths) {
         // Some build fixtures intentionally refer to uninstalled samples.
         assert(Object.keys(ir.assets).length > 0);
         assert.equal(actual.error?.code, expected.error.code);
-        if (typeof options.range === 'object' && options.range.end.value > ir.standalone.durationSeconds) {
+        if (typeof options.range === 'object' && typeof ir.standalone.durationSeconds === 'number' &&
+            options.range.end.value > ir.standalone.durationSeconds) {
           assert.equal(expected.error.code, 'INVALID_TIME_RANGE');
           totals.invalidRangePairs++;
         } else {
