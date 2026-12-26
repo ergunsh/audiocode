@@ -1,0 +1,127 @@
+namespace audiocode
+
+priv fn series(values: str, hop: f64, window: f64) -> str {
+    object([("hop",unit("ms",hop)),("start",unit("ms",0.0)),("values",values.clone()),("window",unit("ms",window))])
+}
+
+priv fn rms_series(x: Pcm) -> Vec<f64> needs { Libm } {
+    let n: u64 = std.num.max(1,x.rate / 20)
+    let hop = std.num.max(1,x.rate / 100)
+    let ring = Vec.filled<f64>(n,0.0)
+    let sum = 0.0
+    let values: Vec<f64> = []
+    let next = n
+    for i in 0..x.frames() {
+        let l = x.left[i].to_f64()
+        let r = x.right[i].to_f64()
+        let pos = i % n
+        sum -= ring[pos]
+        let power = (l * l + r * r) * 0.5
+        ring[pos] = power
+        sum += power
+        if i + 1 == next {
+            values.push(Libm.sqrt(std.num.max(0.0,sum) / n.to_f64()))
+            next += hop
+        }
+    }
+    values
+}
+
+priv fn envelope_metrics(x: Pcm) -> str needs { Libm } {
+    let values = rms_series(x)
+    let fields: Vec<(str,str)> = []
+    let peak = 0.0
+    let at: u64 = 0
+    for i in 0..values.len() { if values[i] > peak { peak = values[i]; at = i } }
+    if peak > 0.0 {
+        let start = std.u64.MAX
+        for i in 1..=at {
+            if start == std.u64.MAX && values[i - 1] < peak * 0.1 && values[i] >= peak * 0.1 { start = i }
+            if start != std.u64.MAX && values[i - 1] < peak * 0.9 && values[i] >= peak * 0.9 {
+                fields.push(("attack",unit("ms",(i - start).to_f64() * 10.0)))
+                break
+            }
+        }
+        start = std.u64.MAX
+        for i in (at + 1)..values.len() {
+            if start == std.u64.MAX && values[i - 1] > peak * 0.9 && values[i] <= peak * 0.9 { start = i }
+            if start != std.u64.MAX && values[i - 1] > peak * 0.1 && values[i] <= peak * 0.1 {
+                fields.push(("decay",unit("ms",(i - start).to_f64() * 10.0)))
+                break
+            }
+        }
+    }
+    fields.push(("rms",series(std.json.encode(values),10.0,50.0)))
+    object(fields)
+}
+
+priv fn stereo_metrics(x: Pcm) -> str needs { Libm } {
+    let a = 0.0
+    let b = 0.0
+    let cross = 0.0
+    let side = 0.0
+    let mid = 0.0
+    for i in 0..x.frames() {
+        let l = x.left[i].to_f64()
+        let r = x.right[i].to_f64()
+        a += l * l
+        b += r * r
+        cross += l * r
+        let m = (l + r) * 0.7071067811865476
+        let s = (l - r) * 0.7071067811865476
+        mid += m * m
+        side += s * s
+    }
+    let missing = unavailable(if mid + side == 0.0 { "silence" } else { "zero-variance" })
+    let corr = if a > 0.0 && b > 0.0 { metric(num(std.num.clamp(cross / Libm.sqrt(a * b),-1.0,1.0))) } else { missing.clone() }
+    let balance = if mid > 0.0 && side > 0.0 { metric(unit("db-gain",10.0 * Libm.log10(side / mid))) } else { missing.clone() }
+    let width = if mid + side > 0.0 { metric(unit("norm",std.num.clamp(side / (mid + side),0.0,1.0))) } else { missing.clone() }
+    object([("correlation",corr),("midSideBalance",balance),("width",width)])
+}
+
+// Both the report and the slicing API use energy flux in complete 10 ms
+// windows. Integer boundaries keep an odd-rate source on its own timebase.
+priv fn onsets(x: Pcm, sensitivity: f64, gap: u64) -> Vec<u64> {
+    let rate = std.num.max(100,x.rate)
+    let windows = ((x.frames() + 1) * 100 - 1) / rate
+    let peak = 0.0
+    let powers: Vec<f64> = []
+    for i in 0..windows {
+        let power = 0.0
+        for j in (i * rate / 100)..((i + 1) * rate / 100) {
+            let l = x.left[j].to_f64()
+            let r = x.right[j].to_f64()
+            power += (l * l + r * r) * 0.5
+        }
+        powers.push(power)
+        peak = std.num.max(peak,power)
+    }
+    let positions: Vec<u64> = []
+    if peak == 0.0 { return positions }
+    let floor = 0.2 * (1.0 - sensitivity)
+    let factor = 1.0 + 4.0 * (1.0 - sensitivity)
+    let history = Vec.filled<f64>(10,0.0)
+    let sum = 0.0
+    let previous = 0.0
+    let last = 0.0
+    for i in 0..windows {
+        let flux = std.num.max(0.0,powers[i] - previous)
+        previous = powers[i]
+        let next = if i + 1 < windows { std.num.max(0.0,powers[i + 1] - previous) } else { 0.0 }
+        let baseline = if i == 0 { 0.0 } else { sum / std.num.min(i,10).to_f64() }
+        let at = i * rate / 100
+        if flux >= peak * floor && flux > baseline * factor && flux > last && flux >= next &&
+            (positions.is_empty() || at - positions[positions.len() - 1] >= gap) { positions.push(at) }
+        sum -= history[i % 10]
+        sum += flux
+        history[i % 10] = flux
+        last = flux
+    }
+    positions
+}
+priv fn transients(x: Pcm) -> str {
+    let times: Vec<str> = []
+    for frame in onsets(x,0.5,x.rate / 20) { times.push(unit("ms",(frame * 1000 / x.rate).to_f64())) }
+    let density = if x.frames() == 0 { 0.0 } else { times.len().to_f64() / (x.frames().to_f64() / x.rate.to_f64()) }
+    object([("count","${times.len()}"),("densityPerSecond",num(density)),("positions",array(times))])
+}

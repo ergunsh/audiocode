@@ -5,7 +5,7 @@ pub struct Request {
     graph_id: str, node: str, project_hash: str, root_hash: str,
     duration: f64 = 0.0, frames: u64 = 0, start_seconds: f64 = 0.0, end_seconds: f64 = 0.0,
     start: u64 = 0, end: u64 = 0, tail: u64 = 0, latency: u64 = 0, processed_from: u64 = 0,
-    tail_option: str, checkpoint: str = "null", taps: str = "[]",
+    tail_option: str, checkpoint: str = "null", taps: str = "[]", addresses: Vec<str> = [],
 }
 pub fn Request.stop(r: Request) -> u64 { r.end + r.tail }
 pub fn Request.hz(r: Request) -> f64 { r.rate.to_f64() }
@@ -136,7 +136,10 @@ priv fn resolve_range(mut r: Request, p: J, range: J, duration: f64) fails { Eng
     r.end_seconds = b
     r.start = round_even(a * r.hz()).to_u64()
     r.end = round_even(b * r.hz()).to_u64()
-    if r.start >= r.end || r.end > r.frames || (range.s("kind") == "time-range" && b > duration) { fail bad_range() }
+    if r.start >= r.end { fail bad_range() }
+    if r.end > r.frames || (range.s("kind") == "time-range" && b > duration) {
+        fail error("INVALID_TIME_RANGE","requested end $b seconds exceeds project duration $duration seconds")
+    }
     if r.end > r.rate * 3600 { fail limit("render duration is limited to one hour") }
 }
 priv fn resolve_tail(mut r: Request, tail: J, automatic: u64) fails { EngineError } {

@@ -37,6 +37,7 @@ priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { L
         timing = Timing { latency:source.graph.latency, tail:source.graph.tail }
     }
     source.mix = mixer(p,r,source.clock,timing)?
+    plan_taps(p,mut r,source.mix)
     r.latency = source.mix.result.latency
     source
 }
@@ -90,11 +91,11 @@ priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, fram
     tracks
 }
 
-priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan) -> Pcm needs { Libm } fails { EngineError } {
+priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan, mut captured: Vec<Capture>) -> Pcm needs { Libm } fails { EngineError } {
     let end = if source.mix.result.global { std.num.max(r.frames,r.stop()) } else { r.stop() }
     let frames = end + r.latency
     let tracks = render_tracks(p,r,bank,mut source,frames)?
-    let out = mix_tracks(p,r,source.mix,source.clock,mut tracks,frames)?
+    let out = mix_tracks(p,r,source.mix,source.clock,mut tracks,frames,mut captured)?
     if r.latency == 0 && r.start == 0 && end == r.stop() { return out }
     out.excerpt(r.start + r.latency,r.stop() - r.start)
 }

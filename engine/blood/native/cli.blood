@@ -65,12 +65,14 @@ pub fn Command.dir(c: Command, key: str) -> str fails { EngineError } {
 priv fn run(c: Command) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let started = std.sys.Clock.now()
     if c.cmd == "import" { return import_sample(c)? }
-    if c.cmd == "build" || c.cmd == "render" || c.cmd == "estimate" {
+    if c.cmd == "build" || c.cmd == "render" || c.cmd == "estimate" || c.cmd == "dev-prepare" || query_method(c.cmd) != "" || c.cmd == "source-info" || c.cmd == "source-slices" {
         let doc = read_doc(c.arg("--ir")?)?
         let p = root(doc)
         validate_project(p)?
+        if c.cmd == "source-info" || c.cmd == "source-slices" { return source_info(c,p)? }
         if c.cmd == "build" { return summarize(p, digest(canonical(p))) }
         let options = read_doc(c.arg("--options")?)?
+        if query_method(c.cmd) != "" { return analysis_query(c,p,root(options))? }
         return render_command(c, p, root(options), started)?
     }
     fail error("INVALID_COMMAND", "unknown command: ${c.cmd}")

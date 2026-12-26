@@ -1,0 +1,239 @@
+namespace audiocode
+
+// Analysis queries consume only immutable reports. Querying one series never
+// reads a different payload and never invokes an audio processor.
+pub struct Query {
+    method: str, cmd: str, rate: u64, origin: u64, start: u64, end: u64, frames: u64,
+    first: u64, count: u64, w0: u64, w1: u64, phase: bool, metrics: bool,
+}
+pub struct Record {
+    name: str, reference: str, measurements: str,
+    bytes: Vec<u8> = [], limited: bool = false,
+}
+priv fn query_method(name: str) -> str {
+    match name {
+        "contributors" => "pre-sum-tap-energy",
+        "spectral-overlap" => "spectral-overlap-minmax-power",
+        "occupancy" => "occupancy-mean-band-power",
+        "transients" => "persisted-energy-flux-transients",
+        "dynamics" => "persisted-rms-adjacent-db",
+        "phase-correlation" => "bandwise-real-cross-power",
+        _ => "",
+    }
+}
+priv fn missing_query(reason: str, diagnostics: Vec<str>) -> str {
+    object([("diagnostics",array(diagnostics)),("reason",quote(reason)),("status",quote("unavailable")),("value","null")])
+}
+priv fn query_bad(message: str) -> EngineError { error("INVALID_ANALYSIS_OPTIONS",message) }
+priv fn corrupt(message: str) -> EngineError { error("CACHE_CORRUPT",message) }
+
+priv fn query_options(cmd: str, o: J) fails { EngineError } {
+    match cmd {
+        "contributors" => {
+            if o.s("summingPoint") == "" { fail query_bad("expected a named summing point") }
+            let band = o.field("band")
+            if band.s("kind") != "frequency-band" || band.field("low").s("unit") != "hz" || band.field("high").s("unit") != "hz"
+                || band.f("low") <= 0.0 || band.f("high") <= band.f("low") { fail bad_value("expected ordered positive frequency band") }
+        },
+        "phase-correlation" => {
+            if o.field("pairs").len() == 0 { fail query_bad("expected pairs of direct input names") }
+            let seen: Set<str> = Set.new()
+            for pair in o.field("pairs").items() {
+                if pair.len() != 2 || pair.at(0).text() == "" || pair.at(1).text() == "" || !seen.insert(canonical(pair)) {
+                    fail query_bad("invalid or duplicate pair")
+                }
+            }
+        },
+        "spectral-overlap" => {
+            if o.s("a") == "" || o.s("b") == "" { fail query_bad("expected a pair of named inputs") }
+        },
+        "dynamics" | "transients" => { if o.s("node") == "" { fail query_bad("expected a named node") } },
+        _ => {},
+    }
+}
+priv fn query_range(cmd: str, p: J, o: J, manifest: J) -> Query fails { EngineError } {
+    let rate = manifest.field("sampleRate").uint()
+    let origin = manifest.field("range").field("startFrame").uint()
+    let limit_frame = manifest.field("range").field("endFrame").uint()
+    if (rate != 44100 && rate != 48000 && rate != 96000) || origin >= limit_frame || limit_frame > rate * 3600 {
+        fail corrupt("invalid analysis render geometry")
+    }
+    let start = origin
+    let end = limit_frame
+    if !o.field("range").empty() {
+        let (a,b) = range_seconds(p,o.field("range"))?
+        start = round_even(a * rate.to_f64()).to_u64()
+        end = round_even(b * rate.to_f64()).to_u64()
+        if end <= start { fail bad_range() }
+        if start < origin || end > limit_frame { fail error("ANALYSIS_RANGE_OUT_OF_BOUNDS","query outside recorded range") }
+    }
+    let first = (20.0 * 4096.0 / rate.to_f64()).ceil().to_u64()
+    let count = (20000.0 * 4096.0 / rate.to_f64()).floor().to_u64() - first + 1
+    let w0 = (start - origin + FFT_HOP - 1) / FFT_HOP
+    let w1 = (end - origin).saturating_sub(FFT_HOP) / FFT_HOP
+    Query { method:query_method(cmd),cmd:cmd.clone(),rate,origin,start,end,frames:limit_frame - origin,
+        first,count,w0,w1,phase:cmd == "phase-correlation",metrics:cmd == "dynamics" || cmd == "transients" }
+}
+
+priv fn query_record(q: Query, cache: Cache, hash: str, reference: J) -> Record needs { std.sys.Fs } fails { EngineError } {
+    let tap = reference.s("tapHash")
+    if !valid_hash(tap) || reference.s("key") != "analysis-tap:$tap" { fail corrupt("invalid analysis key") }
+    let dir = tap_dir(cache,tap)
+    let bytes = read_file("$dir/report.json")?
+    if digest(bytes) != reference.s("reportHash") { fail corrupt("analysis report digest differs") }
+    let doc = parse_bytes(bytes)?
+    let report = root(doc)
+    let measures = report.s("measurementsJson")
+    if report.s("schemaVersion") != "4" || report.s("tapAlgorithmVersion") != "routed-boundary-report-v4" ||
+        report.s("renderHash") != hash || report.s("tapHash") != tap || report.s("engineProfileHash") != cache.profile_hash ||
+        report.s("measurementsHash") != reference.s("measurementsHash") || digest(measures) != reference.s("measurementsHash") ||
+        canonical(report.field("address")) != canonical(reference.field("address")) || report.field("sampleRate").uint() != q.rate ||
+        report.field("range").field("startFrame").uint() != q.origin || report.field("range").field("endFrame").uint() != q.origin + q.frames {
+        fail corrupt("invalid analysis tap identity")
+    }
+    let record = Record { name:reference.field("address").s("id"),reference:canonical(reference),measurements:measures }
+    if q.metrics { return record }
+    let key = if q.phase { "phaseSpectrum" } else { "contributorSpectrum" }
+    let spec = report.field(key)
+    let windows = q.frames.saturating_sub(FFT_HOP) / FFT_HOP
+    if spec.field("firstBin").uint() != q.first || spec.field("binCount").uint() != q.count ||
+        spec.field("fftSize").uint() != FFT_SIZE || spec.field("hopFrames").uint() != FFT_HOP ||
+        spec.field("windows").uint() != windows { fail corrupt("analysis grid geometry differs") }
+    if spec.s("status") != "ok" { record.limited = true; return record }
+    let file = if q.phase { "phase-spectrum" } else { "contributor-spectrum" }
+    record.bytes = checked_payload(dir,spec,file)?
+    let expected = q.count * windows * (if q.phase { 32 } else { 8 })
+    if record.bytes.len() != expected { fail corrupt("invalid analysis grid size") }
+    for i in 0..(expected / 8) {
+        let v = std.f64.from_bits(std.bytes.load_u64_le(record.bytes,i * 8))
+        if !v.is_finite() || (!q.phase && v < 0.0) { fail corrupt("invalid spectral value") }
+    }
+    record
+}
+
+priv fn select_references(q: Query, o: J, refs: J, mut selected: Vec<u64>) -> str {
+    let requested: Vec<str> = []
+    let available: Vec<u64> = []
+    let boundary = false
+    for i in 0..refs.len() {
+        let a = refs.at(i).field("address")
+        if a.s("summingPoint") == "" {
+            if a.s("id") == o.s("summingPoint") { boundary = true }
+            continue
+        }
+        available.push(i)
+        if q.cmd == "contributors" && a.s("summingPoint") == o.s("summingPoint") { selected.push(i) }
+        if q.cmd == "occupancy" { requested.push(a.s("id")) }
+    }
+    if q.cmd == "contributors" && !boundary { return missing_query("node-not-reachable",[]) }
+    if q.metrics { requested.push(o.s("node")) }
+    if q.cmd == "spectral-overlap" { requested.push(o.s("a")); requested.push(o.s("b")) }
+    if q.phase {
+        let seen: Set<str> = Set.new()
+        for pair in o.field("pairs").items() {
+            for id in pair.items() { if seen.insert(id.text()) { requested.push(id.text()) } }
+        }
+        requested.sort()
+    }
+    for name in requested {
+        let matches: Vec<str> = []
+        for i in available {
+            if refs.at(i).field("address").s("id") == name {
+                selected.push(i)
+                matches.push(refs.at(i).s("tapHash"))
+            }
+        }
+        if matches.is_empty() { return missing_query("node-not-reachable",[]) }
+        if matches.len() > 1 {
+            let details = object([("tapHashes",std.json.encode(matches))])
+            let warning = object([("code",quote("AMBIGUOUS_ANALYSIS_NODE")),("details",details),
+                ("message",quote("the node has multiple recorded routed appearances")),("node",quote(name)),("severity",quote("warning"))])
+            return missing_query("unsupported-analysis",[warning])
+        }
+    }
+    if selected.is_empty() { return missing_query("tap-not-recorded",[]) }
+    ""
+}
+
+priv fn query_manifest(cache: Cache, q: Query, p: J, o: J, hash: str, records: [Record], value: str)
+    -> str needs { std.sys.Fs } fails { EngineError } {
+    let range = object([("endFrame","${q.end}"),("startFrame","${q.start}")])
+    let fields: Vec<(str,str)> = [("analysisIdentityVersion",quote("1")),("algorithmVersion",quote("${q.method}-v1")),
+        ("engineProfileHash",quote(cache.profile_hash)),("sampleRate","${q.rate}"),("projectHash",quote(digest(canonical(p)))),
+        ("renderHash",quote(hash)),("range",range),("value",value.clone())]
+    if q.metrics {
+        fields.push(("node",quote(o.s("node"))))
+        fields.push(("tapReference",records[0].reference.clone()))
+        fields.push(("tapAlgorithmVersion",quote("routed-boundary-report-v4")))
+        if q.cmd == "dynamics" { fields.push(("envelopeAlgorithmVersion",quote("stereo-rms50ms-hop10ms-crossings-v1"))) }
+        else { fields.push(("transientAlgorithmVersion",quote("energy-flux10ms-baseline100ms-refractory50ms-v1"))) }
+    } else {
+        let refs: Vec<str> = []
+        for record in records { refs.push(record.reference.clone()) }
+        fields.push(("tapReferences",array(refs)))
+        if q.phase {
+            fields.push(("phaseAlgorithmVersion",quote("stereo-periodic-hann4096-hop2048-f64-complex-grid-v1")))
+            fields.push(("pairs",canonical(o.field("pairs"))))
+        } else { fields.push(("contributorAlgorithmVersion",quote("stereo-periodic-hann4096-hop2048-f64-power-grid-v1"))) }
+        if q.cmd == "contributors" {
+            fields.push(("summingPoint",quote(o.s("summingPoint"))))
+            fields.push(("band",canonical(o.field("band"))))
+        } else {
+            fields.push(("bands",band_limits()))
+            if q.cmd == "spectral-overlap" { fields.push(("nodes",array([quote(o.s("a")),quote(o.s("b"))]))) }
+        }
+    }
+    let identity = sorted_object(fields)
+    let key = digest(identity)
+    let body = object([("identity",identity),("method",quote(q.method)),("queryHash",quote(key)),("schemaVersion",quote("1"))])
+    let path = "${cache.root}/analysis/${hex_hash(key)}.manifest.json"
+    mkdir("${cache.root}/analysis")?
+    publish(path,"$body\n")?
+    object([("analysisManifestPath",quote(path)),("status",quote("ok")),("value",value.clone())])
+}
+
+priv fn analysis_query(c: Command, p: J, o: J) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Libm } fails { EngineError } {
+    let _ = c.dir("--project-root")?
+    let root_dir = c.dir("--artifact-root")?
+    let hash = c.arg("--render-hash")?
+    if !valid_hash(hash) { fail query_bad("invalid render hash") }
+    query_options(c.cmd,o)?
+    if source_kind(p) != "arrangement" || (c.cmd == "contributors" && !o.field("method").empty() && o.s("method") != query_method(c.cmd)) {
+        return missing_query("unsupported-analysis",[])
+    }
+    let cache = cache_at(root_dir,engine_profile(build_digest()?),false)
+    let dir = "${cache.dir}/renders/${hex_hash(hash)}"
+    if !exists(dir) { return missing_query("tap-not-recorded",[]) }
+    let doc = read_doc("$dir/manifest.json") catch { _ => {
+        cache.corrupt(dir,"render:$hash","invalid render manifest")?
+        return missing_query("tap-not-recorded",cache.warnings)
+    } }
+    let m = root(doc)
+    if m.s("projectHash") != digest(canonical(p)) { fail error("ANALYSIS_PROJECT_MISMATCH","render belongs to a different project") }
+    if m.s("schemaVersion") != "1.9" || m.s("renderHash") != hash || digest(canonical(m.field("engineProfile"))) != cache.profile_hash {
+        cache.corrupt(dir,"render:$hash","invalid render identity")?
+        return missing_query("tap-not-recorded",cache.warnings)
+    }
+    let refs = m.field("analysisTaps")
+    if (m.s("intent") != "analysis" && m.s("intent") != "inspection") || refs.len() == 0 { return missing_query("tap-not-recorded",[]) }
+    let q = query_range(c.cmd,p,o,m)?
+    let selected: Vec<u64> = []
+    let reason = select_references(q,o,refs,mut selected)
+    if reason != "" { return reason }
+    let records: Vec<Record> = []
+    for i in selected {
+        let reference = refs.at(i)
+        let record = query_record(q,cache,hash,reference) catch { e => {
+            let key = reference.s("tapHash")
+            if valid_hash(key) { cache.corrupt(tap_dir(cache,key),"analysis-tap:$key",e.message)? }
+            return missing_query("tap-not-recorded",cache.warnings)
+        } }
+        if record.limited { return missing_query("unsupported-analysis",[]) }
+        records.push(record)
+    }
+    if !q.metrics && q.w0 >= q.w1 { return missing_query("insufficient-data",[]) }
+    let value = query_values(q,o,records)?
+    if value == "[]" { return missing_query("insufficient-data",[]) }
+    query_manifest(cache,q,p,o,hash,records,value)?
+}

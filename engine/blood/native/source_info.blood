@@ -1,0 +1,115 @@
+namespace audiocode
+
+priv fn read_positions(path: str, identity: str, x: Pcm, gap: u64) -> str needs { std.sys.Fs } fails { EngineError } {
+    let report = read_text(path)?
+    if report.len() > 1048576 { fail corrupt("source slice report exceeds 1 MiB") }
+    let doc = parse_bytes(report)?
+    let v = root(doc)
+    let list = v.field("positions")
+    if !list.array() || list.len() > 4096 || canonical(v.field("identity")) != identity ||
+        digest(canonical(list)) != v.s("resultHash") { fail corrupt("invalid source slice identity or checksum") }
+    let last = std.u64.MAX
+    for pos in list.items() {
+        let frame = pos.uint()
+        if !pos.number() || frame.to_f64() != pos.num() || frame >= x.frames() ||
+            (last != std.u64.MAX && (frame <= last || frame - last < gap)) { fail corrupt("invalid source slice extent") }
+        if x.rate >= 100 {
+            let k = (frame * 100 + x.rate - 1) / x.rate
+            if k * x.rate / 100 != frame || (k + 1) * x.rate / 100 > x.frames() { fail corrupt("invalid transient boundary") }
+        }
+        last = frame
+    }
+    canonical(list)
+}
+priv fn cached_positions(x: Pcm, sensitivity: f64, gap: u64, hash: str, identity: str, mut cache: Cache)
+    -> (str,bool) needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    let key = "source-query:$hash"
+    let dir = "${cache.dir}/source-queries/${hex_hash(hash)}"
+    let path = "$dir/report.json"
+    if exists(dir) {
+        let prior = try { read_positions(path,identity,x,gap)? }
+        match move prior {
+            .Ok(positions) => { cache.record(key,true); return (positions,true) },
+            .Err(e) => cache.corrupt(dir,key,e.message)?,
+        }
+    }
+    cache.record(key,false)
+    let starts = onsets(x,sensitivity,gap)
+    if starts.len() > 4096 { fail limit("source slicing exceeds 4096 positions") }
+    let positions = std.json.encode(starts)
+    let report = object([("identity",identity.clone()),("positions",positions.clone()),("resultHash",quote(digest(positions)))])
+    mkdir(dir)?
+    publish(path,report)?
+    (positions,false)
+}
+priv fn source_slices(c: Command, x: Pcm, hash: str, mut cache: Cache, mut fields: Vec<(str,str)>)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let options = read_file(c.arg("--options")?)?
+    if options.len() > 4096 { fail query_bad("slice options exceed 4096 bytes") }
+    let doc = parse_bytes(options) catch { _ => fail query_bad("invalid slicing options") }
+    let o = root(doc)
+    let sensitivity = o.f("sensitivity")
+    let ms = o.f("minGapMs")
+    if o.len() != 2 || !o.field("sensitivity").number() || !o.field("minGapMs").number()
+        || sensitivity < 0.0 || sensitivity > 1.0 || ms < 0.0 { fail query_bad("invalid slice sensitivity or gap") }
+    let raw = (ms / 1000.0 * x.rate.to_f64()).ceil()
+    if !raw.is_finite() || raw >= std.u64.MAX.to_f64() { fail limit("source transient gap exceeds addressable frames") }
+    let gap = raw.to_u64()
+    let identity = object([("channels","${x.channels}"),("contentHash",quote(hash)),("frames","${x.frames()}"),
+        ("minGapFrames","$gap"),("sampleRate","${x.rate}"),("sensitivity",num(sensitivity)),("version",quote("source-slices-v1"))])
+    let key = digest(identity)
+    let locks = "${cache.dir}/locks"
+    mkdir(locks)?
+    let guard = std.os.lock_file_blocking("$locks/source-queries-${hex_hash(key)}.lock") catch {
+        _ => fail error("IO_ERROR","cannot lock source query")
+    }
+    let result = try { cached_positions(x,sensitivity,gap,key,identity,mut cache)? }
+    std.os.close_quiet(move guard)
+    let (positions,cached) = match move result { .Ok(value) => value, .Err(e) => fail e }
+    fields.push(("version",quote("source-slices-v1")))
+    fields.push(("sampleRate","${x.rate}"))
+    fields.push(("contentHash",quote(hash)))
+    fields.push(("queryHash",quote(key)))
+    fields.push(("cached",std.json.encode(cached)))
+    fields.push(("positions",positions))
+}
+
+priv fn source_info(c: Command, p: J) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let _ = c.dir("--project-root")?
+    let root_dir = c.dir("--artifact-root")?
+    let doc = read_doc(c.arg("--source-ir")?)?
+    let source = root(doc)
+    validate_project(source)?
+    let slices = c.cmd == "source-slices"
+    let mode = c.args.get("--read-only") ?? "false"
+    if mode != "true" && mode != "false" { fail error("INVALID_COMMAND","--read-only requires true or false") }
+    let cache = cache_at(root_dir,engine_profile(build_digest()?),!slices && mode == "true")
+    let bank = Bank {}
+    let graph = source.field("dspGraphs").field("main")
+    let node = graph.field("nodes").field(graph.s("root"))
+    let spec = node.field("parameters")
+    if source_kind(source) == "buffer" && source.field("standalone").field("durationSeconds").empty() {
+        check(node.s("type") == "sample-player","source root is not a buffer")?
+        prepare_buffer(source,spec,48000,true,mut bank,mut cache)?
+    } else if source_kind(source) == "materialization" && !slices && !cache.readonly {
+        check(node.s("type") == "materialization-player","source root is not a materialization")?
+        prepare_frozen(source,spec,48000,0,mut bank,mut cache)?
+    } else { fail error("UNSUPPORTED_SOURCE","expected a complete buffer or materialization") }
+    let x = bank.samples[0]
+    let hash = digest(x.planar())
+    let fields: Vec<(str,str)> = [
+        ("engineProfile",cache.profile.clone()),("frames","${x.frames()}"),
+        ("projectHash",quote(digest(canonical(p)))),("sourceProjectHash",quote(digest(canonical(source)))),
+    ]
+    if slices {
+        source_slices(c,x,hash,mut cache,mut fields)?
+    } else {
+        let value = object([("channels","${x.channels}"),("contentHash",quote(hash)),
+            ("duration",unit("ms",x.frames().to_f64() / x.rate.to_f64() * 1000.0)),("sampleRate",unit("hz",x.rate.to_f64()))])
+        fields.push(("value",value))
+        fields.push(("version",quote("source-info-v1")))
+    }
+    fields.push(("cache",cache.report()))
+    fields.push(("diagnostics",array(cache.warnings)))
+    sorted_object(fields)
+}

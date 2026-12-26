@@ -1,0 +1,105 @@
+namespace audiocode
+
+// BS.1770 K weighting. Preserve the normalized numerator of the second
+// section used by the standard, including when coefficients change with rate.
+priv fn k_weight(rate: f64) -> (Biquad,Biquad) needs { Libm } {
+    let q = 0.7071752369554196
+    let k = Libm.tan(std.f64.PI * 1681.974450955533 / rate)
+    let vh = Libm.pow(10.0,3.999843853973347 / 20.0)
+    let vb = Libm.pow(vh,0.4996667741545416)
+    let shelf = normalize_filter(vh + vb * k / q + k * k,2.0 * (k * k - vh),vh - vb * k / q + k * k,
+        1.0 + k / q + k * k,2.0 * (k * k - 1.0),1.0 - k / q + k * k)
+    q = 0.5003270373238773
+    k = Libm.tan(std.f64.PI * 38.13547087602444 / rate)
+    let d = 1.0 + k / q + k * k
+    (shelf,Biquad { b0:1.0,b1:-2.0,b2:1.0,a1:2.0 * (k * k - 1.0) / d,a2:(1.0 - k / q + k * k) / d })
+}
+priv fn lufs(power: f64) -> f64 needs { Libm } {
+    if power > 0.0 { -0.691 + 10.0 * Libm.log10(power) } else { -std.f64.INFINITY }
+}
+priv fn lufs_series(values: [f64], ms: f64) -> str {
+    let encoded: Vec<str> = []
+    for value in values { encoded.push(if value.is_finite() { unit("lufs",value) } else { "null" }) }
+    series(array(encoded),100.0,ms)
+}
+priv fn integrated(powers: [f64], values: [f64], silent: bool) -> str needs { Libm } {
+    if silent { return unavailable("silence") }
+    if powers.len() == 0 { return unavailable("insufficient-duration") }
+    let gate = -70.0
+    let result = 0.0
+    for pass in 0u64..2 {
+        let total = 0.0
+        let n: u64 = 0
+        for i in 0..powers.len() {
+            if values[i] > gate { total += powers[i]; n += 1 }
+        }
+        if n == 0 { return unavailable("silence") }
+        result = lufs(total / n.to_f64())
+        gate = result - 10.0
+    }
+    metric(unit("lufs",result))
+}
+priv fn loudness_range(short: [f64], silent: bool) -> str needs { Libm } {
+    if silent { return unavailable("silence") }
+    if short.len() == 0 { return unavailable("insufficient-duration") }
+    let total = 0.0
+    let n: u64 = 0
+    for l in short {
+        if l >= -70.0 { total += Libm.pow(10.0,l / 10.0); n += 1 }
+    }
+    if n == 0 { return unavailable("silence") }
+    let gate = std.num.max(-70.0,10.0 * Libm.log10(total / n.to_f64()) - 20.0)
+    let gated: Vec<f64> = []
+    for l in short { if l >= gate { gated.push(l) } }
+    if gated.len() < 2 { return unavailable("zero-variance") }
+    gated.sort_by(|x: f64,y: f64| -> std.Ordering {
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    })
+    let last = gated.len() - 1
+    let span = gated[(last * 95 + 50) / 100] - gated[(last * 10 + 50) / 100]
+    if span <= 1.0e-12 { return unavailable("zero-variance") }
+    metric(unit("lu",span))
+}
+priv fn loudness(x: Pcm, silent: bool) -> str needs { Libm } {
+    let (a,b) = k_weight(x.rate.to_f64())
+    let l1 = FilterMemory {}
+    let l2 = FilterMemory {}
+    let r1 = FilterMemory {}
+    let r2 = FilterMemory {}
+    let n = x.rate * 3
+    let m = x.rate * 4 / 10
+    let hop = x.rate / 10
+    let short: Vec<f64> = []
+    let momentary: Vec<f64> = []
+    let powers: Vec<f64> = []
+    if x.frames() >= m {
+        let energy = Vec.filled<f64>(n,0.0)
+        let total = 0.0
+        let recent = 0.0
+        let next = m
+        let next_long = n
+        for i in 0..x.frames() {
+            let at = i % n
+            total -= energy[at]
+            if i >= m { recent -= energy[(i - m) % n] }
+            let l = b.apply(a.apply(x.left[i].to_f64(),mut l1),mut l2)
+            let r = b.apply(a.apply(x.right[i].to_f64(),mut r1),mut r2)
+            let power = l * l + r * r
+            energy[at] = power
+            total += power
+            recent += power
+            if i + 1 == next {
+                let v = recent / m.to_f64()
+                powers.push(v)
+                momentary.push(lufs(v))
+                next += hop
+            }
+            if i + 1 == next_long {
+                short.push(lufs(total / n.to_f64()))
+                next_long += hop
+            }
+        }
+    }
+    object([("integrated",integrated(powers,momentary,silent)),("momentary",lufs_series(momentary,400.0)),
+        ("range",loudness_range(short,silent)),("shortTerm",lufs_series(short,3000.0))])
+}

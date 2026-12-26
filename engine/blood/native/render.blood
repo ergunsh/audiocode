@@ -61,6 +61,12 @@ priv fn verify_render(p: J, r: Request, profile: str, hash: str, path: str) -> R
     let data = read_file("$path/native.pcm")?
     let x = decode_planar(data, r.rate, r.stop() - r.start)?
     let result = finish_audio(p, r, hash, x)?
+    if r.analysis() {
+        let doc = parse_bytes(expected)?
+        let refs = root(doc).field("analysisTaps")
+        check(refs.len() == r.addresses.len(),"cached tap count differs")?
+        result.tap_refs = canonical(refs)
+    }
     let actual = manifest(p, r, profile, result)
     if expected != "$actual\n" { fail error("CACHE_CORRUPT", "render manifest or native PCM differs") }
     result
@@ -102,17 +108,27 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Ban
         let cached = try { verify_render(p, r, cache.profile, hash, dir)? }
         match move cached {
             .Ok(result) => {
-                cache.record(key, true)
-                if cache.readonly { return estimate(p, r, cache, true, 0)? }
-                return commit_render(p, r, mut cache, mut result, dir, true, started)?
+                if restore_taps(r,mut result,mut cache)? {
+                    cache.record(key,true)
+                    if cache.readonly { return estimate(p,r,cache,true,r.addresses.len())? }
+                    return commit_render(p,r,mut cache,mut result,dir,true,started)?
+                }
             },
             .Err(e) => cache.corrupt(dir, key, e.message)?,
         }
     }
     cache.record(key, false)
-    if cache.readonly { return estimate(p, r, cache, false, 0)? }
-    let out = render_source(p, r, bank, mut source)?
+    if cache.readonly {
+        for i in 0..r.addresses.len() {
+            let t = tap_info(r,i,cache.profile_hash,hash)
+            cache.record(t.key,false)
+        }
+        return estimate(p,r,cache,false,r.addresses.len())?
+    }
+    let captured: Vec<Capture> = []
+    let out = render_source(p,r,bank,mut source,mut captured)?
     let result = finish_audio(p, r, hash, out)?
+    finish_taps(r,mut result,mut captured,mut cache)?
     commit_render(p, r, mut cache, mut result, dir, false, started)?
 }
 
@@ -121,7 +137,7 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
     let _ = c.dir("--project-root")?
     let artifact = c.dir("--artifact-root")?
     let r = request(p, o, c.arg("--target")?, digest(canonical(p)))?
-    let cache = cache_at(artifact, engine_profile(build_digest()?), c.cmd == "estimate")
+    let cache = cache_at(artifact, engine_profile(build_digest()?), c.cmd != "render")
     let bank = prepare_bank(p,r,mut cache)?
     prepare_clips(p,r.rate,mut bank,mut cache)?
     let duration = if source_kind(p) == "buffer" { bank.duration } else { project_duration(p, r.hz(), 0)? }
@@ -130,7 +146,13 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
     let tail = source.mix.result.tail
     resolve_tail(mut r, o.field("tail"), tail)?
     let hash = render_identity(p, r, cache.profile_hash)
-    if cache.readonly { return execute_request(p, r, mut cache, hash, bank, mut source, started)? }
+    if cache.readonly {
+        let estimate_result = execute_request(p, r, mut cache, hash, bank, mut source, started)?
+        if c.cmd == "dev-prepare" {
+            return object([("build",summarize(p,r.project_hash)), ("estimate",estimate_result)])
+        }
+        return estimate_result
+    }
     let locks = "${cache.dir}/locks"
     mkdir(locks)?
     let lock = std.os.lock_file_blocking("$locks/renders-${hex_hash(hash)}.lock") catch { _ => fail error("IO_ERROR","failed to lock render cache") }

@@ -1,0 +1,177 @@
+namespace audiocode
+
+priv fn query_series(q: Query, record: Record) -> str needs { Libm } fails { EngineError } {
+    let doc = parse_bytes(record.measurements)?
+    let m = root(doc)
+    let local_start = q.start - q.origin
+    let local_end = q.end - q.origin
+    if q.cmd == "transients" {
+        let values = m.field("transients").field("positions")
+        if !values.array() || values.len() != m.field("transients").field("count").uint() { fail corrupt("invalid transient series") }
+        let positions: Vec<str> = []
+        for pos in values.items() {
+            if pos.s("unit") != "ms" || pos.value() < 0.0 { fail corrupt("invalid transient position") }
+            let at = round_even(pos.value() * q.rate.to_f64() / 1000.0).to_u64()
+            if at >= local_start && at < local_end { positions.push(canonical(pos)) }
+        }
+        return object([("positions",array(positions))])
+    }
+    let series = m.field("envelope").field("rms")
+    let values = series.field("values")
+    let hop = q.rate / 100
+    let size = q.rate / 20
+    if !values.array() || series.f("hop") != 10.0 || series.f("window") != 50.0 || series.f("start") != 0.0 {
+        fail corrupt("invalid RMS series")
+    }
+    let first = (local_start + hop - 1) / hop
+    let selected: Vec<f64> = []
+    let changes: Vec<str> = []
+    let last: f64 = 0.0
+    for i in std.num.min(first,values.len())..values.len() {
+        if i * hop + size > local_end { break }
+        let value = values.at(i).num()
+        if value < 0.0 { fail corrupt("negative RMS sample") }
+        selected.push(value)
+        if last > 0.0 && value > 0.0 {
+            changes.push(object([("at",unit("ms",i.to_f64() * 10.0)),("delta",unit("db-gain",20.0 * Libm.log10(value / last)))]))
+        }
+        last = value
+    }
+    let rms = object([("hop",unit("ms",10.0)),("start",unit("ms",first.to_f64() * 10.0)),("values",std.json.encode(selected)),
+        ("window",unit("ms",50.0))])
+    object([("movements",array(changes)),("rms",rms)])
+}
+
+priv fn band_limits() -> str {
+    "[[20,60],[60,120],[120,250],[250,500],[500,1000],[1000,2000],[2000,4000],[4000,8000],[8000,16000],[16000,20000]]"
+}
+priv fn bin_span(q: Query, lo: f64, hi: f64) -> (u64,u64) {
+    let hz = q.rate.to_f64() / FFT_SIZE.to_f64()
+    let a = std.num.min(q.count,(lo / hz).ceil().to_u64().saturating_sub(q.first))
+    let b = if q.phase && hi == 20000.0 { q.count } else { std.num.min(q.count,(hi / hz).ceil().to_u64().saturating_sub(q.first)) }
+    (a,b)
+}
+pub fn Record.value(r: Record, i: u64) -> f64 {
+    std.f64.from_bits(std.bytes.load_u64_le(r.bytes,8 * i))
+}
+
+priv fn contributors(q: Query, o: J, records: [Record]) -> str {
+    let band = o.field("band")
+    let (a,b) = bin_span(q,band.f("low"),band.f("high"))
+    if b <= a { return "[]" }
+    let facts: Vec<Pair> = []
+    let total = 0.0
+    for record in records {
+        let bins = Vec.filled<f64>(b - a,0.0)
+        let energy = 0.0
+        for w in q.w0..q.w1 {
+            for j in a..b {
+                let v = record.value(w * q.count + j)
+                bins[j - a] += v
+                energy += v
+            }
+        }
+        let peak: u64 = 0
+        for i in 1..bins.len() { if bins[i] >= bins[peak] { peak = i } }
+        let hz = (peak + a + q.first).to_f64() * (q.rate.to_f64() / FFT_SIZE.to_f64())
+        facts.push(Pair { l:energy,r:hz })
+        total += energy
+    }
+    let result: Vec<str> = []
+    for i in 0..records.len() {
+        if facts[i].l <= 0.0 { continue }
+        result.push(object([("energyShare",unit("norm",facts[i].l / total)),("method",quote(q.method)),
+            ("node",quote(records[i].name)),("peakFrequency",unit("hz",facts[i].r))]))
+    }
+    array(result)
+}
+
+priv fn occupancy(q: Query, bands: [f64], records: [Record]) -> str needs { Libm } {
+    let nodes: Vec<(str,str)> = []
+    let order: Vec<str> = []
+    let names: Vec<str> = []
+    for i in 0..10 { names.push(hz_band(bands[i],bands[i + 1])) }
+    for record in records {
+        order.push(record.name.clone())
+        let values: Vec<str> = []
+        for i in 0..10 {
+            let (a,b) = bin_span(q,bands[i],bands[i + 1])
+            let power = 0.0
+            for w in q.w0..q.w1 {
+                for j in a..b { power += record.value(w * q.count + j) }
+            }
+            let mean = power / (q.w1 - q.w0).to_f64()
+            values.push(if mean > 0.0 { metric(unit("dbfs",10.0 * Libm.log10(mean))) } else { unavailable("silence") })
+        }
+        nodes.push((record.name.clone(),array(values)))
+    }
+    object([("bands",array(names)),("nodeOrder",std.json.encode(order)),("nodes",sorted_object(nodes))])
+}
+
+priv fn overlap(q: Query, bands: [f64], x: Record, y: Record) -> str {
+    let values: Vec<str> = []
+    for i in 0..10 {
+        let (a,b) = bin_span(q,bands[i],bands[i + 1])
+        let p = 0.0
+        let t = 0.0
+        let lo = 0.0
+        let hi = 0.0
+        for w in q.w0..q.w1 {
+            for k in a..b {
+                let v = x.value(w * q.count + k)
+                let u = y.value(w * q.count + k)
+                p += v
+                t += u
+                lo += std.num.min(v,u)
+                hi += std.num.max(v,u)
+            }
+        }
+        if hi <= 0.0 { continue }
+        let name = if p > t { quote(x.name) } else if t > p { quote(y.name) } else { "null" }
+        let fields: Vec<(str,str)> = [("band",hz_band(bands[i],bands[i + 1]))]
+        if name != "null" { fields.push(("dominant",name)) }
+        fields.push(("overlap",unit("norm",std.num.clamp(lo / hi,0.0,1.0))))
+        values.push(object(fields))
+    }
+    array(values)
+}
+
+priv fn phase_bands(q: Query, bands: [f64], x: Record, y: Record, mut values: Vec<str>) needs { Libm } {
+    for i in 0..10 {
+        let (a,b) = bin_span(q,bands[i],bands[i + 1])
+        let p = 0.0
+        let t = 0.0
+        let cross = 0.0
+        for w in q.w0..q.w1 {
+            for k in a..b {
+                for c in 0..2 {
+                    let j = (w * q.count + k) * 4 + c * 2
+                    let v = Complex { re:x.value(j),im:x.value(j + 1) }
+                    let u = Complex { re:y.value(j),im:y.value(j + 1) }
+                    p += v.power()
+                    t += u.power()
+                    cross += v.re * u.re + v.im * u.im
+                }
+            }
+        }
+        let value = if p > 0.0 && t > 0.0 { metric(num(std.num.clamp(cross / Libm.sqrt(p * t),-1.0,1.0))) }
+            else { unavailable("silence") }
+        values.push(object([("band",hz_band(bands[i],bands[i + 1])),("correlation",value),("pair",array([quote(x.name),quote(y.name)]))]))
+    }
+}
+priv fn query_values(q: Query, o: J, records: [Record]) -> str needs { Libm } fails { EngineError } {
+    let bands: [f64;11] = [20.0,60.0,120.0,250.0,500.0,1000.0,2000.0,4000.0,8000.0,16000.0,20000.0]
+    if q.metrics { return query_series(q,records[0])? }
+    if q.cmd == "contributors" { return contributors(q,o,records) }
+    if q.cmd == "occupancy" { return occupancy(q,bands,records) }
+    if q.cmd == "spectral-overlap" { return overlap(q,bands,records[0],records[1]) }
+    let slots: Map<str,u64> = Map.new()
+    for i in 0..records.len() { slots.insert(records[i].name.clone(),i) }
+    let values: Vec<str> = []
+    for pair in o.field("pairs").items() {
+        let x = slots.get(pair.at(0).text()) ?? 0
+        let y = slots.get(pair.at(1).text()) ?? 0
+        phase_bands(q,bands,records[x],records[y],mut values)
+    }
+    array(values)
+}

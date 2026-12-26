@@ -126,9 +126,10 @@ priv fn route_layer(mix: Mixer, mut tracks: Bank, key: str, index: u64, release:
     tracks.samples[slot].excerpt(0,tracks.samples[slot].frames())
 }
 
-priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks: Bank, frames: u64)
+priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks: Bank, frames: u64, mut captured: Vec<Capture>)
     -> Pcm needs { Libm } fails { EngineError } {
     let ctx = Binding { rate:r.hz(), seed:r.seed }
+    let inspect = r.analysis() && source_kind(p) == "arrangement"
     for index in 0..mix.steps.len() {
         let id = mix.steps[index].id.clone()
         let bus = p.field("buses").field(id)
@@ -145,6 +146,7 @@ priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks
                 send_level(mut layer,bus.field("inputs").at(step.sends[i]).field("levelDb"),ctx,t.latency)?
             }
             delay_pcm(mut layer,step.before.latency - t.latency)
+            if inspect { capture(mut captured,r,layer,step.before.latency,true)? }
             if i == 0 { output = move layer } else { output.add(0,layer,0,frames) }
         }
         if output.frames() != frames { fail invalid("empty bus input") }
@@ -163,10 +165,14 @@ priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks
         width(mut output,bus.field("width"),ctx,step.output.latency)?
         if mix.last.lookup("pre:$id") is .Some(_) { let _ = tracks.store("pre:$id",output.excerpt(0,frames)) }
         fader(mut output,bus,r.seed,0,step.output.latency)?
+        if inspect && (r.target == master_id(p) || index + 1 < mix.steps.len()) {
+            capture(mut captured,r,output,step.output.latency,false)?
+        }
         let _ = tracks.store("post:$id",move output)
     }
     let out = tracks.take(mix.target)?
     if r.target == master_id(p) {
+        if inspect { capture(mut captured,r,out,mix.steps[mix.steps.len() - 1].output.latency,true)? }
         let chain = p.field("masters").field(r.target).field("chain")
         let _ = process_chain(p,chain,ctx,clock,r.frames,mix.steps[mix.steps.len() - 1].output,mut out)?
     }

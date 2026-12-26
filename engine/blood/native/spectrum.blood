@@ -1,0 +1,164 @@
+namespace audiocode
+
+pub const FFT_SIZE: u64 = 4096
+pub const FFT_HOP: u64 = 2048
+
+@derive(Copy)
+pub struct Complex { re: f64 = 0.0, im: f64 = 0.0 }
+pub fn Complex.power(c: Complex) -> f64 { c.re * c.re + c.im * c.im }
+pub fn Complex.product(a: Complex, b: Complex) -> Complex {
+    Complex { re:a.re * b.re - a.im * b.im, im:a.re * b.im + a.im * b.re }
+}
+pub struct Fft {
+    table: Vec<Complex>, order: Vec<u64>, window: Vec<f64>, energy: f64 = 0.0,
+}
+
+priv fn fft_plan() -> Fft needs { Libm } {
+    let fft = Fft { table:Vec.filled<Complex>(FFT_SIZE,Complex {}), order:[], window:[] }
+    let n: u64 = 2
+    while n <= FFT_SIZE {
+        let angle = -std.f64.TAU / n.to_f64()
+        let step = Complex { re:Libm.cos(angle),im:Libm.sin(angle) }
+        let z = Complex { re:1.0 }
+        for i in (n / 2)..n {
+            fft.table[i] = z
+            z = z.product(step)
+        }
+        n *= 2
+    }
+    let j: u64 = 0
+    for i in 0..FFT_SIZE {
+        let w = 0.5 - 0.5 * Libm.cos(std.f64.TAU * i.to_f64() / FFT_SIZE.to_f64())
+        fft.window.push(w)
+        fft.energy += w * w
+        fft.order.push(j)
+        let bit = FFT_SIZE / 2
+        while j & bit != 0 { j ^= bit; bit >>= 1 }
+        j ^= bit
+    }
+    fft
+}
+
+pub fn Fft.transform(fft: Fft, src: [f32], mut work: [Complex]) {
+    // Fold bit reversal into the window multiply to avoid a second pass.
+    for i in 0..FFT_SIZE { work[fft.order[i]] = Complex { re:src[i].to_f64() * fft.window[i] } }
+    let half: u64 = 1
+    while half < FFT_SIZE {
+        let block: u64 = 0
+        while block < FFT_SIZE {
+            for j in 0..half {
+                let i = block + j
+                let even = work[i]
+                let odd = work[i + half].product(fft.table[half + j])
+                work[i] = Complex { re:even.re + odd.re, im:even.im + odd.im }
+                work[i + half] = Complex { re:even.re - odd.re, im:even.im - odd.im }
+            }
+            block += half * 2
+        }
+        half *= 2
+    }
+}
+pub struct Spectra {
+    first: u64, count: u64, windows: u64, aggregate: Vec<f64>, hz: f64, limited: bool,
+    powers: Vec<u8> = [], phases: Vec<u8> = [],
+}
+priv fn spectra(x: Pcm, payloads: bool) -> Spectra needs { Libm } {
+    let hz = x.rate.to_f64() / FFT_SIZE.to_f64()
+    let first = (20.0 / hz).ceil().to_u64()
+    let last = std.num.min(FFT_SIZE / 2,(20000.0 / hz).floor().to_u64())
+    let count = last.saturating_sub(first) + 1
+    let windows = if x.frames() < FFT_SIZE { 0 } else { (x.frames() - FFT_SIZE) / FFT_HOP + 1 }
+    let bytes = windows * count * 8
+    let limited = bytes > 16777216
+    let result = Spectra { first,count,windows,hz,limited,aggregate:Vec.filled<f64>(count,0.0) }
+    if windows == 0 { return result }
+    let save = payloads && !limited
+    let pow = std.bytes.Bytes.with_capacity(if save { bytes } else { 0 })
+    let phase = std.bytes.Bytes.with_capacity(if save { bytes * 4 } else { 0 })
+    let fft = fft_plan()
+    let l = Vec.filled<Complex>(FFT_SIZE,Complex {})
+    let r = Vec.filled<Complex>(FFT_SIZE,Complex {})
+    let norm = FFT_SIZE.to_f64() * fft.energy * 2.0
+    for i in 0..windows {
+        let at = i * FFT_HOP
+        fft.transform(x.left[at..(at + FFT_SIZE)],mut l)
+        fft.transform(x.right[at..(at + FFT_SIZE)],mut r)
+        for k in 0..count {
+            let j = first + k
+            let factor = if j == 0 || j == FFT_SIZE / 2 { 1.0 } else { 2.0 }
+            let a = factor * l[j].power() / norm
+            let b = factor * r[j].power() / norm
+            result.aggregate[k] += a
+            result.aggregate[k] += b
+            if save {
+                pow.push_u64_le((a + b).to_bits())
+                phase.push_u64_le(l[j].re.to_bits())
+                phase.push_u64_le(l[j].im.to_bits())
+                phase.push_u64_le(r[j].re.to_bits())
+                phase.push_u64_le(r[j].im.to_bits())
+            }
+        }
+    }
+    for i in 0..count { result.aggregate[i] /= windows.to_f64() }
+    result.powers = std.bytes.Bytes.into_vec(move pow)
+    result.phases = std.bytes.Bytes.into_vec(move phase)
+    result
+}
+priv fn hz_band(low: f64, high: f64) -> str {
+    object([("high",unit("hz",high)),("kind",quote("frequency-band")),("low",unit("hz",low))])
+}
+priv fn tilt_octave(points: [Pair]) -> str {
+    if points.len() < 2 { return unavailable("zero-variance") }
+    let x = 0.0
+    let y = 0.0
+    for point in points { x += point.l; y += point.r }
+    x /= points.len().to_f64()
+    y /= points.len().to_f64()
+    let cov = 0.0
+    let variance = 0.0
+    for point in points { cov += (point.l - x) * (point.r - y); variance += (point.l - x) * (point.l - x) }
+    if variance <= 0.0 { return unavailable("zero-variance") }
+    metric(unit("db-gain",cov / variance))
+}
+priv fn spectrum(s: Spectra, silent: bool) -> str needs { Libm } {
+    let edges: [f64;11] = [20.0,60.0,120.0,250.0,500.0,1000.0,2000.0,4000.0,8000.0,16000.0,20000.0]
+    let powers = Vec.filled<f64>(10,0.0)
+    let index: u64 = 0
+    let total = 0.0
+    let weighted = 0.0
+    let logarithm = 0.0
+    let zero = false
+    for i in 0..s.count {
+        let hz = (i + s.first).to_f64() * s.hz
+        let p = s.aggregate[i]
+        total += p
+        weighted += hz * p
+        if p > 0.0 { logarithm += Libm.log(p) } else { zero = true }
+        while index < 9 && hz >= edges[index + 1] { index += 1 }
+        powers[index] += p
+    }
+    let reason = if s.windows == 0 && !silent { "insufficient-duration" } else { "silence" }
+    let bands: Vec<str> = []
+    let points: Vec<Pair> = []
+    for i in 0..10 {
+        let p = powers[i]
+        let lo = edges[i]
+        let hi = edges[i + 1]
+        let energy = if p > 0.0 { metric(unit("dbfs",10.0 * Libm.log10(p))) } else { unavailable(reason) }
+        bands.push(object([("band",hz_band(lo,hi)),("energy",energy)]))
+        if p > total * 1.0e-12 {
+            points.push(Pair { l:Libm.log2(Libm.sqrt(lo * hi)),r:10.0 * Libm.log10(p / (hi - lo)) })
+        }
+    }
+    let centroid = unavailable(reason)
+    let flatness = unavailable(reason)
+    let tilt = unavailable(reason)
+    if total > 0.0 {
+        centroid = metric(unit("hz",weighted / total))
+        let n = s.count.to_f64()
+        let flat = if zero { 0.0 } else { Libm.exp(logarithm / n) / (total / n) }
+        flatness = metric(unit("norm",std.num.clamp(flat,0.0,1.0)))
+        tilt = tilt_octave(points)
+    }
+    object([("bands",array(bands)),("centroid",centroid),("flatness",flatness),("tiltPerOctave",tilt)])
+}

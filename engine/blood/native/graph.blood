@@ -229,7 +229,7 @@ priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch
                      absolute: u64, count: u64, mut out: Pcm) needs { Libm } fails { EngineError } {
     let skip = std.num.min(count, n.input_latency.saturating_sub(absolute))
     let frames = count - skip
-    let first = absolute + skip - n.input_latency
+    let first = (absolute + skip).saturating_sub(n.input_latency)
     if skip > 0 { out.clear(skip) }
     if frames == 0 { return }
     let op = n.op

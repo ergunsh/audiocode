@@ -1,0 +1,211 @@
+namespace audiocode
+
+priv fn tap_boundary(kind: str, id: str) -> str {
+    object([("id",quote(id)),("kind",quote(kind))])
+}
+priv fn tap_input(kind: str, id: str, bus: str, index: u64, tap: str) -> str {
+    let v: Vec<(str,str)> = [("id",quote(id)),("inputIndex","$index"),("kind",quote(kind)),("summingPoint",quote(bus))]
+    if tap != "" { v.push(("tap",quote(tap))) }
+    object(v)
+}
+
+priv fn plan_taps(p: J, mut r: Request, mix: Mixer) {
+    if !r.analysis() { return }
+    let master = master_id(p)
+    let route = source_kind(p) == "arrangement"
+    if route {
+        for step in mix.steps {
+            let at = step.id.clone()
+            let inputs = p.field("buses").field(at).field("inputs")
+            let i: u64 = 0
+            for v in inputs.items() {
+                let kind = v.s("kind")
+                if kind == "playable" {
+                    for id in v.field("patterns").items() {
+                        r.addresses.push(tap_input("playable-input",id.text(),at,i,""))
+                        i += 1
+                    }
+                } else {
+                    let send = kind == "send"
+                    let name = if send { v.s("source") } else { v.s(kind) }
+                    let fader = if !send { "" } else if v.field("preFader").flag() { "pre-fader" } else { "post-fader" }
+                    r.addresses.push(tap_input("$kind-input",name,at,i,fader))
+                    i += 1
+                }
+            }
+            r.addresses.push(tap_boundary("bus",at))
+        }
+        if r.target == master { r.addresses.push(tap_input("bus-input",main_bus_id(p),master,0,"")) }
+    }
+    if r.target == master { r.addresses.push(tap_boundary("master",master)) }
+    else if !route {
+        if p.field("buses").field(r.target).object() { r.addresses.push(tap_boundary("bus",r.target)) }
+        else { r.addresses.push(tap_boundary("signal",r.node)) }
+    }
+    r.taps = array(r.addresses)
+}
+
+pub struct Capture {
+    measurements: str, spectra: Spectra, direct: bool,
+}
+priv fn empty_grid() -> Spectra {
+    Spectra { first:0,count:0,windows:0,hz:0.0,limited:false,aggregate:[] }
+}
+priv fn capture(mut taps: Vec<Capture>, r: Request, audio: Pcm, shift: u64, direct: bool)
+    needs { Libm } fails { EngineError } {
+    let sliced = audio.excerpt(r.start + shift,r.stop() - r.start)
+    let levels = peak_levels(sliced)?
+    let grid = spectra(sliced,direct)
+    let measurements = measure_grid(sliced,levels,true,grid)
+    taps.push(Capture { measurements,spectra:if direct { move grid } else { empty_grid() },direct })
+}
+
+pub struct Tap {
+    hash: str, key: str, address: str, fields: Vec<(str,str)>,
+}
+priv fn tap_info(r: Request, index: u64, profile: str, render: str) -> Tap {
+    let address = r.addresses[index].clone()
+    let range = object([("endFrame","${r.stop()}"),("startFrame","${r.start}")])
+    let fields: Vec<(str,str)> = [("address",address.clone()),("engineProfileHash",quote(profile)),("range",range),
+        ("renderHash",quote(render)),("renderTargetStructuralHash",quote(r.root_hash)),("sampleRate","${r.rate}"),
+        ("tapAlgorithmVersion",quote("routed-boundary-report-v4"))]
+    fields.push(("analysisTapIdentityVersion",quote("2")))
+    fields.push(("kind",quote("routed-boundary")))
+    let hash = digest(sorted_object(fields))
+    fields[7] = ("schemaVersion",quote("4"))
+    fields[8] = ("tapHash",quote(hash))
+    Tap { hash:hash.clone(),key:"analysis-tap:$hash",address,fields }
+}
+
+priv fn grid_reference(grid: Spectra, direct: bool, phase: bool, bytes: [u8]) -> str {
+    let version = if phase { "stereo-periodic-hann4096-hop2048-f64-complex-grid-v1" }
+        else { "stereo-periodic-hann4096-hop2048-f64-power-grid-v1" }
+    let fields: Vec<(str,str)> = [("algorithmVersion",quote(version)),("binCount","${grid.count}"),
+        ("fftSize","4096"),("firstBin","${grid.first}"),("hopFrames","2048"),
+        ("payloadBytes","${bytes.len()}"),("payloadHash",quote(digest(bytes))),("windows","${grid.windows}")]
+    if phase { fields.push(("channels","2")); fields.push(("components","2")) }
+    if !direct || grid.limited {
+        fields.push(("status",quote("unavailable")))
+        fields.push(("reason",quote(if direct { "resource-limit" } else { "not-requested" })))
+    } else { fields.push(("status",quote("ok"))) }
+    sorted_object(fields)
+}
+
+pub fn Tap.reference(t: Tap, report_hash: str, measurements: str, full: bool) -> str {
+    let fields: Vec<(str,str)> = [("address",t.address.clone()),("key",quote(t.key)),
+        ("measurementsHash",quote(digest(measurements))),("reportHash",quote(report_hash)),("tapHash",quote(t.hash))]
+    if full { fields.push(("measurementsJson",quote(measurements))) }
+    sorted_object(fields)
+}
+pub fn Tap.report(t: Tap, c: Capture) -> str {
+    let fields: Vec<(str,str)> = []
+    for field in t.fields { fields.push((field.0.clone(),field.1.clone())) }
+    fields.push(("measurementsHash",quote(digest(c.measurements))))
+    fields.push(("measurementsJson",quote(c.measurements)))
+    fields.push(("contributorSpectrum",grid_reference(c.spectra,c.direct,false,c.spectra.powers)))
+    fields.push(("phaseSpectrum",grid_reference(c.spectra,c.direct,true,c.spectra.phases)))
+    "${sorted_object(fields)}\n"
+}
+
+priv fn tap_dir(cache: Cache, hash: str) -> str { "${cache.dir}/analysis-taps/${hex_hash(hash)}" }
+
+priv fn checked_payload(dir: str, descriptor: J, name: str) -> Vec<u8> needs { std.sys.Fs } fails { EngineError } {
+    let bytes = read_file("$dir/$name.f64le")?
+    if digest(bytes) != descriptor.s("payloadHash") || bytes.len() != descriptor.field("payloadBytes").uint() {
+        fail error("CACHE_CORRUPT","invalid analysis spectrum")
+    }
+    bytes
+}
+priv fn load_tap(t: Tap, reference: J, dir: str) -> str needs { std.sys.Fs } fails { EngineError } {
+    let text = read_text("$dir/report.json")?
+    let hash = digest(text)
+    if hash != reference.s("reportHash") { fail error("CACHE_CORRUPT","tap report hash differs") }
+    let doc = parse_bytes(text)?
+    let report = root(doc)
+    for pair in t.fields {
+        if canonical(report.field(pair.0)) != pair.1 { fail error("CACHE_CORRUPT","tap report identity differs") }
+    }
+    let body = report.s("measurementsJson")
+    if t.reference(hash,body,false) != canonical(reference) || report.s("measurementsHash") != digest(body) {
+        fail error("CACHE_CORRUPT","tap measurements do not match reference")
+    }
+    let _ = checked_payload(dir,report.field("contributorSpectrum"),"contributor-spectrum")?
+    let _ = checked_payload(dir,report.field("phaseSpectrum"),"phase-spectrum")?
+    body
+}
+
+priv fn save_tap(t: Tap, c: Capture, mut cache: Cache) -> (str,str) needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    let text = t.report(c)
+    let hash = digest(text)
+    let dir = tap_dir(cache,t.hash)
+    let reference = t.reference(hash,c.measurements,false)
+    let hit = false
+    if exists(dir) {
+        let doc = parse_bytes(reference)?
+        let prior = try { load_tap(t,root(doc),dir)? }
+        match move prior {
+            .Ok(_) => { hit = true },
+            .Err(e) => cache.corrupt(dir,t.key,e.message)?,
+        }
+    }
+    cache.record(t.key,hit)
+    if !hit && !cache.readonly {
+        mkdir(dir)?
+        publish("$dir/contributor-spectrum.f64le",c.spectra.powers)?
+        publish("$dir/phase-spectrum.f64le",c.spectra.phases)?
+        publish("$dir/report.json",text)?
+    }
+    (reference,t.reference(hash,c.measurements,true))
+}
+
+priv fn finish_taps(r: Request, mut result: ResultAudio, mut captured: Vec<Capture>, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    if !r.analysis() { return }
+    captured.push(Capture { measurements:result.measurements.clone(),spectra:empty_grid(),direct:false })
+    check(captured.len() == r.addresses.len(),"incomplete analysis route")?
+    let refs: Vec<str> = []
+    let full: Vec<str> = []
+    for i in 0..captured.len() {
+        let t = tap_info(r,i,cache.profile_hash,result.hash)
+        let (reference,output) = save_tap(t,captured[i],mut cache)?
+        refs.push(reference)
+        full.push(output)
+    }
+    result.tap_refs = array(refs)
+    result.taps = array(full)
+}
+
+priv fn restore_taps(r: Request, mut result: ResultAudio, mut cache: Cache) -> bool
+    needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    if !r.analysis() { return true }
+    let doc = parse_bytes(result.tap_refs)?
+    let refs = root(doc)
+    if refs.len() != r.addresses.len() { return false }
+    let full: Vec<str> = []
+    let complete = true
+    for i in 0..r.addresses.len() {
+        let t = tap_info(r,i,cache.profile_hash,result.hash)
+        let dir = tap_dir(cache,t.hash)
+        let reference = refs.at(i)
+        let prior = try { load_tap(t,reference,dir)? }
+        match move prior {
+            .Ok(body) => {
+                if i + 1 == refs.len() && body != result.measurements { return false }
+                full.push(t.reference(reference.s("reportHash"),body,true))
+                cache.record(t.key,true)
+            },
+            .Err(e) => {
+                if exists(dir) { cache.corrupt(dir,t.key,e.message)? }
+                cache.record(t.key,false)
+                if i + 1 != refs.len() { complete = false; continue }
+                if cache.readonly { continue }
+                let c = Capture { measurements:result.measurements.clone(),spectra:empty_grid(),direct:false }
+                let (repaired,output) = save_tap(t,c,mut cache)?
+                if repaired != canonical(reference) { complete = false }
+                full.push(output)
+            },
+        }
+    }
+    result.taps = array(full)
+    complete
+}

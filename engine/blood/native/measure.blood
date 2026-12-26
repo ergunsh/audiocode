@@ -81,6 +81,10 @@ priv fn peak_levels(audio: Pcm) -> Levels needs { Libm } fails { EngineError } {
 }
 
 priv fn measure(audio: Pcm, levels: Levels, full: bool) -> str needs { Libm } {
+    let grid = if full { spectra(audio,false) } else { empty_grid() }
+    measure_grid(audio,levels,full,grid)
+}
+priv fn measure_grid(audio: Pcm, levels: Levels, full: bool, grid: Spectra) -> str needs { Libm } {
     let count = audio.frames() * audio.channels
     let rms = if count == 0 { 0.0 } else { Libm.sqrt(levels.squares / count.to_f64()) }
     let crest = if rms == 0.0 { unavailable("silence") } else { metric(num(levels.peak.to_f64() / rms)) }
@@ -88,11 +92,20 @@ priv fn measure(audio: Pcm, levels: Levels, full: bool) -> str needs { Libm } {
     let peak = object([("sample",level_metric(levels.peak, "dbfs")), ("truePeak",level_metric(levels.true_peak, "dbtp"))])
     let clipping = object([("firstAt",clip), ("samples","${levels.clips}")])
     let profile = r#"{"algorithmVersions":{"crest":"2","peak":"2","true_peak":"windowed-sinc-4x-24tap-v2"},"truePeakOversample":4}"#
+    if full { profile = r#"{"algorithmVersions":{"crest":"2","envelope":"stereo-rms50ms-hop10ms-crossings-v1","loudness":"itu-r-bs.1770-4-ebu-tech-3342-v2","peak":"2","spectrum":"radix2-periodic-hann4096-hop2048-power-v2","stereo":"whole-buffer-orthonormal-ms-v2","transients":"energy-flux10ms-baseline100ms-refractory50ms-v1","true_peak":"windowed-sinc-4x-24tap-v2"},"loudnessRangeStandard":"EBU-Tech-3342","loudnessStandard":"ITU-R-BS.1770-4","truePeakOversample":4}"# }
     let fields: Vec<(str,str)> = [
         ("clipping",clipping), ("crestFactor",crest), ("detail",quote(if full { "full" } else { "basic" })),
         ("peak",peak), ("profile",profile),
     ]
-    object(fields)
+    if full {
+        let silent = levels.peak == 0.0
+        fields.push(("envelope",envelope_metrics(audio)))
+        fields.push(("loudness",loudness(audio,silent)))
+        fields.push(("spectrum",spectrum(grid,silent)))
+        fields.push(("stereo",stereo_metrics(audio)))
+        fields.push(("transients",transients(audio)))
+    }
+    sorted_object(fields)
 }
 
 test "true peak accounts for short edges, silent and clipped channels" {
