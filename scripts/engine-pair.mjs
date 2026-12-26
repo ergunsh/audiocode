@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { localEngineFile } from '../packages/sdk/src/engine-backend.ts';
+
+export const sha256 = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+
+// Copy the independently built executables before comparing them. This also
+// prevents a concurrent developer rebuild from changing a running benchmark.
+export function enginePair(directory) {
+  const target = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target');
+  const build = backend => {
+    const flags = backend === 'rust' ? ['--locked', '--bin', 'audio-engine'] : [];
+    execFileSync(process.execPath, ['scripts/engine.mjs', 'build', '--backend=' + backend, ...flags], { stdio: 'inherit' });
+    const bin = join(directory, backend);
+    copyFileSync(join(target, localEngineFile(backend)), bin);
+    return { bin, sha256: sha256(readFileSync(bin)) };
+  };
+  const rust = build('rust');
+  const blood = build('blood');
+  assert.notEqual(rust.sha256, blood.sha256, 'Expected independent executables');
+  return { rust, blood };
+}
+
+export function verifyArtifacts(result, backend) {
+  const manifest = JSON.parse(readFileSync(result.manifestPath, 'utf8'));
+  assert.equal(Boolean(manifest.engineProfile.bloodToolchain), backend === 'blood', 'Unexpected renderer');
+  assert.equal(result.renderHash, manifest.renderHash);
+  assert.equal(result.encodedFileHash, sha256(readFileSync(result.path)), 'WAV digest mismatch');
+  assert.equal(result.encodedFileHash, manifest.output.encodedFileHash);
+  assert.equal(result.nativePcmHash, manifest.output.nativePcmHash);
+  assert.deepEqual(result.measurements, manifest.measurements);
+  assert.equal('executionAudit' in manifest, false, 'Audit leaked into cache');
+  return manifest;
+}

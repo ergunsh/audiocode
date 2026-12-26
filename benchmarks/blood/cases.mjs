@@ -1,11 +1,11 @@
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {encodeWav} from '../../scripts/production-capture.mjs';
-import {compileProjectIr} from '../../dist-tests/packages/sdk/src/ir.js';
+import {compileProjectIr} from '../../dist/ir.js';
 import {
   bipolar, convolve, dB, dc, delay, env, hz, lfo, mix, ms, noise, norm, pan,
   q, sample, saw, sec, sine, square, standalone, svf12, tri,
-} from '../../dist-tests/packages/sdk/src/index.js';
+} from '../../dist/index.js';
 
 const fixture = name => readFileSync(`engine/tests/fixtures/${name}.ir.json`, 'utf8');
 const graph = (source, seconds = 2, lock) =>
@@ -43,7 +43,7 @@ export function routingCases() {
 }
 
 // Synthetic signals exercise the production graph dispatcher, including
-// parameter evaluation, state and FFI. These are not isolated kernel times.
+// parameter evaluation and state. These are not isolated kernel times.
 export function cases(directory, importImpulse) {
   const impulse = join(directory, 'impulse.wav');
   const taps = Array.from({length: 128}, (_, i) => (i % 2 ? -1 : 1) / (i + 1));
@@ -71,7 +71,6 @@ export function cases(directory, importImpulse) {
     {name: 'range', ir: generated, options: {range: sec(2.15, 2.45)}},
     {name: 'export', ir: generated, hit: true,
       options: {quality: 'final', intent: 'export', encoding: 'wav-pcm24'}},
-    // Instrument voices still run in Rust. This is a control for host variability.
     {name: 'voices', ir: fixture('playable-chord')},
   ];
 }

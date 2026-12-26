@@ -38,7 +38,7 @@ td:last-child{font-size:13px}
 </style>
 <header>AUDIOCODE / NATIVE RENDER BENCHMARK</header>
 <h1>Rust vs Blood</h1>
-<p>Negative changes favor the engine with Blood DSP. Each dot shows the median paired change. Lines show confidence intervals of at least 95%.</p>
+<p>Negative changes favor Blood. Each dot shows the median paired change. Lines show confidence intervals of at least 95%.</p>
 <nav><label>Run<select id="runs"></select></label><label>Metric<select id="metrics"></select></label></nav>
 <p id="counts" aria-live="polite"></p>
 <section><table>
@@ -55,7 +55,7 @@ function mount(data) {
   const metrics = find('#metrics');
   data.forEach((item, index) => runs.add(new Option(item.label, index)));
   const names = {
-    elapsedMs: 'CLI elapsed time', dspMs: 'DSP elapsed time', dspCpuMs: 'DSP CPU time',
+    elapsedMs: 'Elapsed time', dspMs: 'DSP elapsed time', dspCpuMs: 'DSP CPU time',
     processCpuMs: 'Process CPU time', commandSetupMs: 'Command setup',
     planningAndCacheMs: 'Planning and cache', measurementAndEncodingMs: 'Measurement and encoding',
     publicationMs: 'Publication', peakRssBytes: 'Peak resident memory',

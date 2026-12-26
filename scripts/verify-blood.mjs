@@ -1,18 +1,121 @@
-import {execFileSync} from 'node:child_process';
-import {deepStrictEqual, ok} from 'node:assert/strict';
+// Differential release gate. Deliberately invoke the binaries in separate
+// artifact trees so one engine can never satisfy a query from the other's cache.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { scratchDirectory } from '../verification/support/workspace.mjs';
+import { enginePair, sha256, verifyArtifacts } from './engine-pair.mjs';
 
-function vectors(features) {
-  const output = execFileSync('cargo', [
-    'test', '--locked', '--offline', '--manifest-path', 'engine/Cargo.toml',
-    '--lib', ...features, 'dsp::kernel_tests::graph_kernel_vectors',
-    '--', '--exact', '--nocapture',
-  ], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']});
-  const rows = output.split(/\r?\n/).filter(line => line.startsWith('kernel '));
-  ok(rows.length > 0, 'No graph processor vectors ran');
-  return rows;
+const { values } = parseArgs({ options: { full: { type: 'boolean' } } });
+await using scratch = await scratchDirectory(resolve('.audio/verification/blood-'));
+const engines = enginePair(scratch.path);
+const fixturePaths = globSync('engine/tests/fixtures/*.ir.json').sort();
+assert(fixturePaths.length > 0);
+const instructions = { range: 'all', quality: 'preview', intent: 'preview', sampleRate: 48000,
+  encoding: 'wav-f32', seed: 0, tail: 'truncate' };
+const profiles = [instructions];
+const seconds = value => ({ unit: 'seconds', value });
+if (values.full) profiles.push(
+  { ...instructions, sampleRate: 44100, encoding: 'wav-pcm24', seed: 1337, tail: 'auto' },
+  { ...instructions, sampleRate: 96000, encoding: 'wav-pcm24', seed: 1337,
+    range: { kind: 'time-range', start: seconds(0.00213), end: seconds(0.069241) } },
+  { ...instructions, quality: 'final', intent: 'export', encoding: 'wav-pcm24', seed: 722, tail: 'auto' },
+  { ...instructions, quality: 'final', intent: 'analysis', seed: 20 },
+);
+function invoke(side, args) {
+  const r = spawnSync(engines[side].bin, args, { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 90000,
+    env: { ...process.env, AUDIOCODE_RENDER_CACHE_MIB: '512', AUDIOCODE_EXECUTION_AUDIT: '0' } });
+  if (r.error) throw r.error;
+  assert.equal(r.signal, null, side + ' interrupted: ' + r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(r.status, out.error ? 1 : 0, r.stderr);
+  return out;
+}
+function readCached(root, type, hash, file) {
+  assert.match(hash, /^sha256:[0-9a-f]{64}$/);
+  const paths = globSync('cache/*/*/' + type + '/' + hash.slice(7) + '/' + file, { cwd: root });
+  assert.equal(paths.length, 1, type + ' ' + hash);
+  return readFileSync(join(root, paths[0]));
+}
+function verifyTap(root, tap) {
+  const read = file => readCached(root, 'analysis-taps', tap.tapHash, file);
+  const bytes = read('report.json');
+  assert.equal(sha256(bytes), tap.reportHash);
+  assert.equal(sha256(tap.measurementsJson), tap.measurementsHash);
+  const { engineProfileHash, renderHash, tapHash, measurementsHash, measurementsJson, ...report } = JSON.parse(bytes);
+  assert.equal(tapHash, tap.tapHash);
+  assert.equal(measurementsHash, tap.measurementsHash);
+  assert.equal(measurementsJson, tap.measurementsJson);
+  assert.deepEqual(tap.address, report.address);
+  assert.equal(sha256(read('contributor-spectrum.f64le')), report.contributorSpectrum.payloadHash);
+  assert.equal(sha256(read('phase-spectrum.f64le')), report.phaseSpectrum.payloadHash);
+  return { ...report, measurements: JSON.parse(measurementsJson) };
+}
+function audio(side, root, result) {
+  const { engineProfile, renderHash, analysisTaps, ...manifest } = verifyArtifacts(result, side);
+  assert.equal(result.cached, false);
+  assert.equal(result.executionAudit, undefined);
+  assert.equal(result.nativePcmHash, sha256(readCached(root, 'renders', renderHash, 'native.pcm')));
+  assert.equal(analysisTaps.length, result.analysisTaps.length);
+  const taps = result.analysisTaps.map((tap, i) => {
+    assert.equal(tap.tapHash, analysisTaps[i].tapHash);
+    return verifyTap(root, tap);
+  });
+  return { manifest, taps, diagnostics: result.diagnostics };
 }
 
-const reference = vectors([]);
-const blood = vectors(['--features', 'blood']);
-deepStrictEqual(blood, reference, 'Blood PCM or checkpoint differs from Rust');
-console.log(`Matched ${blood.length} graph DSP cases against Rust.`);
+const totals = { projects: 0, renders: 0, taps: 0, missingAssetPairs: 0, verifiedHits: 0 };
+for (const path of fixturePaths) {
+  const ir = JSON.parse(readFileSync(path));
+  const args = ['build', '--ir', path];
+  const rust = invoke('rust', args);
+  assert(!rust.error, path);
+  assert.deepEqual(invoke('blood', args), rust, path);
+  totals.projects++;
+  for (const options of profiles) {
+    await using workspace = await scratchDirectory(join(scratch.path, 'case-'));
+    const opts = join(workspace.path, 'options.json');
+    writeFileSync(opts, JSON.stringify(options));
+    const roots = {};
+    const render = side => invoke(side, ['render', '--ir', path, '--target', ir.roots.master,
+      '--project-root', process.cwd(), '--artifact-root', roots[side], '--options', opts]);
+    for (const side of ['rust', 'blood']) mkdirSync(roots[side] = join(workspace.path, side));
+    try {
+      const expected = render('rust');
+      const actual = render('blood');
+      if (expected.error) {
+        // Some build fixtures intentionally refer to uninstalled samples.
+        assert(Object.keys(ir.assets).length > 0);
+        assert.equal(expected.error.code, 'MISSING_SAMPLE');
+        assert.equal(actual.error?.code, expected.error.code);
+        totals.missingAssetPairs++;
+        continue;
+      }
+      assert(!actual.error, JSON.stringify(actual.error));
+      assert.notEqual(expected.renderHash, actual.renderHash, 'Cache namespaces must differ');
+      const reference = audio('rust', roots.rust, expected);
+      assert.deepEqual(audio('blood', roots.blood, actual), reference);
+      totals.taps += reference.taps.length;
+      totals.renders++;
+      if (options === instructions) {
+        for (const [side, first] of [['rust', expected], ['blood', actual]]) {
+          const hit = render(side);
+          assert.equal(hit.cached, true);
+          assert.equal(hit.renderHash, first.renderHash);
+          assert.equal(hit.nativePcmHash, first.nativePcmHash);
+          assert.equal(hit.encodedFileHash, first.encodedFileHash);
+          verifyArtifacts(hit, side);
+        }
+        totals.verifiedHits++;
+      }
+    } catch (error) {
+      console.error(path, options);
+      throw error;
+    }
+  }
+}
+assert(totals.renders > 0);
+if (values.full) assert(totals.taps > 0);
+console.log(JSON.stringify({ ok: true, profiles: profiles.length, ...totals }));

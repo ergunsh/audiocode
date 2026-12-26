@@ -1,22 +1,24 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, writeFileSync} from 'node:fs';
 import {arch, availableParallelism, cpus, platform, release} from 'node:os';
 import {join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {hash} from '../../scripts/production-capture.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
+import {enginePair, verifyArtifacts} from '../../scripts/engine-pair.mjs';
+import {projectFiles, copyProject, projects, cliRequest} from './projects.mjs';
 import {cases, routingCases} from './cases.mjs';
 import {checkRender, compare} from './stats.mjs';
 import {markdown} from './report.mjs';
 import {dashboard} from './dashboard.mjs';
 
 const {values} = parseArgs({options: {
-  suite: {type: 'string', default: 'pipeline'},
+  suite: {type: 'string', default: 'e2e'}, case: {type: 'string'},
   pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
 }});
 const {suite} = values;
-assert(['pipeline', 'routing'].includes(suite), 'Use --suite pipeline or --suite routing');
+assert(['pipeline', 'routing', 'e2e'].includes(suite), 'Use --suite e2e, pipeline or routing');
 const pairs = Number(values.pairs);
 const sampleRate = Number(values.rate);
 assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0,
@@ -31,61 +33,63 @@ const base = resolve('.audio/benchmarks/blood');
 mkdirSync(base, {recursive: true});
 await using scratch = await scratchDirectory(join(base, 'build-'));
 
-// Copy each executable immediately. Cargo uses the same output path for both.
-function build(backend) {
-  const args = ['build', '--manifest-path', 'engine/Cargo.toml', '--release', '--locked',
-    '--offline', '--bin', 'audio-engine', '--message-format=json-render-diagnostics'];
-  if (backend === 'blood') args.push('--features', 'blood');
-  const artifact = command('cargo', ...args).split('\n').map(line => JSON.parse(line))
-    .find(m => m.reason === 'compiler-artifact' && m.target.name === 'audio-engine' && m.executable);
-  assert(artifact && artifact.features.includes('blood') === (backend === 'blood'), 'Unexpected Cargo feature set');
-  const bin = join(scratch.path, backend);
-  copyFileSync(artifact.executable, bin);
-  return {bin, sha256: hash(readFileSync(bin)), features: artifact.features};
-}
-
-const rust = build('rust');
-const blood = build('blood');
-assert.notEqual(rust.sha256, blood.sha256, 'Identical executables');
+const engines = enginePair(scratch.path);
+const {rust, blood} = engines;
 const metadata = {
+  comparison: 'standalone', entry: suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
   date: new Date().toISOString(), revision: command('git', 'rev-parse', 'HEAD'),
   dirty: Boolean(command('git', 'status', '--porcelain')),
   rust: rust.sha256, blood: blood.sha256, rustc: command('rustc', '--version'),
   bloodc: execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
   platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model,
   parallelism: availableParallelism(), node: process.version, suite, sampleRate, pairs, warmups,
-  rustFlags: process.env.RUSTFLAGS ?? null, bloodCpu: process.env.BLOOD_CPU ?? null,
+  rustFlags: process.env.RUSTFLAGS ?? null, bloodCpu: process.env.BLOOD_CPU || 'generic',
 };
 const importImpulse = (bin, file, root) => JSON.parse(command(bin, 'import', '--source', file,
   '--as', 'bench/ir', '--project-root', root, '--artifact-root', root));
 
-const scenarios = suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
+const all = suite === 'e2e' ? projects() : suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
+const scenarios = all.filter(item => !values.case || item.name === values.case);
+assert(scenarios.length, 'Unknown benchmark case for this suite');
 const rows = new Map();
 for (const item of scenarios) {
   item.settings = {range: 'all', quality: 'preview', intent: 'preview', seed: 0,
     sampleRate, encoding: 'wav-f32', tail: 'truncate', ...item.options};
-  item.irPath = join(scratch.path, item.name + '.json');
-  item.optionsPath = join(scratch.path, item.name + '-options.json');
-  writeFileSync(item.irPath, item.ir);
-  writeFileSync(item.optionsPath, JSON.stringify(item.settings));
+  if (item.source) item.files = projectFiles(item.source);
+  else {
+    item.irPath = join(scratch.path, item.name + '.json');
+    item.optionsPath = join(scratch.path, item.name + '-options.json');
+    writeFileSync(item.irPath, item.ir);
+    writeFileSync(item.optionsPath, JSON.stringify(item.settings));
+  }
   for (const hit of item.hit ? [false, true] : [false]) {
     const name = item.name + (hit ? '-hit' : '');
-    rows.set(name, {name, hit, settings: item.settings, irHash: hash(item.ir), samples: []});
+    rows.set(name, {name, hit, settings: item.settings, input: item.source ?
+      {source: item.source, files: item.files} : {irHash: hash(item.ir)}, work: {}, samples: []});
   }
 }
 
-function render(item, root, bin, hit) {
-  const args = ['render', '--ir', item.irPath, '--options', item.optionsPath,
+function render(item, side, job, hit) {
+  const {root, path, env} = job;
+  const args = path ? cliRequest(item, path) : ['render', '--ir', item.irPath, '--options', item.optionsPath,
     '--project-root', root, '--artifact-root', root, '--target', 'master'];
+  const bin = path ? process.execPath : engines[side].bin;
   const start = performance.now();
-  const stdout = execFileSync(bin, args, renderOptions);
+  const stdout = execFileSync(bin, args, {...renderOptions, env});
   const elapsedMs = performance.now() - start;
   const result = JSON.parse(stdout);
-  assert.equal(hash(readFileSync(result.path)), result.encodedFileHash, 'WAV hash mismatch');
-  const signature = checkRender(result, hit);
+  const manifest = verifyArtifacts(result, side);
+  const {work, ...audio} = checkRender(result, hit);
+  const signature = {...audio, projectHash: manifest.projectHash, latency: manifest.latency,
+    range: manifest.range, tail: manifest.tail, diagnostics: result.diagnostics,
+    analysis: result.analysisTaps.map(tap => [tap.address, tap.measurements ?? JSON.parse(tap.measurementsJson)])};
   const row = rows.get(item.name + (hit ? '-hit' : ''));
   row.signature ??= signature;
-  assert.deepEqual(signature, row.signature, `Output or work changed for ${row.name} (${bin})`);
+  assert.deepEqual(signature, row.signature, 'Output changed for ' + row.name + ' (' + side + ')');
+  // The standalone scheduler can skip idle voices and dispatch different
+  // numbers of blocks. Actual work must be stable within each engine.
+  row.work[side] ??= work;
+  assert.deepEqual(work, row.work[side], 'Inconsistent work for ' + row.name + ' (' + side + ')');
   if (hit) {
     const cold = rows.get(item.name).signature;
     assert.equal(signature.nativePcmHash, cold.nativePcmHash);
@@ -104,15 +108,17 @@ for (let round = -warmups; round < pairs; round++) {
     const item = scenarios[index];
     const order = (round + index) % 2 ? ['blood', 'rust'] : ['rust', 'blood'];
     await using workspace = await scratchDirectory(join(scratch.path, 'pair-'));
-    const roots = {};
+    const jobs = {};
     for (const side of order) {
-      roots[side] = join(workspace.path, side);
-      mkdirSync(roots[side]);
-      if (item.impulse) importImpulse(side === 'rust' ? rust.bin : blood.bin, item.impulse, roots[side]);
+      const root = join(workspace.path, side);
+      mkdirSync(root);
+      const env = {...renderOptions.env, AUDIOCODE_ENGINE: engines[side].bin, AUDIOCODE_BACKEND: side};
+      if (item.impulse) importImpulse(engines[side].bin, item.impulse, root);
+      jobs[side] = {root, env, path: item.source && copyProject(item, root, env)};
     }
     for (const hit of item.hit ? [false, true] : [false]) {
       const pair = {first: order[0]};
-      for (const side of order) pair[side] = render(item, roots[side], side === 'rust' ? rust.bin : blood.bin, hit);
+      for (const side of order) pair[side] = render(item, side, jobs[side], hit);
       if (round >= 0) rows.get(item.name + (hit ? '-hit' : '')).samples.push(pair);
     }
   }
