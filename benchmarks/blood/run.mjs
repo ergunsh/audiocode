@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {globSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {arch, availableParallelism, cpus, platform, release} from 'node:os';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {hash} from '../../scripts/production-capture.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
-import {enginePair, verifyArtifacts} from '../../scripts/engine-pair.mjs';
+import {enginePair, sha256, verifyArtifacts} from '../../scripts/engine-pair.mjs';
 import {projectFiles, copyProject, projects, liveProjects, cliRequest} from './projects.mjs';
 import {cases, routingCases} from './cases.mjs';
 import {checkRender, compare} from './stats.mjs';
@@ -45,6 +45,9 @@ const metadata = {
   bloodc: execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
   platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model,
   parallelism: availableParallelism(), node: process.version, suite, sampleRate, pairs, warmups,
+  bloodThreads: suite === 'web' ? 1 : process.env.BLOOD_THREADS ?? null,
+  cxx: command(process.env.CXX || 'c++', '--version').split('\n')[0],
+  bloodCc: process.env.BLOOD_CC || null,
   rustFlags: process.env.RUSTFLAGS ?? null, bloodCpu: suite === 'web' ? 'wasm32' : process.env.BLOOD_CPU || 'generic',
 };
 // Rotate workload order and balance AB/BA within every case. Warm-ups use
@@ -116,6 +119,15 @@ async function nativeBench() {
     const result = JSON.parse(stdout);
     const manifest = verifyArtifacts(result, side);
     const {work, ...audio} = checkRender(result, hit);
+    // Compare the unquantized samples independently of the manifest,
+    // including for PCM24 exports. All benchmark caches fit the 512 MiB limit.
+    const cache = resolve(dirname(result.path), '../cache');
+    assert.match(result.renderHash, /^sha256:[a-f0-9]{64}$/);
+    const files = globSync('*/*/renders/' + result.renderHash.slice(7) + '/native.pcm', {cwd: cache});
+    assert.equal(files.length, 1, 'Expected one native render object for ' + item.name);
+    const pcm = readFileSync(join(cache, files[0]));
+    assert.equal(pcm.byteLength, audio.frames * 8);
+    assert.equal(sha256(pcm), audio.nativePcmHash, 'Native PCM digest mismatch');
     const signature = {...audio, projectHash: manifest.projectHash, latency: manifest.latency,
       range: manifest.range, tail: manifest.tail, diagnostics: result.diagnostics,
       analysis: result.analysisTaps.map(tap => [tap.address, tap.measurements ?? JSON.parse(tap.measurementsJson)])};

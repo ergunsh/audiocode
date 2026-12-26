@@ -90,7 +90,7 @@ function webMarkdown(m, cases) {
     'Runtime assets are already loaded. Browser navigation, UI drawing, Web Audio buffering and output checks are outside the timer.',
     [m.warmups + ' warm-up pairs', m.pairs + ' measured pairs', 'balanced AB/BA order'].join(' · ') + '. ' +
     'WAV and PCM hashes must repeat within each backend. The two WebAssembly math libraries can round differently. ' +
-    'Each pair must match project and timeline data and stay within the web tests’ 24-bit error bounds of one step maximum and 0.125 steps RMS.',
+    'Project and timeline data must match. The WAV, master and each stem must stay within one 24-bit step maximum and 0.125 steps RMS. The table shows WAV errors. Per-plane errors are in results.json.',
     table(['Score', 'Rust ms', 'Blood ms', 'Paired change [interval]', 'Max error', 'RMS error'],
       cases.map(c => {
         const x = c.summary.elapsedMs;

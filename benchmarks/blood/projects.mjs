@@ -16,10 +16,10 @@ export function projects() {
     { name: 'tune', source: 'v0.2-tune.ts', hit: true },
     { name: 'tune-range', source: 'v0.2-tune.ts', options: { range: 'seconds:2.15..2.45' } },
     { name: 'routing-export', source: 'v0.3-routing.ts', options: full, hit: true },
-    { name: 'routing-analysis', source: 'v0.3-routing.ts', options: { intent: 'analysis' } },
+    { name: 'routing-analysis', source: 'v0.3-routing.ts', hit: true, options: { intent: 'analysis' } },
     { name: 'effect-automation', source: 'v0.8-effect-automation.ts' },
     { name: 'nonlinear', source: 'v0.8-nonlinear-effects.ts', options: full },
-    { name: 'stretch-pitch', source: 'v0.8-clip-adaptation.ts', samples: true, options: full },
+    { name: 'stretch-pitch', source: 'v0.8-clip-adaptation.ts', samples: true, hit: true, options: full },
     { name: 'glasshouse', source: 'glasshouse/song.ts', options: full },
     { name: 'double-take', source: 'double-take/song.ts', options: full },
   ];

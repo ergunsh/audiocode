@@ -60,7 +60,28 @@ async function measure(name, order) {
     peak = Math.max(peak, Math.abs(sample));
     sum += error * error;
   }
-  return {pair, signature, peak, max, rms: Math.sqrt(sum / (2 * rust.frames))};
+  // Check the planar master and every independently auditionable stem as
+  // well. An error in one source could otherwise cancel in the stereo mix.
+  const pcm24 = x => Math.max(-8388608, Math.min(8388607,
+    Math.sign(x) * Math.floor(Math.abs(x) * 8388608 + 0.5)));
+  const planes = [];
+  function comparePlane(name, a, b) {
+    if (!a || !b || a.length !== b.length) throw Error('Missing planar output ' + name);
+    let largest = 0, squares = 0;
+    for (let c = 0; c < a.length; c++) {
+      if (a[c].length !== b[c].length) throw Error('Different plane lengths ' + name);
+      for (let i = 0; i < a[c].length; i++) {
+        const d = pcm24(a[c][i]) - pcm24(b[c][i]);
+        largest = Math.max(largest, Math.abs(d));
+        squares += d * d;
+      }
+    }
+    planes.push({name, max:largest, rms:Math.sqrt(squares / (2 * rust.frames))});
+  }
+  comparePlane('master', rust.master, blood.master);
+  if (rust.signal || blood.signal) comparePlane('signal', rust.signal, blood.signal);
+  for (const name of Object.keys(rust.tracks).sort()) comparePlane(name, rust.tracks[name], blood.tracks[name]);
+  return {pair, signature, peak, max, rms: Math.sqrt(sum / (2 * rust.frames)), planes};
 }
 
 export async function browserBench(metadata, filter, rounds) {
@@ -106,13 +127,16 @@ export async function browserBench(metadata, filter, rounds) {
     metadata.browser = await browser('eval', 'navigator.userAgent');
     await rounds(rows, async (row, order, record) => {
       const result = await browser('eval', '(' + measure.toString() + ')(' + JSON.stringify(row.name) + ',' + JSON.stringify(order) + ')');
-      const {pair, signature, peak, max, rms} = result;
+      const {pair, signature, peak, max, rms, planes} = result;
+      for (const plane of planes) {
+        assert(plane.max <= 1 && plane.rms <= 0.125, row.name + ' planar mismatch ' + JSON.stringify(plane));
+      }
       assert(peak > 0 && max <= 1 && rms <= 0.125, row.name + ' PCM24 exceeds web tolerance ' + [peak, max, rms]);
       const shared = ({pcmHash, wavHash, ...common}) => common;
       assert.deepEqual(shared(signature.rust), shared(signature.blood), 'Web metadata differs for ' + row.name);
       const {frames, projectHash, tracks} = signature.rust;
       const hashes = ({pcmHash, wavHash}) => ({pcmHash, wavHash});
-      const verified = {frames, projectHash, tracks, rust:hashes(signature.rust), blood:hashes(signature.blood), max, rms};
+      const verified = {frames, projectHash, tracks, rust:hashes(signature.rust), blood:hashes(signature.blood), max, rms, planes};
       row.signature ??= verified;
       assert.deepEqual(verified, row.signature, 'Web output changed across pairs');
       if (record) row.samples.push(pair);

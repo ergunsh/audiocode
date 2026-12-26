@@ -55,7 +55,7 @@ export function createWebTransport(domains: Domains, rebuild: () => Promise<void
     const solo = desired.some(row => row.solo);
     for (const { key, gain } of nodes) {
       const row = desired.find(value => mixKey(value) === key);
-      // A neutral listen always plays Rust's actual master, never a JS sum.
+      // A neutral listen plays the selected engine’s master directly.
       const level = !key ? Number(!desired.length)
         : !desired.length || row?.mute || (solo && !row?.solo) ? 0 : 10 ** ((row?.trimDb ?? 0) / 20);
       if (ramp) gain.gain.setTargetAtTime(level, context!.currentTime, 0.004);
