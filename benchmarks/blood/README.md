@@ -1,5 +1,7 @@
 # Rust and Blood render benchmarks
 
+See the [measured baseline and optimized results](results.md) for all three sample rates.
+
 Run `npm run bench:blood` from the repository root after [installing the toolchains](../../engine/blood/README.md).
 Use a quiet machine on AC power. Budget a few minutes for two initial release
 builds. To change the sample rate or number of pairs, run for example

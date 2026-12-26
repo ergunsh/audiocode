@@ -16,8 +16,8 @@ header{color:#48616b;letter-spacing:2px;font-size:12px;font-weight:700}
 h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.04em;margin:8px 0;line-height:1.15}
 p,footer{margin:10px 0 20px;color:#495f66}
 nav{display:flex;flex-wrap:wrap;gap:14px;align-items:end}
-label{display:grid;gap:4px;font-size:13px;font-weight:600;max-width:100%}
-select{max-width:100%;padding:10px 30px 10px 12px;font:inherit;background:white;color:inherit;border:1px solid #bac9c8;border-radius:6px}
+label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:13px;font-weight:600;max-width:100%}
+select{min-width:0;max-width:100%;text-overflow:ellipsis;padding:10px 30px 10px 12px;font:inherit;background:white;color:inherit;border:1px solid #bac9c8;border-radius:6px}
 #counts{font-weight:600;font-size:14px}
 section{overflow:auto;background:white;border-radius:10px;border:1px solid #d5dfdc}
 table{width:100%;white-space:nowrap;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
