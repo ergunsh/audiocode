@@ -135,7 +135,9 @@ requires matching refusals for these. It then
 [imports test WAVs](../../scripts/verify-native-projects.mjs) in four
 encodings, recompiles all eight scores with their real sample identities
 and runs them again. Two additional projects exercise the compiled
-Glasshouse and Double Take effects with time-varying parameters.
+Glasshouse and Double Take effects with time-varying parameters. A
+percussion score checks decay on gated instruments and metallic noise
+inside a filtered, multi-source voice graph.
 
 Use the SDK's named tags for EQ bands and ducking sources. Both engines
 also decode integer variant indices for these two nested record types.

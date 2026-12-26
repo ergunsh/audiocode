@@ -119,10 +119,9 @@ priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) ne
     let sample = nodes.field(part.root_id).s("type") == "voice-sample-player"
     // A gate controls note-off. A fully decaying source can independently
     // retire at -80 dB, even when the instrument accepts ordinary note-offs.
-    let decaying = false
-    for id in nodes.keys() {
-        if nodes.field(id).s("type") == "voice-envelope" { decaying = true; break }
-    }
+    let decaying = for id in nodes.keys() {
+        if nodes.field(id).s("type") == "voice-envelope" { break true }
+    } else { false }
     let used = Vec.filled<u64>(voice_capacity(part, rate, sample), std.u64.MAX)
     for i in 0..part.notes.len() {
         let frame = part.notes[i].start

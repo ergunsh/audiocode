@@ -181,7 +181,7 @@ priv fn validate_node(project: J, node: J, voice: bool) needs { Libm } fails { E
         },
         "noise" => {
             expect_fields(p,["kind"],"UNKNOWN_PARAM")?
-            if !voice || p.s("kind") != "metallic" { let _ = noise_mode(p.s("kind"))? }
+            let _ = noise_mode(p.s("kind"), voice)?
         },
         "dc" | "multiply-scalar" => {
             expect_fields(p,["value"],"UNKNOWN_PARAM")?

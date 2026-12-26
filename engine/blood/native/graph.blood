@@ -78,7 +78,8 @@ priv fn filter_mode(name: str) -> u32 fails { EngineError } {
         _ => fail invalid("unknown SVF mode")
     }
 }
-priv fn noise_mode(name: str) -> u32 fails { EngineError } {
+priv fn noise_mode(name: str, voice: bool) -> u32 fails { EngineError } {
+    if voice && name == "metallic" { return 4 }
     match name {
         "white" => 0, "pink" => 1, "brown" => 2, "blue" => 3,
         _ => fail invalid("unknown noise kind")
@@ -115,7 +116,7 @@ priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank) -> Kernel
             }
             n.cursor = [std.num.max(1, seed)]
             n.state = [0.0, 0.0]
-            .Noise(noise_mode(p.s("kind"))?)
+            .Noise(noise_mode(p.s("kind"), !ctx.note.is_empty())?)
         },
         "dc" => .DC(p.f("value").to_f32()),
         "impulse" => .Impulse,

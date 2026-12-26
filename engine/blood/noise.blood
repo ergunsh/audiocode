@@ -1,54 +1,92 @@
 namespace audiocode
 
-// The seed and coloring history are owned by the noise-v1 checkpoint.
-// Keep the xorshift recurrence and each f32 rounding point in frame order.
-pub fn noise(kind: u32, mut seed: [u64], mut color: [f32], mut left: [f32], mut right: [f32]) -> u32 {
-    let state = seed[0]
-    let a = color[0]
-    let b = color[1]
+// Specialized voices and general voice graphs must use the same source
+// recurrence. Each graph source keeps its own seed and coloring history.
+@derive(Copy)
+pub struct NoiseState { seed: u64 = 1, pink: f32 = 0.0, previous: f32 = 0.0 }
+
+@inline(always)
+priv fn NoiseState.white(mut x: NoiseState) -> f32 {
+    let v = x.seed
+    v = v ^ (v << 13)
+    v = v ^ (v >> 7)
+    v = v ^ (v << 17)
+    x.seed = v
+    (v >> 40).to_f32() / 16777215.0 * 2.0 - 1.0
+}
+
+@inline(always)
+priv fn NoiseState.color(mut x: NoiseState, kind: u32) -> f32 {
+    let white = x.white()
+    match kind {
+        0 => white,
+        1 => { x.pink = 0.98 * x.pink + 0.02 * white; 0.55 * white + 1.8 * x.pink },
+        2 => { x.pink = std.num.clamp(x.pink + white * 0.02, -1.0, 1.0); x.pink },
+        _ => { let diff = white - x.previous; x.previous = white; diff * 0.5 },
+    }
+}
+
+priv fn NoiseState.metallic(mut x: NoiseState) -> f32 needs { Libm } {
+    let white = x.white()
+    let value = Libm.sinf(std.f32.TAU * x.previous)
+        + Libm.sinf(std.f32.TAU * (x.previous * 1.41421356237).fract())
+        + Libm.sinf(std.f32.TAU * (x.previous * 1.847759).fract())
+    x.previous = (x.previous + 0.13751).fract()
+    0.20 * value + 0.15 * white
+}
+
+pub fn NoiseState.next(mut x: NoiseState, kind: u32) -> f32 needs { Libm } {
+    if kind == 4 { x.metallic() } else { x.color(kind) }
+}
+
+// Resolve the color once per block. Inlining with a literal mode keeps
+// just one recurrence in each inner loop.
+@inline(always)
+priv fn NoiseState.fill_color(mut x: NoiseState, kind: u32, mut left: [f32], mut right: [f32]) {
     for i in 0..left.len() {
-        state = state ^ (state << 13)
-        state = state ^ (state >> 7)
-        state = state ^ (state << 17)
-        let white = ((state >> 40).to_f32() / 16777215.0) * 2.0 - 1.0
-        let sample = match kind {
-            0 => white,
-            1 => {
-                a = 0.98 * a + 0.02 * white
-                0.55 * white + 1.8 * a
-            }
-            2 => {
-                a = std.num.clamp(a + white * 0.02, -1.0, 1.0)
-                a
-            }
-            3 => {
-                let difference = white - b
-                b = white
-                difference * 0.5
-            }
-            _ => return 0
-        }
+        let sample = x.color(kind)
         left[i] = sample
         right[i] = sample
     }
-    seed[0] = state
-    color[0] = a
-    color[1] = b
+}
+
+// Pack the generator back into the existing noise-v1 checkpoint layout.
+pub fn noise(kind: u32, mut seed: [u64], mut color: [f32], mut left: [f32], mut right: [f32]) -> u32 needs { Libm } {
+    if kind > 4 { return 0 }
+    let source = NoiseState { seed:seed[0],pink:color[0],previous:color[1] }
+    match kind {
+        0 => source.fill_color(0,mut left,mut right),
+        1 => source.fill_color(1,mut left,mut right),
+        2 => source.fill_color(2,mut left,mut right),
+        3 => source.fill_color(3,mut left,mut right),
+        _ => for i in 0..left.len() {
+            let sample = source.metallic()
+            left[i] = sample
+            right[i] = sample
+        },
+    }
+    seed[0] = source.seed
+    color[0] = source.pink
+    color[1] = source.previous
     1
 }
 
-test "pink noise can resume halfway through a block" {
-    let seed: Vec<u64> = [123]
-    let color: Vec<f32> = [0.0, 0.0]
-    let l: Vec<f32> = [0.0, 0.0]
-    let r: Vec<f32> = [0.0, 0.0]
-    assert noise(1, mut seed, mut color, mut l, mut r) == 1
-    let split_seed: Vec<u64> = [123]
-    let split_color: Vec<f32> = [0.0, 0.0]
-    let first: Vec<f32> = [0.0]
-    let second: Vec<f32> = [0.0]
-    assert noise(1, mut split_seed, mut split_color, mut first, mut r) == 1
-    assert noise(1, mut split_seed, mut split_color, mut second, mut r) == 1
-    assert first[0] == l[0] && second[0] == l[1]
-    assert seed[0] == split_seed[0] && color[0] == split_color[0]
+test "all noise colors resume halfway through a block, including metallic voice phase" {
+    provide { Libm } {
+        for kind in 0u32..=4 {
+            let seed: Vec<u64> = [123]
+            let color: Vec<f32> = [0.0, 0.0]
+            let l: Vec<f32> = [0.0, 0.0]
+            let r: Vec<f32> = [0.0, 0.0]
+            assert noise(kind, mut seed, mut color, mut l, mut r) == 1
+            let split_seed: Vec<u64> = [123]
+            let split_color: Vec<f32> = [0.0, 0.0]
+            let first: Vec<f32> = [0.0]
+            let second: Vec<f32> = [0.0]
+            assert noise(kind, mut split_seed, mut split_color, mut first, mut r) == 1
+            assert noise(kind, mut split_seed, mut split_color, mut second, mut r) == 1
+            assert first[0] == l[0] && second[0] == l[1]
+            assert seed[0] == split_seed[0] && color[0] == split_color[0] && color[1] == split_color[1]
+        }
+    }
 }

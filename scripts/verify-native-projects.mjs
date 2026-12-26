@@ -70,6 +70,21 @@ async function processorProjects({ bus, defineEffect, env, hz, master, ms, norm,
   };
 }
 
+// A filtered layer inside a mix forces the ordered graph path. A single
+// filtered noise layer uses the specialized voice path. Both are gated
+// instruments with source decay, separate from the note-off envelope.
+function percussionProject({ bpm, dB, hz, ms, norm, perc, s, standalone }) {
+  const brush = perc({ noise: { type:'pink', decay:ms(32), filter:{frequency:hz(4200)} } }).id('brush');
+  const struck = perc({
+    noise:{type:'metallic', decay:ms(32.2), level:norm(.31), filter:{frequency:hz(2612)}},
+    body:{type:'sine', tune:hz(214.5), level:norm(.233), decay:ms(10.2)}, mix:dB(-3.2),
+  }).id('struck');
+  return standalone([
+    s(brush).pattern('x ~ x ~').gain(dB(-18)).id('brush-part'),
+    s(struck).pattern('~ x ~ x').gain(dB(-18)).id('struck-part'),
+  ], {tempo:bpm(107)});
+}
+
 export async function extraProjects(scratch, installed) {
   const dist = resolve(installed ?? '.', 'dist');
   const sdk = await import(pathToFileURL(join(dist, 'index.js')));
@@ -88,13 +103,14 @@ export async function extraProjects(scratch, installed) {
     writeFileSync(path, compiled.canonicalJson + '\n');
     imports.set(path, { source, entry });
   }
-  const guests = [];
-  for (const [name, project] of Object.entries(await processorProjects(sdk))) {
+  function score(name, project) {
     const path = join(scratch, name + '.ir.json');
     writeFileSync(path, compileProjectIr(project).canonicalJson + '\n');
-    guests.push(path);
+    return path;
   }
-  return { imports, guests };
+  const guests = Object.entries(await processorProjects(sdk)).map(([name, project]) => score(name, project));
+  const instruments = [score('gated-percussion', percussionProject(sdk))];
+  return { imports, guests, instruments };
 }
 
 export function importSource(invoke, side, root, source) {

@@ -17,31 +17,6 @@ pub struct Synth {
     saturation: f32 = -1.0, low: f32 = 0.0, band: f32 = 0.0,
     noise: NoiseState = NoiseState {},
 }
-@derive(Copy)
-pub struct NoiseState { seed: u64 = 1, pink: f32 = 0.0, previous: f32 = 0.0 }
-
-pub fn NoiseState.next(mut x: NoiseState, kind: u32) -> f32 needs { Libm } {
-    let v = x.seed
-    v = v ^ (v << 13)
-    v = v ^ (v >> 7)
-    v = v ^ (v << 17)
-    x.seed = v
-    let white = (v >> 40).to_f32() / 16777215.0 * 2.0 - 1.0
-    match kind {
-        0 => white,
-        1 => { x.pink = 0.98 * x.pink + 0.02 * white; 0.55 * white + 1.8 * x.pink },
-        2 => { x.pink = std.num.clamp(x.pink + white * 0.02, -1.0, 1.0); x.pink },
-        3 => { let diff = white - x.previous; x.previous = white; diff * 0.5 },
-        _ => {
-            let value = Libm.sinf(std.f32.TAU * x.previous)
-                + Libm.sinf(std.f32.TAU * (x.previous * 1.41421356237).fract())
-                + Libm.sinf(std.f32.TAU * (x.previous * 1.847759).fract())
-            x.previous = (x.previous + 0.13751).fract()
-            0.20 * value + 0.15 * white
-        },
-    }
-}
-
 priv fn decay_level(age: u64, rate: f64, seconds: f32) -> f32 needs { Libm } {
     Libm.expf(-(age.to_f32() / rate.to_f32()) / seconds)
 }
@@ -96,7 +71,7 @@ priv fn fold_stationary(mut x: Param, rate: f64) needs { Libm } fails { EngineEr
 priv fn voice_partial(v: J, ctx: Binding) -> Partial needs { Libm } fails { EngineError } {
     let p = v.field("parameters")
     if v.s("type") == "noise" {
-        let kind = if p.s("kind") == "metallic" { 4 } else { noise_mode(p.s("kind"))? }
+        let kind = noise_mode(p.s("kind"), true)?
         return Partial { wave: 4, kind, frequency: fixed(1.0) }
     }
     if v.s("type") == "impulse" { return Partial { wave: 5, frequency: fixed(1.0) } }

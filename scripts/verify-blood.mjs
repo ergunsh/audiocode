@@ -162,9 +162,10 @@ async function verifyTargets(name, ir, path) {
 
 const rejectedProjects = verifyErrors(invoke, scratch.path, sides);
 const wireRecords = full ? verifyWireRecords(invoke, scratch.path, reference, fixturePaths) : undefined;
-const { imports, guests } = full ? await extraProjects(scratch.path, values.installed) : { imports: new Map(), guests: [] };
-const projects = [...fixturePaths, ...imports.keys(), ...guests];
-const totals = { rejectedProjects, wireRecords, importedProjects: imports.size, guestProjects: guests.length, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, queries: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
+const { imports, guests, instruments } = full ? await extraProjects(scratch.path, values.installed) :
+  { imports: new Map(), guests: [], instruments: [] };
+const projects = [...fixturePaths, ...imports.keys(), ...guests, ...instruments];
+const totals = { rejectedProjects, wireRecords, importedProjects: imports.size, guestProjects: guests.length, instrumentProjects: instruments.length, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, queries: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
 for (const path of projects) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
