@@ -1,0 +1,201 @@
+namespace audiocode
+
+// Render-local, phase-zero oscillator prefixes. Repeated notes often have
+// the same pitch but different velocities, envelopes, noise or modulation.
+// Cache only the raw band-limited wave and still process each note separately.
+@derive(Copy, std.Eq)
+priv struct WaveKey { wave: u32, hz: u64, width: u64 }
+@derive(Copy)
+priv struct WaveUse { key: WaveKey, frames: u64, uses: u64 = 1 }
+priv struct Band { key: WaveKey, samples: Vec<f32> }
+priv struct BandCache { bands: Vec<Band> = [], frames: u64 = 0 }
+
+priv fn wave_key(src: Partial) -> Option<WaveKey> {
+    if !src.antialias || src.wave < 1 || src.wave > 3 || !src.frequency.literal() ||
+        !src.width.literal() || src.pitch.semitones != 0.0 { return .None }
+    let width = src.width.constant()
+    if width < 0.0 || width > 1.0 { return .None }
+    .Some(WaveKey { wave:src.wave,hz:src.frequency.constant().to_f32().to_f64().to_bits(),width:width.to_bits() })
+}
+
+priv fn synthesize_band(item: WaveUse, rate: f64) -> Band needs { Libm } {
+    let key = item.key
+    let hz = std.f64.from_bits(key.hz)
+    let weights = harmonic_table(hz,rate)
+    let step = std.num.clamp(hz/rate,0.0,0.49)
+    let width = std.f64.from_bits(key.width)
+    let group = BandFrames { step:[step,step,step,step],width:[width,width,width,width] }
+    let phase = 0.0
+    let out = Vec.filled<f32>(item.frames,0.0)
+    let i: u64 = 0
+    while i < item.frames {
+        for j in 0u64..4 {
+            group.phase[j] = phase
+            phase = (phase+step).fract()
+        }
+        let samples = group.values(key.wave,weights)
+        for j in 0..std.num.min(4,item.frames-i) { out[i+j] = samples[j] }
+        i += 4
+    }
+    Band { key,samples:out }
+}
+
+priv fn cached_index(cache: BandCache, key: WaveKey) -> u64 {
+    for i in 0..cache.bands.len() { if cache.bands[i].key == key { return i } }
+    std.u64.MAX
+}
+
+priv fn graph_wave(wave: u32, hz: Param, width: Param) -> Option<WaveKey> {
+    if wave == 0 || !hz.literal() || !width.literal() { return .None }
+    .Some(WaveKey { wave,hz:hz.constant().to_bits(),width:width.constant().to_bits() })
+}
+
+// The graph oscillator consumes Hz directly as f64. The instrument fast
+// path rounds it to f32 before computing the step. Bind by the exact bits
+// of the frequency actually consumed by that path.
+priv fn note_waves(p: J, part: Part, nodes: J, ctx: Binding) -> Vec<WaveKey> needs { Libm } fails { EngineError } {
+    let keys: Vec<WaveKey> = []
+    let synth = prepare_synth(p,part,ctx)?
+    if synth.parts.is_empty() {
+        for id in nodes.keys() {
+            let v = nodes.field(id)
+            let params = v.field("parameters")
+            if v.s("type") != "oscillator" || !params.field("antialias").flag() { continue }
+            let hz = unit_param(params.field("frequency"),"hz",ctx)?
+            let width = if params.field("width").empty() { fixed(0.5) } else { unit_param(params.field("width"),"norm",ctx)? }
+            if graph_wave(wave_id(params.s("wave"))?,hz,width) is .Some(key) { keys.push(key) }
+        }
+    } else {
+        for src in synth.parts { if wave_key(src) is .Some(key) { keys.push(key) } }
+    }
+    keys
+}
+priv fn bind_bands(mut g: Graph, cache: BandCache, start: u64, count: u64) {
+    if cache.bands.is_empty() { return }
+    for i in 0..g.nodes.len() {
+        let .Oscillator(wave,enabled) = g.nodes[i].op else { continue }
+        if enabled == 0 { continue }
+        let .Some(key) = graph_wave(wave,g.nodes[i].a,g.nodes[i].b) else { continue }
+        let index = cached_index(cache,key)
+        if index != std.u64.MAX && cache.bands[index].samples.len() >= count {
+            g.nodes[i].op = .Band(index,start)
+        }
+    }
+}
+
+// Inspect a bounded prefix after voice allocation so a stolen note only
+// reserves its audible prefix. Misses take the ordinary SIMD path. A large
+// score cannot build up an unbounded collection of unique note recordings.
+priv fn prepare_bands(p: J, part: Part, rate: u64, seed: i64, stop: u64, mut cache: BandCache)
+    needs { std.tasks.Tasks, Libm } fails { EngineError } {
+    if part.notes.len() < 2 || cache.bands.len() >= 64 || cache.frames >= 2097152 { return }
+    let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
+    let eligible = false
+    for id in nodes.keys() {
+        let v = nodes.field(id)
+        if v.s("type") == "oscillator" && v.field("parameters").field("antialias").flag() &&
+            v.field("parameters").s("wave") != "sine" { eligible = true; break }
+    }
+    if !eligible { return }
+    let uses: Vec<WaveUse> = []
+    for i in 0..std.num.min(64,part.notes.len()) {
+        let note = part.notes[i]
+        let n = std.num.min(stop,note.end).saturating_sub(note.start)
+        if n < 128 || n > 2097152 { continue }
+        let ctx = note_binding(p,part,note,rate.to_f64(),seed)?
+        let keys = note_waves(p,part,nodes,ctx)?
+        if keys.len() > 64 { return }
+        let missing = false
+        for key in keys {
+            if cached_index(cache,key) != std.u64.MAX { continue }
+            missing = true
+            let seen = false
+            for j in 0..uses.len() {
+                if uses[j].key == key {
+                    uses[j].uses += 1
+                    uses[j].frames = std.num.max(uses[j].frames,n)
+                    seen = true
+                    break
+                }
+            }
+            if !seen && uses.len() < 64 { uses.push(WaveUse { key,frames:n }) }
+        }
+        if i == 0 && !missing { return }
+    }
+    // Favor the greatest number of avoided harmonics per stored sample.
+    // Lower fundamental frequencies have more harmonics below Nyquist.
+    uses.sort_by(|x: WaveUse, y: WaveUse| -> std.Ordering {
+        let a = x.uses.to_f64()/std.num.max(std.f64.from_bits(x.key.hz),1.0)
+        let b = y.uses.to_f64()/std.num.max(std.f64.from_bits(y.key.hz),1.0)
+        if a > b { .Less } else if a < b { .Greater } else { .Equal }
+    })
+    let pending: Vec<WaveUse> = []
+    for item in uses {
+        if item.uses < 2 || cache.frames + item.frames > 2097152 || cache.bands.len()+pending.len() >= 64 { continue }
+        cache.frames += item.frames
+        pending.push(item)
+    }
+    if pending.is_empty() { return }
+    let built = std.tasks.par_map(pending, |item: WaveUse| -> Band { synthesize_band(item,rate.to_f64()) })
+    for b in move built { cache.bands.push(move b) }
+}
+
+// Each offline voice starts at zero and is consumed exactly once. Never
+// substitute these prefixes into a live oscillator or a quietest-voice probe.
+priv fn fill_note(mut s: Synth, start: u64, rate: f64, mut out: [f32], cache: BandCache)
+    needs { Libm } fails { EngineError } {
+    let slots: Vec<u64> = []
+    let reuse = false
+    if !cache.bands.is_empty() {
+        for src in s.parts {
+            let index = std.u64.MAX
+            if wave_key(src) is .Some(key) {
+                index = cached_index(cache,key)
+                if index != std.u64.MAX && cache.bands[index].samples.len() < out.len() { index = std.u64.MAX }
+            }
+            if index != std.u64.MAX { reuse = true }
+            else if src.antialias && src.wave > 0 && src.wave < 4 { reuse = false; break }
+            slots.push(index)
+        }
+    }
+    if !reuse { s.fill(start,start,rate,mut out)?; return }
+    for i in 0..out.len() {
+        let sum: f32 = 0.0
+        for j in 0..s.parts.len() {
+            if slots[j] != std.u64.MAX {
+                sum += s.parts[j].modulate(cache.bands[slots[j]].samples[i],start+i,i,rate)?
+            } else {
+                sum += s.parts[j].sample(start+i,i,rate,mut s.noise)?
+            }
+        }
+        out[i] = s.tone(sum,start+i,rate)?
+    }
+}
+
+test "cached prefixes match independent voices with noise, modulation and an odd final group" {
+    provide { Libm } {
+        let hz = 48000.0
+        for wave in 1u32..4 {
+            let pool = BandCache {}
+            let key = WaveKey { wave,hz:220.5f64.to_bits(),width:0.31f64.to_bits() }
+            pool.bands.push(synthesize_band(WaveUse { key,frames:739 },hz))
+            let wanted = Vec.filled<f32>(517,0.0)
+            for pass in 0u64..2 {
+                let src = Partial { wave,frequency:fixed(220.5),width:fixed(0.31),antialias:true,
+                    weights:harmonic_table(220.5,hz),gains:[fixed(-5.0)],decay:0.4 }
+                let s = Synth { parts:[src,Partial { wave:4,kind:1,level:0.1 }] }
+                if pass == 0 { s.fill(434,434,hz,mut wanted)? }
+                else {
+                    let actual = Vec.filled<f32>(517,0.0)
+                    fill_note(mut s,434,hz,mut actual,pool)?
+                    for j in 0..actual.len() { assert actual[j].to_bits() == wanted[j].to_bits() }
+                }
+            }
+        }
+        let glide = Param { op:.Glide(440.0,220.0,0.1) }
+        let x = Param { op:.Transpose(12.0),inputs:[fixed(110.0)] }
+        fold_stationary(mut glide,hz)?
+        fold_stationary(mut x,hz)?
+        assert !glide.literal() && x.constant() == 220.0
+    }
+}

@@ -76,6 +76,22 @@ pub fn PitchDrop.at(p: PitchDrop, age: u64, rate: f64) -> f32 needs { Libm } {
     (1.0 + (Libm.pow(2.0, p.semitones.to_f64() / 12.0) - 1.0) * sum).to_f32()
 }
 
+// Pure expressions of note-bound constants, such as a transposed pitch,
+// have one value for this voice. Leave glides, clocks and modulators live.
+priv fn stationary(x: Param) -> bool {
+    match x.op {
+        .Literal(_) => true,
+        .Plus | .Minus | .Times(_) | .Clamp(_,_) | .MapRange(_,_,_,_,_) | .Transpose(_) => {
+            for input in x.inputs { if !stationary(input) { return false } }
+            true
+        },
+        _ => false,
+    }
+}
+priv fn fold_stationary(mut x: Param, rate: f64) needs { Libm } fails { EngineError } {
+    if !x.literal() && stationary(x) { x = fixed(x.sample(0,rate)?) }
+}
+
 priv fn voice_partial(v: J, ctx: Binding) -> Partial needs { Libm } fails { EngineError } {
     let p = v.field("parameters")
     if v.s("type") == "noise" {
@@ -87,6 +103,8 @@ priv fn voice_partial(v: J, ctx: Binding) -> Partial needs { Libm } fails { Engi
         frequency: unit_param(p.field("frequency"), "hz", ctx)? }
     if !p.field("width").empty() { src.width = unit_param(p.field("width"), "norm", ctx)? }
     if !p.field("voicePitchEnvelope").empty() { src.pitch = pitch_drop(p.field("voicePitchEnvelope"), ctx)? }
+    fold_stationary(mut src.frequency,ctx.rate)?
+    fold_stationary(mut src.width,ctx.rate)?
     if src.wave != 0 && src.antialias && src.frequency.literal() && src.pitch.semitones == 0.0 {
         src.weights = harmonic_table(src.frequency.constant().to_f32().to_f64(), ctx.rate)
     }

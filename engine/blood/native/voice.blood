@@ -8,14 +8,14 @@ priv fn prepare_synth(p: J, part: Part, ctx: Binding) -> Synth needs { Libm } fa
     synth
 }
 
-priv fn synth_note(mut synth: Synth, note: ScheduledNote, env: Envelope, rate: u64, count: u64, detector: bool)
+priv fn synth_note(mut synth: Synth, note: ScheduledNote, env: Envelope, rate: u64, count: u64, detector: bool, cache: BandCache)
     -> Pcm needs { Libm } fails { EngineError } {
     let out = silence(rate, count)
     let hz = rate.to_f64()
     let wet = synth.saturation > 0.0 && !detector
     let extra: u64 = if wet { 800 } else { 0 }
     let input = Vec.filled<f32>(count + extra, 0.0)
-    synth.fill(note.start,note.start,hz,mut input[0..count])?
+    fill_note(mut synth,note.start,hz,mut input[0..count],cache)?
     if detector && synth.saturation > 0.0 {
         let k = synth.saturation * 12.0
         let denominator = Libm.tanhf(k)
@@ -40,7 +40,7 @@ priv fn synth_note(mut synth: Synth, note: ScheduledNote, env: Envelope, rate: u
 }
 
 priv fn voice_audio(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64,
-                    bank: Bank, until: u64, detector: bool) -> Pcm needs { Libm } fails { EngineError } {
+                    bank: Bank, until: u64, detector: bool, cache: BandCache) -> Pcm needs { Libm } fails { EngineError } {
     if p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player" {
         return sample_note(p,part,note,rate,bank,std.num.min(until,note.end).saturating_sub(note.start))?
     }
@@ -48,11 +48,12 @@ priv fn voice_audio(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64,
     let synth = prepare_synth(p, part, ctx)?
     let stop = std.num.min(until, note.end)
     let frames = stop.saturating_sub(note.start)
-    if !synth.parts.is_empty() { return synth_note(mut synth, note, part.envelope, rate, frames, detector)? }
+    if !synth.parts.is_empty() { return synth_note(mut synth, note, part.envelope, rate, frames, detector, cache)? }
     let ir = p.field("dspGraphs").field(part.graph)
     let graph = compile_graph(ir, part.root_id, ctx, bank, note.end)?
     graph.cursor = note.start
-    let out = graph.render(bank, note.start, stop)?
+    bind_bands(mut graph,cache,note.start,std.num.min(note.end,stop+graph.latency)-note.start)
+    let out = graph.render(bank, note.start, stop, cache)?
     for i in 0..frames {
         let level = gate_level(note, part.envelope, note.start + i, ctx.rate).to_f32() * note.velocity
         out.left[i] *= level
@@ -77,7 +78,7 @@ priv fn choose_slot(p: J, part: Part, occupied: [u64], rate: u64, seed: i64, ban
         if part.steal == "quietest" && part.notes[prior].start < frame {
             // The allocator observes the authored sample, before nonlinear
             // latency. Detector replay is only needed on a quietest collision.
-            let probe = voice_audio(p, part, part.notes[prior], rate, seed, bank, frame, true)?
+            let probe = voice_audio(p, part, part.notes[prior], rate, seed, bank, frame, true, BandCache {})?
             let last = probe.frames() - 1
             level = std.num.max(probe.left[last].abs(), probe.right[last].abs())
         }
@@ -148,13 +149,14 @@ priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) ne
     }
 }
 
-priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64) -> Pcm
+priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64, mut cache: BandCache) -> Pcm
     needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let result = silence(rate, frames)
     let order: Vec<(u64,u64)> = []
     for i in 0..part.notes.len() { order.push((part.notes[i].slot, i)) }
     order.sort_by(|x: (u64, u64), y: (u64, u64)| -> std.Ordering { x.0.cmp(y.0).then(x.1.cmp(y.1)) })
-    add_voices(p,part,rate,seed,bank,frames,order,mut result)?
+    prepare_bands(p,part,rate,seed,frames+part.latency,mut cache)?
+    add_voices(p,part,rate,seed,bank,frames,order,cache,mut result)?
     for i in 0..result.frames() {
         let gain = part.window.gain(i)
         result.left[i] = result.left[i] * part.gain * gain
@@ -167,7 +169,7 @@ priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u
 // Each allocated note is independent. Publish back to the mix in slot/event
 // order regardless of completion order, including errors. Bound temporary PCM
 // for long notes and use the direct loop when a batch has only one voice.
-priv fn add_voices(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64, order: [(u64,u64)], mut output: Pcm)
+priv fn add_voices(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64, order: [(u64,u64)], cache: BandCache, mut output: Pcm)
     needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let stop = frames+part.latency
     let width = std.num.clamp(std.tasks.Tasks.width(),1,8)
@@ -187,14 +189,14 @@ priv fn add_voices(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u
             for pair in block {
                 let note = part.notes[pair.1]
                 if note.start >= frames || note.end <= note.start { continue }
-                let audio = voice_audio(p,part,note,rate,seed,bank,stop,false)?
+                let audio = voice_audio(p,part,note,rate,seed,bank,stop,false,cache)?
                 output.add(note.start,audio,0,std.num.min(audio.frames(),frames-note.start))
             }
         } else {
             let waves = std.tasks.par_map(block, |pair: (u64,u64)| -> std.Result<Pcm,EngineError> {
                 let note = part.notes[pair.1]
                 if note.start >= frames || note.end <= note.start { return .Ok(Pcm {}) }
-                try { voice_audio(p,part,note,rate,seed,bank,stop,false)? }
+                try { voice_audio(p,part,note,rate,seed,bank,stop,false,cache)? }
             })
             for k in 0..waves.len() {
                 let start = part.notes[block[k].1].start

@@ -32,7 +32,7 @@ pub fn Bank.player(bank: Bank, key: str) -> Kernel fails { EngineError } {
 
 @derive(Copy)
 pub enum Kernel {
-    DC(f32), Impulse, Oscillator(u32, u32), Noise(u32), Player(SampleWindow), UnboundPlayer,
+    DC(f32), Impulse, Oscillator(u32, u32), Band(u64,u64), Noise(u32), Player(SampleWindow), UnboundPlayer,
     Sum, Multiply, Scalar(f32), Decay(u64, f32), MultiplyControl, Gain, Pan(u32), Filter(u32),
     Delay(f32, bool), Convolve(u64, f32), Shape(Drive), Align,
 }
@@ -233,7 +233,7 @@ priv fn compile_graph(graph: J, target: str, ctx: Binding, bank: Bank, duration:
 }
 
 priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch, rate: f64,
-                     absolute: u64, count: u64, mut out: Pcm) needs { Libm } fails { EngineError } {
+                     absolute: u64, count: u64, mut out: Pcm, cache: BandCache) needs { Libm } fails { EngineError } {
     let skip = std.num.min(count, n.input_latency.saturating_sub(absolute))
     let frames = count - skip
     let first = (absolute + skip).saturating_sub(n.input_latency)
@@ -253,6 +253,13 @@ priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch
             n.b.fill64(first, rate, mut s.width[0..frames])?
             let _ = oscillator(wave, antialias, rate, s.freq, s.width, n.weights, mut n.phase,
                                mut out.left[0..frames], mut out.right[0..frames])
+        },
+        .Band(index,start) => {
+            let data = cache.bands[index].samples
+            let offset = first-start
+            let n = std.num.min(frames,data.len().saturating_sub(offset))
+            if n < frames { out.clear(frames) }
+            for i in 0..n { out.left[i] = data[offset+i]; out.right[i] = data[offset+i] }
         },
         .Noise(kind) => {
             let _ = noise(kind, mut n.cursor, mut n.state, mut out.left[0..frames], mut out.right[0..frames])
@@ -357,10 +364,10 @@ priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch
 
 // One spare block avoids any aliasing between the current processor's output
 // and its borrowed inputs. No processor retains samples owned by another node.
-pub fn Graph.process(mut g: Graph, bank: Bank, count: u64) needs { Libm } fails { EngineError } {
+pub fn Graph.process(mut g: Graph, bank: Bank, count: u64, cache: BandCache = BandCache {}) needs { Libm } fails { EngineError } {
     if count > BLOCK { fail error("INVALID_BLOCK", "too many graph frames") }
     for i in 0..g.nodes.len() {
-        process_node(mut g.nodes[i], g.outputs, bank, mut g.scratch, g.rate.to_f64(), g.cursor, count, mut g.spare)?
+        process_node(mut g.nodes[i], g.outputs, bank, mut g.scratch, g.rate.to_f64(), g.cursor, count, mut g.spare, cache)?
         if g.nodes[i].inputs.is_empty() && g.cursor + count > g.nodes[i].input_end {
             let inactive = g.nodes[i].input_end.saturating_sub(g.cursor)
             for k in inactive..count { g.spare.left[k] = 0.0; g.spare.right[k] = 0.0 }
@@ -370,7 +377,7 @@ pub fn Graph.process(mut g: Graph, bank: Bank, count: u64) needs { Libm } fails 
     g.cursor += count
 }
 
-pub fn Graph.render(mut g: Graph, bank: Bank, start: u64, end: u64) -> Pcm needs { Libm } fails { EngineError } {
+pub fn Graph.render(mut g: Graph, bank: Bank, start: u64, end: u64, cache: BandCache = BandCache {}) -> Pcm needs { Libm } fails { EngineError } {
     let audio = silence(g.rate, end - start)
     let begin = start + g.latency
     let stop = end + g.latency
@@ -378,7 +385,7 @@ pub fn Graph.render(mut g: Graph, bank: Bank, start: u64, end: u64) -> Pcm needs
     while g.cursor < stop {
         let first = g.cursor
         let count = std.num.min(BLOCK, stop - first)
-        g.process(bank, count)?
+        g.process(bank, count, cache)?
         if g.cursor > begin {
             let skip = begin.saturating_sub(first)
             audio.copy_from(first + skip - begin, g.outputs[output], skip, count - skip)
