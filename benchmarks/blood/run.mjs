@@ -43,10 +43,16 @@ function readLimit(file) {
   try { return readFileSync('/sys/fs/cgroup/' + file, 'utf8').trim(); }
   catch { return null; } // Linux cgroup v2 is optional.
 }
+const cpuList = (() => {
+  try { return /^Cpus_allowed_list:\s*(.+)$/m.exec(readFileSync('/proc/self/status', 'utf8'))?.[1] ?? null; }
+  catch { return null; }
+})();
 const metadata = {
   comparison: 'standalone', entry: suite === 'companion' ? 'Companion Play in Chromium' : suite === 'web' ? 'AudioCode Web renderScore' : suite === 'live' ? 'Node NativeDevSession' : suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
   date: new Date().toISOString(), revision: command('git', 'rev-parse', 'HEAD'),
   dirty: Boolean(command('git', 'status', '--porcelain')),
+  cpuList, glibc: process.report.getReport().header.glibcVersionRuntime ?? null,
+  sdk: sha256(readFileSync('dist/cli.js')),
   cpuMax: readLimit('cpu.max'), memoryMax: readLimit('memory.max'), rustc: command('rustc', '--version'),
   bloodc: execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
   platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model,

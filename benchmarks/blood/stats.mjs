@@ -8,21 +8,25 @@ function median(sorted) {
 // Central distribution-free interval for the population median, using
 // order statistics from paired changes. Exclude at most 2.5% per tail
 // under Binomial(n, 1/2). No normality assumption for process start times.
-export function medianInterval(sorted) {
+// For several endpoints, Bonferroni divides the tail budget across
+// them. It does not require the different workloads to be independent.
+export function medianInterval(sorted, familySize = 1) {
+  assert(Number.isSafeInteger(familySize) && familySize >= 1);
   const n = sorted.length;
   assert(n >= 6 && n <= 200);
   let probability = 2 ** -n;
   let tail = 0;
   let k = 0;
-  while (tail + probability <= 0.025) {
+  while (tail + probability <= 0.025 / familySize) {
     tail += probability;
     probability *= (n - k) / (k + 1);
     k++;
   }
+  if (k === 0) return null; // Too few pairs for a finite simultaneous interval.
   return {low: sorted[k - 1], high: sorted[n - k], coverage: 1 - 2 * tail};
 }
 
-export function compare(pairs, metric) {
+export function compare(pairs, metric, familySize = 1) {
   const sorted = values => values.sort((a, b) => a - b);
   const values = backend => pairs.map(pair => pair[backend][metric]);
   const rust = values('rust');
@@ -31,7 +35,7 @@ export function compare(pairs, metric) {
   assert([...rust, ...blood].every(v => Number.isFinite(v) && v >= 0), metric);
   // A cache hit skips DSP and encoding. Never turn 0/0 into a speedup.
   const changes = rust.every(v => v > 0) ? sorted(rust.map((v, i) => 100 * (blood[i] / v - 1))) : null;
-  const interval = changes && medianInterval(changes);
+  const interval = changes && medianInterval(changes, familySize);
   return {
     rust: median(sorted(rust)), blood: median(sorted(blood)),
     changePct: changes && median(changes), interval,

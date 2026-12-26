@@ -57,8 +57,12 @@ node benchmarks/blood/matrix.mjs --resume .audio/benchmarks/blood/matrix-EXAMPLE
 node benchmarks/blood/matrix.mjs --verify .audio/benchmarks/blood/matrix-EXAMPLE
 ```
 
-A complete matrix has a combined `report.html`, a `plan.json`, a digest
+A complete matrix has combined `report.html` and `report.md` files,
+a machine-readable `overview.json`, the requested `plan.json`, a digest
 list in `matrix.json` and one subdirectory per run. Keep these files together.
+The offline dashboard opens on one pass through each group. Select a group
+to see individual workloads. Select a profiled run to inspect its stages.
+Live and Companion reports include tables of packet overruns and gaps.
 
 An individual run prints the path to a new
 `.audio/benchmarks/blood/run-*/` directory containing `results.json`, a
@@ -68,6 +72,14 @@ versions, revision and host information. Combine selected runs offline.
 
 ```sh
 node benchmarks/blood/combine.mjs path/to/48k/results.json path/to/96k/results.json > comparison.html
+```
+
+To control for parallelism on Linux, also try a native matrix pinned
+to one available CPU. Pinning the launcher constrains both child engines.
+Choose a CPU from `Cpus_allowed_list` in `/proc/self/status`.
+
+```sh
+BLOOD_THREADS=1 taskset -c 0 npm run bench:blood:matrix -- --rate 48000 --no-web --pairs 20
 ```
 
 ## What the timer includes
@@ -130,6 +142,23 @@ and runs in a fresh browser session with the default playback policy.
   output.
 
 ## Read the numbers
+
+The primary result is the time to run the ten cold production CLI jobs
+once each at 48 kHz. A win here can coexist with a regression on one job.
+The matrix also [compares](overview.mjs) all individual production elapsed
+times as a family. The standard matrix has 62 such comparisons across
+three native rates and the two browser suites. CLI cache hits count as
+separate jobs. For the SDK, elapsed time covers the whole client lifetime.
+For Companion, elapsed time ends at signal onset.
+
+For this family, the report divides the 5% error budget by the number of
+comparisons using Bonferroni's method. At 30 pairs and 62 comparisons the
+interval runs from the 6th to the 25th ordered change. This gives at least
+95% simultaneous coverage assuming independent repeated pairs within each
+workload. Different workloads may be correlated. Too few observations for
+a finite interval give no verdict. The main result, other totals and
+per-run details use pointwise intervals. Stage and resource measurements
+are exploratory.
 
 Each engine's time is a median. The paired change is the median of
 `100 × (Blood / Rust − 1)` computed **within each pair**. A negative change

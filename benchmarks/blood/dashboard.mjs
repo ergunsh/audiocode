@@ -1,9 +1,13 @@
+import {overview, playbackCounts} from './overview.mjs';
+
 // Embed the summaries alone so a shared report is offline and small even for
 // long runs. Keep executable paths, flags and input data in the JSON record.
 export function dashboard(reports) {
   const data = reports.map(({metadata: m, cases, totals = []}) => ({
+    target: m.audit === false ? m.suite + m.sampleRate : null,
+    quality: playbackCounts({metadata: m, cases}),
     label: `${m.suite ?? 'pipeline'} · ${m.sampleRate / 1000} kHz · Blood CPU ${m.bloodCpu ?? 'default'} · ${m.audit ? "profiled" : "production"} · ${m.pairs} pairs · ${m.date.slice(11, 16)} UTC`,
-    detail: `${m.date.slice(0, 10)} · ${m.cpu} · ${m.platform} ${m.arch} · ${m.rustc} · ${m.bloodc} · ${m.revision.slice(0, 8)}${m.dirty ? ' + edits' : ''}`,
+    detail: `${m.date.slice(0, 10)} · ${m.cpu} · ${m.platform} ${m.arch} · ${m.parallelism} CPUs · ${m.rustc} · ${m.bloodc} · ${m.revision.slice(0, 8)}${m.dirty ? ' + edits' : ''}`,
     rows: cases.map(({name, summary}) => ({name, summary})),
     totals: totals.map(({hit, cases, summary}) => ({summary, label: cases.length + ' ' +
       (hit ? 'cache hits' : ['live', 'companion'].includes(m.suite) ? 'sessions' : m.suite === 'web' ? 'scores' : 'cold requests')})),
@@ -13,6 +17,31 @@ export function dashboard(reports) {
         m.suite === 'e2e' ? 'Node startup through score loading, compilation, rendering, publication and CLI exit.' :
           'Native process from prepared IR on disk to exit. Includes process startup and cache maintenance.',
   }));
+  if (reports.length > 1 && reports.every(r => r.metadata.revision === reports[0].metadata.revision)) {
+    const {primary, passes, adjusted, familySize, counts} = overview(reports);
+    const detail = data[0].detail;
+    if (familySize > 1 && !counts.unavailable) {
+      data.unshift({
+        label: 'All production workloads · adjusted intervals',
+        rows: adjusted,
+        totals: [],
+        detail,
+        context: 'Elapsed time for each of the ' + familySize + ' production workloads. Bonferroni-adjusted intervals give at least 95% simultaneous coverage for these medians, assuming independent pairs.',
+      });
+    }
+    if (passes.length > 1) {
+      data.unshift({
+        label: 'Overview · one pass at each sample rate',
+        overview: true,
+        rows: passes,
+        totals: primary ? [{label: primary.name, summary: primary.summary}] : [],
+        detail,
+        context: 'One pass runs each job once. Times are summed within each round before comparison. ' +
+          (primary ? 'The main result covers ten cold CLI renders at 48 kHz. ' : '') +
+          'Select a workload group to inspect the individual jobs.',
+      });
+    }
+  }
   return `<!DOCTYPE html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AudioCode · Rust vs Blood</title>
@@ -31,6 +60,15 @@ select{min-width:0;max-width:100%;text-overflow:ellipsis;padding:10px 30px 10px 
 #totals strong{font-size:22px;display:block;margin:4px 0}
 #totals small{font-size:13px;color:#495f66}
 #context{font-size:14px;margin:14px 0}
+#quality{margin-top:24px}#quality h2{font-size:18px;margin:0}
+#quality p{font-size:14px;margin:5px 0 12px}
+#quality td:nth-child(4){width:auto;min-width:0}
+#quality td:last-child{font-size:inherit}
+#totals article:only-child{display:grid;grid-template-columns:1fr auto;column-gap:20px;align-items:center}
+#totals article:only-child strong{grid-row:span 2;font-size:26px}
+#totals article:only-child br{display:none}
+#totals article:only-child small{grid-column:1}
+@media(max-width:620px){#totals article:only-child{display:block}#totals article:only-child br{display:block}}
 section{overflow:auto;background:white;border-radius:10px;border:1px solid #d5dfdc}
 table{width:100%;white-space:nowrap;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
 td,th{padding:10px 14px;text-align:right;border-bottom:1px solid #e8edeb}
@@ -47,17 +85,39 @@ td:last-child{font-size:13px}
 .axis b{top:16px;width:10px;height:10px;border-radius:50%;background:currentColor;transform:translateX(-50%)}
 #scale div{display:flex;justify-content:space-between}footer{font-size:12px;overflow-wrap:anywhere}
 @media(max-width:600px){body{padding:24px 12px}select{font-size:12px;padding-right:4px}td,th{padding:9px 7px}}
+button{color:#006e65;font:inherit;cursor:pointer;background:transparent;border:0;text-align:left;padding:0}
+button:hover{text-decoration:underline}
+td button::after{content:"";display:inline-block;width:6px;height:6px;border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(45deg);margin:0 0 1px 6px}
+#back{padding:10px;font-size:13px;font-weight:600;white-space:nowrap}
+@media(max-width:875px){
+  nav{align-items:flex-start}label{width:100%}select{width:100%}
+  section{overflow:hidden}table,tbody{display:block}
+  thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:4px;border-bottom:1px solid #d5dfdc;padding:11px 12px}
+  tr:last-child{border:0}
+  td,td:first-child,td:last-child,#quality td:last-child{display:block;position:static;padding:3px 0;border:none;text-align:left;white-space:normal;overflow-wrap:anywhere;font-size:13px}
+  td:first-child{grid-column:1/-1;font-size:14px}
+  body>section td:nth-child(4){grid-column:1/-1;min-width:0;width:100%;padding:0 6px}
+  td::before{content:attr(data-label);font-size:11px;color:#516972;margin-right:5px}
+  td:first-child::before,body>section td:nth-child(4)::before{content:none}
+  body>section td[data-unit]::after{content:attr(data-unit)}
+  td:nth-child(3),body>section td:nth-child(6){text-align:right}
+  #quality td:not(:first-child){text-align:left}
+  #quality td:not(:first-child)::before{display:block}
+  body>section td:last-child::before{display:none}
+}
 </style>
 <header>AUDIOCODE / RENDER BENCHMARKS</header>
 <h1>Rust vs Blood</h1>
 <p>Negative changes favor Blood. Each dot shows the median paired change. Lines show confidence intervals of at least 95%.</p>
-<nav><label>Run<select id="runs"></select></label><label>Metric<select id="metrics"></select></label></nav>
+<nav><button id="back" type="button" hidden>← Overview</button><label>Run<select id="runs"></select></label><label>Metric<select id="metrics"></select></label></nav>
 <p id="context"></p><div id="totals"></div>
 <p id="counts" aria-live="polite"></p>
 <section><table>
 <thead><tr><th>Workload</th><th id="rust">Rust</th><th id="blood">Blood</th><th id="scale"><div><span></span><span>0</span><span></span></div></th><th>Change</th><th>Interval</th></tr></thead>
 <tbody></tbody></table></section>
-<p>Rust and Blood columns show separate medians. A change counts as lower or higher only when the entire interval clears the shaded ±5% band. Intervals are pointwise. One pass sums times within each round before taking medians. Only runs that passed output verification are included.</p>
+<div id="quality"></div>
+<p>Rust and Blood columns show separate medians. A change counts as lower or higher only when the entire interval clears the shaded ±5% band. Intervals are pointwise except in the adjusted production view. One pass sums times within each round before taking medians. Only runs that passed output verification are included.</p>
 <footer></footer>
 <script>(${mount.toString()})(${JSON.stringify(data).replaceAll('<', '\\u003c')})</script></html>`;
 }
@@ -68,9 +128,9 @@ function mount(data) {
   const metrics = find('#metrics');
   data.forEach((item, index) => runs.add(new Option(item.label, index)));
   const names = {
-    firstAudioMs: 'Startup to first audio', packetMedianMs: 'Median packet', packetP95Ms: '95th percentile packet',
+    elapsedMs: 'Elapsed time', firstAudioMs: 'Startup to first audio', packetMedianMs: 'Median packet', packetP95Ms: '95th percentile packet',
     packetTotalMs: '20 steady packets', editToAudioMs: 'Save to first revised packet', seekToAudioMs: 'Seek to first packet', openMs: 'Session open',
-    elapsedMs: 'Elapsed time', responseMs: 'Play to first response', decodeMs: 'Play to first decoded packet',
+    responseMs: 'Play to first response', decodeMs: 'Play to first decoded packet',
     dspMs: 'DSP elapsed time', dspCpuMs: 'DSP CPU time',
     processCpuMs: 'Process CPU time', commandSetupMs: 'Command setup',
     planningAndCacheMs: 'Planning and cache', measurementAndEncodingMs: 'Measurement and encoding',
@@ -90,6 +150,7 @@ function mount(data) {
   function draw() {
     const run = data[runs.selectedIndex];
     const key = metrics.value;
+    find('#back').hidden = !data[0].overview || runs.selectedIndex === 0;
     const mib = key === 'peakRssBytes';
     const unit = mib ? 'MiB' : 'ms';
     const format = n => (n / (mib ? 1048576 : 1)).toFixed(2);
@@ -106,11 +167,12 @@ function mount(data) {
       const x = group.summary[key];
       if (!x?.interval) continue;
       const card = totals.appendChild(document.createElement('article'));
-      card.append('One pass · ' + group.label);
+      card.appendChild(document.createElement('span')).textContent = 'One pass · ' + group.label;
       const change = card.appendChild(document.createElement('strong'));
       change.className = x.verdict;
       change.textContent = pct(x.changePct) + ' · ' + x.verdict;
-      card.append('Rust ' + format(x.rust) + ' ms  /  Blood ' + format(x.blood) + ' ms', document.createElement('br'));
+      card.appendChild(document.createElement('span')).textContent = 'Rust ' + format(x.rust) + ' ms  /  Blood ' + format(x.blood) + ' ms';
+      card.appendChild(document.createElement('br'));
       card.appendChild(document.createElement('small')).textContent = 'Interval ' + pct(x.interval.low) + ' to ' + pct(x.interval.high);
     }
     find('#counts').textContent = rows.length ?
@@ -121,12 +183,44 @@ function mount(data) {
     find('#scale span:first-child').textContent = `−${limit}%`;
     find('#scale span:last-child').textContent = `+${limit}%`;
     find('footer').textContent = run.detail;
-    const body = find('tbody');
+    const notes = find('#quality');
+    notes.replaceChildren();
+    if (run.quality) {
+      const {title, info, labels, rows} = run.quality;
+      notes.appendChild(document.createElement('h2')).textContent = title;
+      notes.appendChild(document.createElement('p')).textContent = info;
+      const table = notes.appendChild(document.createElement('section')).appendChild(document.createElement('table'));
+      const head = table.createTHead().insertRow();
+      for (const label of labels) head.appendChild(document.createElement('th')).textContent = label;
+      const body = table.createTBody();
+      for (const fields of rows) {
+        const tr = body.insertRow();
+        for (const [i, field] of fields.entries()) {
+          const cell = tr.insertCell();
+          cell.dataset.label = labels[i];
+          cell.textContent = field;
+        }
+      }
+    }
+    const body = find('body > section tbody');
     body.replaceChildren();
     for (const row of rows) {
       const x = row.summary[key];
       const tr = body.insertRow();
-      for (const text of [row.name, format(x.rust), format(x.blood)]) tr.insertCell().textContent = text;
+      const name = tr.insertCell();
+      const detail = row.suite && data.findIndex(r => r.target === row.suite + row.sampleRate);
+      if (detail > 0) {
+        const button = name.appendChild(document.createElement('button'));
+        button.type = 'button';
+        button.textContent = row.name;
+        button.onclick = () => navigate(detail);
+      } else name.textContent = row.name;
+      for (const side of ['rust', 'blood']) {
+        const cell = tr.insertCell();
+        cell.dataset.label = side === 'rust' ? 'Rust' : 'Blood';
+        cell.dataset.unit = ' ' + unit;
+        cell.textContent = format(x[side]);
+      }
       const chart = tr.insertCell();
       chart.className = x.verdict;
       const axis = chart.appendChild(document.createElement('div'));
@@ -145,6 +239,13 @@ function mount(data) {
       tr.insertCell().textContent = `${pct(x.interval.low)} to ${pct(x.interval.high)}`;
     }
   }
+  function navigate(index) {
+    runs.selectedIndex = index;
+    selectRun();
+    runs.focus({preventScroll:true});
+    find('nav').scrollIntoView({block:'start'});
+  }
+  find('#back').onclick = () => navigate(0);
   runs.onchange = selectRun;
   metrics.onchange = draw;
   selectRun();

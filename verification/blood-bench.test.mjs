@@ -124,3 +124,41 @@ test('Matrix keeps production timings separate, checks balanced pairs and recomp
   samples[1].blood.elapsedMs = 0.1;
   assert.throws(() => checkSamples(report), /Statistics differ/);
 });
+
+test('production overview separates profiled results and adjusts the full comparison family', async () => {
+  const {overview, overviewMarkdown} = await import('../benchmarks/blood/overview.mjs');
+  const {workloadTotals} = await import('../benchmarks/blood/stats.mjs');
+  const order = Array.from({length: 30}, (_, i) => i + 1);
+  const adjusted = medianInterval(order, 62);
+  assert.equal(adjusted.low, 6);
+  assert.equal(adjusted.high, 25);
+  assert(62 * (1 - adjusted.coverage) <= .05);
+  assert.equal(medianInterval(order.slice(0, 6), 62), null);
+  assert.throws(() => medianInterval(order, 0));
+  const jobs = Array.from({length: 10}, (_, i) => ({
+    name: 'job-' + i, samples: order.map(j => ({rust:{elapsedMs: 100}, blood:{elapsedMs: j <= 8 ? 99 : 80}})),
+  }));
+  const main = {metadata: {suite:'e2e', comparison:'standalone', sampleRate:48000, audit:false},
+    cases: jobs, totals: workloadTotals(jobs)};
+  const profiled = {...main, metadata:{...main.metadata, audit:true}};
+  const summary = overview([main, profiled]);
+  assert.equal(summary.familySize, 10);
+  assert.equal(summary.primary.summary.elapsedMs.rust, 1000);
+  assert.equal(summary.primary.summary.elapsedMs.verdict, 'lower');
+  assert.equal(summary.counts.unclear, 10);
+  assert.match(overviewMarkdown(summary), /Bonferroni/);
+});
+
+test('queue pressure counts keep silent intervals and zero-gap sessions visible', async () => {
+  const {playbackCounts} = await import('../benchmarks/blood/overview.mjs');
+  const live = playbackCounts({metadata:{suite:'live'}, cases:[{name:'score', samples:[
+    {rust:{packetTimesMs:[99,100]},blood:{packetTimesMs:[101,120]}},
+    {rust:{packetTimesMs:[120,90]},blood:{packetTimesMs:[90,80]}},
+  ]}]});
+  assert.deepEqual(live.rows, [['score', 2, 1, 1, 1, 2]]);
+  const player = playbackCounts({metadata:{suite:'companion'}, cases:[{name:'score', samples:[
+    {rust:{gaps:0,gapMs:0},blood:{gaps:3,gapMs:64.203}},
+    {rust:{gaps:0,gapMs:0},blood:{gaps:0,gapMs:0}},
+  ]}]});
+  assert.deepEqual(player.rows, [['score', 2, 0, 1, '0.00', '64.20']]);
+});

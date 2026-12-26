@@ -7,6 +7,7 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'n
 import {join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {dashboard} from './dashboard.mjs';
+import {overview, overviewMarkdown} from './overview.mjs';
 import {checkPairing, checkSamples, matrixJobs} from './matrix-checks.mjs';
 
 const {values} = parseArgs({allowNegative: true, options: {
@@ -51,9 +52,13 @@ for (const {id, ...job} of jobs) {
   index.push({id, sha256: createHash('sha256').update(bytes).digest('hex')});
   console.log(new Date().toISOString(), 'Checked', id);
 }
+const summary = overview(reports);
 if (values.verify) {
+  assert.deepEqual(summary, JSON.parse(readFileSync(join(dir, 'overview.json'))), 'Aggregate results changed');
   assert.deepEqual(index, JSON.parse(readFileSync(join(dir, 'matrix.json'))), 'Results differ from the recorded digests');
 } else {
+  save('overview.json', summary);
+  writeFileSync(join(dir, 'report.md'), overviewMarkdown(summary), {flag: 'wx'});
   writeFileSync(join(dir, 'report.html'), dashboard(reports), {flag: 'wx'});
   save('matrix.json', index);
 }
