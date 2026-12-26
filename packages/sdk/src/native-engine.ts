@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineBackend, hostEngineFile, localEngineFile } from "./engine-backend.js";
 import { AudioCodeError } from "./units.js";
@@ -18,12 +18,18 @@ export function packagedEnginePath(root: string, backend = engineBackend()): str
 export function resolveNativeEngine(): string {
   if (process.env.AUDIOCODE_ENGINE) return resolve(process.env.AUDIOCODE_ENGINE);
   const here = dirname(fileURLToPath(import.meta.url));
-  const roots = [resolve(here, ".."), resolve(here, "../../../..")];
+  // Only test output is nested under dist-tests/packages/sdk/src. Resolve
+  // the root from the module layout before looking for an executable. A
+  // partial installation must never pick up an unrelated ancestor build.
+  const source = basename(here) === "src" && basename(dirname(here)) === "sdk";
+  const parent = resolve(here, source ? "../../.." : "..");
+  const root = source && basename(parent) === "dist-tests" ? dirname(parent) : parent;
   const backend = engineBackend();
-  const paths = roots.map(root => packagedEnginePath(root, backend));
-  const found = paths.find(existsSync);
-  if (!found && backend === "blood") {
-    throw new AudioCodeError("ENGINE_NOT_FOUND", "Blood engine unavailable for this host. Build with npm run build:engine:blood or set AUDIOCODE_ENGINE.");
+  const file = packagedEnginePath(root, backend);
+  if (!existsSync(file)) {
+    const build = backend === "blood" ? "npm run build:engine:blood" : "AUDIOCODE_BACKEND=rust npm run build:engine";
+    throw new AudioCodeError("ENGINE_NOT_FOUND",
+      "Missing " + backend + " engine. Install a package for this host, set AUDIOCODE_ENGINE or build from source with " + build + ".");
   }
-  return found ?? paths[0]!;
+  return file;
 }
