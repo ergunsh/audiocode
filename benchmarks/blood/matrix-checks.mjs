@@ -21,7 +21,10 @@ export function matrixJobs({pairs, rates, web}) {
     add('e2e', rate, true);
     add('live', rate, true);
   }
-  if (web) add('web', 48000, false);
+  if (web) {
+    add('web', 48000, false);
+    add('companion', 48000, false);
+  }
   return jobs;
 }
 
@@ -34,6 +37,14 @@ export function checkSamples({metadata, cases, totals}) {
       assert.equal(samples.filter(x => x.first === side).length, metadata.pairs / 2, 'Unbalanced ' + row.name);
       for (const pair of samples) {
         assert(pair[side].elapsedMs > 0);
+        if (metadata.suite === 'companion') {
+          const {elapsedMs, responseMs, decodeMs, gaps, gapMs} = pair[side];
+          assert(elapsedMs >= decodeMs && decodeMs >= responseMs && responseMs > 0);
+          assert(Number.isSafeInteger(gaps) && gaps >= 0);
+          assert.equal(gapMs === 0, gaps === 0);
+          assert.equal(row.signature.frames, 96000);
+          assert.match(row.signature.pcmHash, /^sha256:[a-f0-9]{64}$/);
+        }
         if (metadata.suite === 'live') {
           const {packetTimesMs, packetMedianMs, packetP95Ms, packetTotalMs} = pair[side];
           assert.equal(packetTimesMs.length, 20);

@@ -9,7 +9,7 @@ function table(headers, rows) {
 
 function roundTotals(totals, suite) {
   if (!totals.length) return [];
-  const label = suite === 'live' ? 'sessions' : suite === 'web' ? 'scores' : 'cold requests';
+  const label = ['companion','live'].includes(suite) ? 'sessions' : suite === 'web' ? 'scores' : 'cold requests';
   const sections = ['## Elapsed time for one pass',
     'Each round runs each workload once per backend. Times are summed within the round before computing medians. These totals describe this specific workload mix.',
     table(['Workloads', 'Rust ms', 'Blood ms', 'Paired change [interval]'], totals.map(group => {
@@ -20,7 +20,8 @@ function roundTotals(totals, suite) {
     commandSetupMs:'Setup', planningAndCacheMs:'Planning and cache', dspMs:'DSP',
     measurementAndEncodingMs:'Measurement and encoding', publicationMs:'Publication',
     dspCpuMs:'DSP CPU', processCpuMs:'Process CPU', firstAudioMs:'Startup to first packet',
-    openMs:'Session open', packetTotalMs:'20 steady packets', editToAudioMs:'Save to audio', seekToAudioMs:'Seek to audio',
+    openMs:'Session open', responseMs:'Play to first response', decodeMs:'Play to first decode',
+    packetTotalMs:'20 steady packets', editToAudioMs:'Save to audio', seekToAudioMs:'Seek to audio',
   };
   for (const group of totals) {
     const rows = Object.entries(metrics).flatMap(([metric, name]) => {
@@ -37,6 +38,7 @@ function roundTotals(totals, suite) {
 export function markdown({metadata: m, cases, totals = []}) {
   const sums = roundTotals(totals, m.suite);
   if (m.suite === 'web') return webMarkdown(m, cases, sums);
+  if (m.suite === 'companion') return playerMarkdown(m, cases, sums);
   if (m.suite === 'live') return liveMarkdown(m, cases, sums);
   const context = m.suite === 'routing' ?
     'The routing graph is followed by two-second chains of 24 nodes of a single type. Each chain includes the source and graph dispatch.' :
@@ -131,4 +133,31 @@ function webMarkdown(m, cases, sums) {
       })),
     'Each time is a median. Changes are medians of paired Blood / Rust ratios minus one. Brackets give pointwise intervals of at least 95% for the median assuming independent pairs. Lower or higher requires the whole interval to clear ±5%.',
   ].join('\n\n') + '\n';
+}
+
+function playerMarkdown(m, cases, sums) {
+  const sections = [
+    '# Companion playback in Chromium',
+    [m.cpu, m.platform, m.arch, m.sampleRate + ' Hz stereo', m.rustc, m.bloodc,
+      m.browser, m.revision + (m.dirty ? ' with local changes' : '')].join(' · '),
+    'Each listener opens a fresh private workspace. Timing starts at a trusted Play click on the loaded page and ends at the scheduled Web Audio time of the first sample at or above −80 dBFS. The clock excludes device and speaker latency. First response and first decode timings use the same starting click.',
+    [m.warmups + ' warm-up pairs', m.pairs + ' measured pairs', 'balanced AB/BA order'].join(' · ') + '. ' +
+      'Every play matched the first 96,000 stereo frames exactly. The observer checked that decoded samples matched the native WAV and that the audio sources ran. Brackets give pointwise intervals of at least 95% for the median paired change. Lower or higher requires the whole interval to clear ±5%.',
+    ...sums,
+  ];
+  for (const [title, key] of [['Play to onset', 'elapsedMs'], ['Play to first response', 'responseMs'],
+    ['Play to first decoded packet', 'decodeMs']]) {
+    sections.push('## ' + title, table(['Workload', 'Rust ms', 'Blood ms', 'Paired change [interval]'],
+      cases.map(c => {
+        const x = c.summary[key];
+        return [c.name, number(x.rust), number(x.blood), delta(x)];
+      })));
+  }
+  const interrupted = (row, side) => row.samples.filter(pair => pair[side].gaps > 0).length;
+  const total = (row, side) => number(row.samples.reduce((sum, pair) => sum + pair[side].gapMs, 0));
+  sections.push('## Scheduling gaps during the first two seconds',
+    'A gap means no scheduled source covered the Web Audio clock for more than one sample. These intervals include browser and host scheduling effects. They do not establish device underruns.',
+    table(['Workload', 'Plays per engine', 'Rust plays with gaps', 'Blood plays with gaps', 'Total Rust gap ms', 'Total Blood gap ms'],
+      cases.map(c => [c.name, m.pairs, interrupted(c,'rust'), interrupted(c,'blood'), total(c,'rust'), total(c,'blood')])));
+  return sections.join('\n\n') + '\n';
 }

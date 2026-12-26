@@ -5,6 +5,10 @@
   if (window.__productionBrowserObserver) throw new Error('observer already installed');
   const rows = {requests: [], decodes: [], schedules: [], states: [], visibility: [], cancellations: [], failures: []};
   const pending = new Set(), buffers = new WeakMap(), audioMetadata = new Map(), byteMetadata = new WeakMap();
+  // The paired playback benchmark compares a fixed two-second prefix even
+  // when the scheduler splits requests at different maintenance boundaries.
+  // Normal qualification runs retain only metadata, as before.
+  const pcmPrefix = window.__productionObservePrefix === true ? new Float32Array(2 * 96000) : null;
   // Long qualification runs may explicitly reserve a larger, still fixed
   // metadata window. This never changes the shipped player's retention caps.
   const cap = window.__productionObserverRowCap ?? 2048;
@@ -167,6 +171,10 @@
               || row.nativeChannels !== row.channels || maxNativeDifference !== 0) {
             throw new Error('decoded excerpts must preserve native PCM without per-chunk resampling');
           }
+          if (pcmPrefix && metadata?.excerpt) {
+            const offset = metadata.excerpt.startFrame * row.channels;
+            if (offset < pcmPrefix.length) pcmPrefix.set(interleaved.subarray(0, pcmPrefix.length - offset), offset);
+          }
         })());
         return buffer;
       });
@@ -201,6 +209,7 @@
   document.addEventListener('visibilitychange', () => add('visibility', {
     state: document.visibilityState, at: performance.now(), audioTime: window.__productionAudioContext?.currentTime}));
   window.__productionBrowserObserver = {
+    pcmPrefix,
     mark: label => ({label, at: performance.now(), schedules: rows.schedules.length,
       requests: rows.requests.length, decodes: rows.decodes.length,
       audioTime: window.__productionAudioContext?.currentTime}),

@@ -19,16 +19,17 @@ const {values} = parseArgs({allowNegative: true, options: {
 }});
 const {suite} = values;
 if (values.output) assert(!existsSync(values.output), 'Choose a new report directory');
-assert(['pipeline', 'routing', 'e2e', 'live', 'web'].includes(suite), 'Use --suite e2e, live, web, pipeline or routing');
+assert(['pipeline', 'routing', 'e2e', 'live', 'companion', 'web'].includes(suite), 'Use --suite e2e, live, companion, web, pipeline or routing');
 // Primary end-to-end runs use normal production builds and requests.
 // Stage timers and work counters are opt-in for the SDK and CLI.
 const audit = values.audit ?? (suite === 'pipeline' || suite === 'routing');
-assert(!audit || suite !== 'web', 'Browser renders have no native execution audit');
+assert(!audit || !['web', 'companion'].includes(suite), 'Use production timings for the browser suites');
 const pairs = Number(values.pairs);
 const sampleRate = Number(values.rate);
 assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0,
   'Use an even --pairs count from 6 to 200');
 assert([44100, 48000, 96000].includes(sampleRate), 'Unsupported --rate');
+if (suite === 'companion') assert.equal(sampleRate, 48000, 'Companion test playback uses 48000 Hz');
 const warmups = 2;
 const options = {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 8 * 1024 * 1024};
 const command = (bin, ...args) => execFileSync(bin, args, options).trim();
@@ -43,7 +44,7 @@ function readLimit(file) {
   catch { return null; } // Linux cgroup v2 is optional.
 }
 const metadata = {
-  comparison: 'standalone', entry: suite === 'web' ? 'AudioCode Web renderScore' : suite === 'live' ? 'Node NativeDevSession' : suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
+  comparison: 'standalone', entry: suite === 'companion' ? 'Companion Play in Chromium' : suite === 'web' ? 'AudioCode Web renderScore' : suite === 'live' ? 'Node NativeDevSession' : suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
   date: new Date().toISOString(), revision: command('git', 'rev-parse', 'HEAD'),
   dirty: Boolean(command('git', 'status', '--porcelain')),
   cpuMax: readLimit('cpu.max'), memoryMax: readLimit('memory.max'), rustc: command('rustc', '--version'),
@@ -77,7 +78,8 @@ async function nativeBench() {
   const importImpulse = (bin, file, root) => JSON.parse(command(bin, 'import', '--source', file,
     '--as', 'bench/ir', '--project-root', root, '--artifact-root', root));
 
-  const all = suite === 'live' ? liveProjects() : suite === 'e2e' ? projects() : suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
+  const all = suite === 'companion' ? liveProjects().map(({name, source, options}) =>
+    ({name: name.replace('live-', 'player-'), source, options})) : suite === 'live' ? liveProjects() : suite === 'e2e' ? projects() : suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
   const scenarios = all.filter(item => !values.case || item.name === values.case);
   assert(scenarios.length, 'Unknown benchmark case for this suite');
   const rows = new Map();
@@ -96,6 +98,17 @@ async function nativeBench() {
       rows.set(name, {name, hit, settings: item.settings, input: item.source ?
         {source: item.source, files: item.files, edit: item.edit} : {irHash: hash(item.ir)}, work: {}, samples: []});
     }
+  }
+
+  function companion(item, side, {path, env}) {
+    const stdout = execFileSync(process.execPath, ['benchmarks/blood/player.mjs', path], {...renderOptions, env});
+    const {signature, metrics} = JSON.parse(stdout);
+    const row = rows.get(item.name);
+    metadata.browser ??= signature.userAgent;
+    assert.equal(signature.userAgent, metadata.browser);
+    row.signature ??= signature;
+    assert.deepEqual(signature, row.signature, 'Playback changed for ' + row.name + ' (' + side + ')');
+    return metrics;
   }
 
   function live(item, side, {path, env}) {
@@ -168,7 +181,8 @@ async function nativeBench() {
     }
     for (const hit of item.hit ? [false, true] : [false]) {
       const pair = {first: order[0]};
-      for (const side of order) pair[side] = suite === 'live' ? live(item, side, jobs[side]) : render(item, side, jobs[side], hit);
+      const measure = suite === 'live' ? live : suite === 'companion' ? companion : render;
+      for (const side of order) pair[side] = measure(item, side, jobs[side], hit);
       if (record) rows.get(item.name + (hit ? '-hit' : '')).samples.push(pair);
     }
   });

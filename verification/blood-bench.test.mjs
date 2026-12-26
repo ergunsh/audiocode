@@ -99,7 +99,7 @@ test('Elapsed totals add matching rounds before taking medians and keep hits sep
 test('Matrix keeps production timings separate, checks balanced pairs and recomputes summaries', async () => {
   const {checkPairing, checkSamples, matrixJobs} = await import('../benchmarks/blood/matrix-checks.mjs');
   const jobs = matrixJobs({pairs: 30, rates: [48000, 44100, 96000], web: true});
-  assert.equal(jobs.length, 19);
+  assert.equal(jobs.length, 20);
   assert.equal(jobs.filter(job => job.suite === 'web').length, 1);
   assert.equal(jobs.filter(job => job.audit && job.suite === 'live').length, 3);
   assert.throws(() => matrixJobs({pairs: 11, rates: [48000], web: false}));

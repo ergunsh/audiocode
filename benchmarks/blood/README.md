@@ -17,14 +17,16 @@ npm run bench:blood
 
 The default is 20 measured pairs at 48 kHz, plus two warm-up pairs for each
 case. Choose an even number of pairs from 6 to 200. Lower counts are useful
-for a trial. The browser suite needs `agent-browser` and Chromium, the
-`wasm32-unknown-unknown` Rust target and `wasm-ld`.
+for a trial. Both browser suites need `agent-browser` and Chromium.
+The Web studio also needs the `wasm32-unknown-unknown` Rust target and
+`wasm-ld`.
 
 ```sh
 npm run bench:blood -- --case double-take --rate 96000 --pairs 6
 npm run bench:blood -- --suite live
 npm run bench:blood -- --suite e2e --audit
 npm run bench:blood -- --suite web
+npm run bench:blood -- --suite companion
 npm run bench:blood -- --suite pipeline
 npm run bench:blood -- --suite routing
 ```
@@ -32,13 +34,13 @@ npm run bench:blood -- --suite routing
 The `e2e` and `live` suites default to production wall timing with execution
 counters disabled. Add `--audit` for instrumented timings. The native
 `pipeline` and `routing` suites include the audit by default. Use `--no-audit`
-to time them without counters. The web studio has no execution audit.
+to time them without counters. The browser suites run without execution counters.
 
 For the full matrix, run all suites sequentially. This takes hours.
 The native runs cover 48, 44.1 and 96 kHz. Each rate has production CLI
 and live runs, separate profiled CLI and live runs, the native pipeline
-and the routing cases. There is one 48 kHz browser run. Use `--rate 48000`
-to select a single native rate or `--no-web` to omit the browser run.
+and the routing cases. The Web studio and Companion each run at 48 kHz. Use `--rate 48000`
+to select a single native rate or `--no-web` to omit both browser runs.
 
 ```sh
 npm run bench:blood:matrix -- --pairs 30
@@ -74,6 +76,7 @@ node benchmarks/blood/combine.mjs path/to/48k/results.json path/to/96k/results.j
 | --- | --- | --- |
 | [`e2e`](projects.mjs) | Launch `node dist/cli.js render` through CLI exit, including project evaluation, compilation, native engine startup, rendering, publication, cache maintenance and JSON output | Short tone, Tune in full and as a range, routing export and analysis, effect automation, nonlinear oversampling, stretch and pitch, Glasshouse and Double Take. Four repeat requests use the preceding render's cache. |
 | [`live`](live.mjs) | Launch a Node SDK client through a verified 75 ms packet, then time 20 consecutive 100 ms requests, a save and the first edited packet, and a seek to 550 ms and the following packet | Tune, Routing, Glasshouse and Double Take. Each session applies a real source edit. |
+| [`companion`](player.mjs) | Trusted Play click in the loaded Chromium player through signal onset on the Web Audio clock, including native rendering, HTTP, decoding and scheduling | Tune, Routing, Glasshouse and Double Take. The observer follows two seconds of playback and measures gaps between scheduled sources. |
 | [`web`](web.mjs) | The studio's `renderScore` call through returned master, stems, WAV and editor data, including sandbox, worker, TypeScript compilation, Wasm initialization and rendering | Tone, Beat, Tune and Routing in one Chromium session at 48 kHz. Runtime assets are warm. Each render starts a new worker. |
 | [`pipeline`](cases.mjs) | Spawn `audio-engine render` with canonical IR on disk through process exit | Tone, 24-branch routing, seeded noise, band-limited oscillators, automation, 12 filters, stereo convolution, preview, range with preroll, final export and chord voices. Preview and export also measure a cache hit. |
 | [`routing`](cases.mjs) | The same native boundary, isolating graph operations | The routing workload and chains of 24 nodes for summation, three multiply modes, gain and two pan laws. |
@@ -91,7 +94,9 @@ Filesystem cache, CPU frequency and other machine state can persist. Preparing
 test inputs, importing the two synthetic clip sources, compiling the SDK and
 checking output after each timer are excluded. Live timings include the SDK's
 usual packet verification. The worker and SDK benchmarks stop before device
-buffers, speakers, browser painting or network delivery.
+buffers, speakers, browser painting or network delivery. The Companion
+benchmark includes the local server and Chromium. It stops at Web Audio
+and runs in a fresh browser session with the default playback policy.
 
 ## Which results count
 
@@ -110,6 +115,14 @@ buffers, speakers, browser painting or network delivery.
   classification. The raw report includes every steady packet time. The p95
   is nearest rank within each session. A service time above 100 ms signals
   queue pressure. It does not by itself establish an audible dropout.
+* Companion uses the [production observer](../../scripts/production-browser-observer.js)
+  to check the native WAV against the browser decode. Request lengths can
+  adapt to queue conditions. The first 96,000 contiguous stereo frames and
+  the first sample at or above −80 dBFS must match across engines. Each
+  source must run to completion. The reported onset uses its scheduled
+  start and the offset of that sample. Uncovered intervals longer than one
+  sample are reported separately. These measurements include observation
+  overhead and exclude physical output latency.
 * Web renders must have matching metadata, deterministic hashes within
   each backend and finite samples. The WAV and each planar output must be
   within one PCM24 step maximum and 0.125 steps RMS across engines. Different

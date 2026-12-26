@@ -6,8 +6,9 @@ export function dashboard(reports) {
     detail: `${m.date.slice(0, 10)} · ${m.cpu} · ${m.platform} ${m.arch} · ${m.rustc} · ${m.bloodc} · ${m.revision.slice(0, 8)}${m.dirty ? ' + edits' : ''}`,
     rows: cases.map(({name, summary}) => ({name, summary})),
     totals: totals.map(({hit, cases, summary}) => ({summary, label: cases.length + ' ' +
-      (hit ? 'cache hits' : m.suite === 'live' ? 'sessions' : m.suite === 'web' ? 'scores' : 'cold requests')})),
-    context: m.suite === 'live' ? 'SDK playback through first audio, 20 steady packets, a saved edit and a seek.' :
+      (hit ? 'cache hits' : ['live', 'companion'].includes(m.suite) ? 'sessions' : m.suite === 'web' ? 'scores' : 'cold requests')})),
+    context: m.suite === 'companion' ? 'Companion Play click to signal onset on the Web Audio clock. The first two seconds of decoded PCM matched exactly.' :
+      m.suite === 'live' ? 'SDK playback through first audio, 20 steady packets, a saved edit and a seek.' :
       m.suite === 'web' ? 'Studio worker through returned audio and editor data. WAV and stems agree within one 24-bit step.' :
         m.suite === 'e2e' ? 'Node startup through score loading, compilation, rendering, publication and CLI exit.' :
           'Native process from prepared IR on disk to exit. Includes process startup and cache maintenance.',
@@ -69,7 +70,8 @@ function mount(data) {
   const names = {
     firstAudioMs: 'Startup to first audio', packetMedianMs: 'Median packet', packetP95Ms: '95th percentile packet',
     packetTotalMs: '20 steady packets', editToAudioMs: 'Save to first revised packet', seekToAudioMs: 'Seek to first packet', openMs: 'Session open',
-    elapsedMs: 'Elapsed time', dspMs: 'DSP elapsed time', dspCpuMs: 'DSP CPU time',
+    elapsedMs: 'Elapsed time', responseMs: 'Play to first response', decodeMs: 'Play to first decoded packet',
+    dspMs: 'DSP elapsed time', dspCpuMs: 'DSP CPU time',
     processCpuMs: 'Process CPU time', commandSetupMs: 'Command setup',
     planningAndCacheMs: 'Planning and cache', measurementAndEncodingMs: 'Measurement and encoding',
     publicationMs: 'Publication', peakRssBytes: 'Peak resident memory',

@@ -70,7 +70,7 @@ export function workloadTotals(cases) {
   // Percentiles, per-packet medians and resident set sizes are not additive.
   const durations = ['elapsedMs', 'commandSetupMs', 'planningAndCacheMs', 'dspMs',
     'measurementAndEncodingMs', 'publicationMs', 'dspCpuMs', 'processCpuMs',
-    'firstAudioMs', 'openMs', 'packetTotalMs', 'editToAudioMs', 'seekToAudioMs'];
+    'firstAudioMs', 'openMs', 'packetTotalMs', 'editToAudioMs', 'seekToAudioMs', 'responseMs', 'decodeMs'];
   const groups = [];
   for (const hit of [false, true]) {
     const rows = cases.filter(c => Boolean(c.hit) === hit);
