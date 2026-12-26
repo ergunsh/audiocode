@@ -558,7 +558,7 @@ try {
   await compare('v0.2-tune');
   await browser('click', '.reset');
   await browser('click', '[aria-label="Select kick-part"]');
-  await wait("document.querySelector('.part-detail h3').textContent==='kick-part' && document.querySelector('.piano-roll:not([hidden])')");
+  await wait("document.querySelector('.part-detail h3').textContent==='kick-part' && !!document.querySelector('.piano-roll:not([hidden])')");
   await evaluate(`(() => {
     const ruler=document.querySelector('.interactive-ruler');
     ruler.focus();
