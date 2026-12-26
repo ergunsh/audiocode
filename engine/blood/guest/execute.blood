@@ -1,0 +1,149 @@
+namespace audiocode
+
+@derive(Copy)
+pub struct WasmFrame { index: u64, pc: u64, base: u64, operands: u64 }
+pub struct Machine {
+    values: Vec<u64> = Vec.filled<u64>(W_LIMIT,0), calls: Vec<WasmFrame> = Vec.with_capacity<WasmFrame>(64),
+}
+priv fn fuel_exhausted() -> EngineError { limit("project DSP exceeded the per-sample instruction budget") }
+priv fn guest_load(mem: [u8], at: u64, op: u32) -> u64 {
+    match op {
+        0x28 | 0x2a | 0x35 => std.bytes.load_u32_le(mem,at).to_u64(),
+        0x29 | 0x2b => std.bytes.load_u64_le(mem,at),
+        0x2c => mem[at].to_i8().to_i32().to_u32().to_u64(),
+        0x2d | 0x31 => mem[at].to_u64(),
+        0x2e => std.bytes.load_u16_le(mem,at).to_i16().to_i32().to_u32().to_u64(),
+        0x2f | 0x33 => std.bytes.load_u16_le(mem,at).to_u64(),
+        0x30 => mem[at].to_i8().to_i64().to_u64(),
+        0x32 => std.bytes.load_u16_le(mem,at).to_i16().to_i64().to_u64(),
+        _ => std.bytes.load_u32_le(mem,at).to_i32().to_i64().to_u64(),
+    }
+}
+priv fn guest_store(mut mem: [u8], at: u64, width: u64, value: u64) {
+    match width {
+        1 => mem[at] = value.to_u8(),
+        2 => std.bytes.store_u16_le_slice(mut mem,at,value.to_u16()),
+        4 => std.bytes.store_u32_le_slice(mut mem,at,value.to_u32()),
+        _ => std.bytes.store_u64_le_slice(mut mem,at,value),
+    }
+}
+priv fn guest_bulk(mut mem: [u8], op: u32, dst: u64, src: u64, size: u64, mut fuel: u64) fails { EngineError } {
+    if dst+size > mem.len() || (op == 0xfc0a && src+size > mem.len()) { fail guest_trap() }
+    let cost = (size+63)/64
+    if cost > fuel { fail fuel_exhausted() }
+    fuel -= cost
+    if op == 0xfc0b { for i in 0..size { mem[dst+i] = src.to_u8() } }
+    else if dst <= src { for i in 0..size { mem[dst+i] = mem[src+i] } }
+    else {
+        let i = size
+        while i > 0 { i -= 1; mem[dst+i] = mem[src+i] }
+    }
+}
+
+priv fn guest_math(op: u32, a: u64, b: u64) -> u64 fails { EngineError } {
+    if op <= 0x4f { return compare_i32(op,a.to_u32(),b.to_u32()) }
+    if op <= 0x5a { return compare_i64(op,a,b) }
+    if op <= 0x60 { return guest_float_compare(op-0x5b,std.f32.from_bits(a.to_u32()).to_f64(),std.f32.from_bits(b.to_u32()).to_f64()) }
+    if op <= 0x66 { return guest_float_compare(op-0x61,std.f64.from_bits(a),std.f64.from_bits(b)) }
+    if op <= 0x78 { return guest_i32(op,a.to_u32(),b.to_u32())?.to_u64() }
+    if op <= 0x8a { return guest_i64(op,a,b)? }
+    if op <= 0x98 { return guest_f32(op,a.to_u32(),b.to_u32()) }
+    if op <= 0xa6 { return guest_f64(op,a,b) }
+    guest_convert(op,a)?
+}
+
+// The operand and call stacks are bounded arrays. Guest recursion never
+// consumes the native stack. No instruction has access to a host pointer.
+pub fn Machine.invoke(mut vm: Machine, mut m: WasmModule, args: [u64]) -> u64 fails { EngineError } {
+    let locals = m.functions[m.main].locals.len()
+    let frame = WasmFrame { index:m.main,pc:1,base:0,operands:locals }
+    let sp = locals
+    let fuel: u64 = 4096
+    vm.calls.clear()
+    for i in 0..12 { vm.values[i] = args[i] }
+    for i in 12..locals { vm.values[i] = 0 }
+    loop {
+        if fuel == 0 { fail fuel_exhausted() }
+        fuel -= 1
+        let function = m.functions[frame.index]
+        if frame.pc == function.code.len() {
+            let returned = m.types[function.signature].output.len()
+            for i in 0..returned { vm.values[frame.base+i] = vm.values[sp-returned+i] }
+            sp = frame.base+returned
+            if vm.calls.is_empty() { return vm.values[0] }
+            frame = vm.calls.pop() catch { _ => fail guest_trap() }
+            continue
+        }
+        let code = function.code[frame.pc]
+        let op = code.op
+        frame.pc += 1
+        if op == 0x20 {
+            vm.values[sp] = vm.values[frame.base+code.a]
+            sp += 1
+        } else if op >= 0x41 && op <= 0x44 {
+            vm.values[sp] = code.a
+            sp += 1
+        } else if op >= 0x45 && op <= 0xfc07 {
+            sp -= code.b
+            let a = vm.values[sp-1]
+            let b = if code.b == 1 { vm.values[sp] } else { 0 }
+            vm.values[sp-1] = guest_math(op,a,b)?
+        } else if op >= 0x28 && op <= 0x3e {
+            let store = op >= 0x36
+            if store { sp -= 1 }
+            let at = vm.values[sp-1].to_u32().to_u64()+code.a
+            if at + code.b > m.memory.len() { fail guest_trap() }
+            if store { guest_store(mut m.memory,at,code.b,vm.values[sp]); sp -= 1 }
+            else { vm.values[sp-1] = guest_load(m.memory,at,op) }
+        } else {
+            match op {
+                1 | 2 | 3 | 0x0b => {},
+                4 => { sp -= 1; if vm.values[sp] == 0 { frame.pc = code.a } },
+                5 => frame.pc = function.code[code.a].b,
+                0x0c | 0x0d | 0x0e | 0x0f => {
+                    let i = code.a
+                    if op == 0x0d { sp -= 1; if vm.values[sp] == 0 { continue } }
+                    if op == 0x0e { sp -= 1; i += std.num.min(code.b,vm.values[sp]) }
+                    let target = function.targets[i]
+                    let at = frame.operands+target.height
+                    for j in 0..target.count { vm.values[at+j] = vm.values[sp-target.count+j] }
+                    sp = at+target.count
+                    frame.pc = function.code[target.label].b
+                },
+                0x10 | 0x11 => {
+                    let index = code.a
+                    if op == 0x11 {
+                        sp -= 1
+                        let slot = vm.values[sp]
+                        if slot >= m.table.len() { fail guest_trap() }
+                        index = m.table[slot]
+                        if index >= m.functions.len() || !same_signature(m.types[code.a],m.types[m.functions[index].signature]) { fail guest_trap() }
+                    }
+                    let next = m.functions[index]
+                    let base = sp-m.types[next.signature].input.len()
+                    let operands = base+next.locals.len()
+                    if vm.calls.len() >= 512 || operands+next.depth > W_LIMIT { fail guest_trap() }
+                    vm.calls.push(frame)
+                    frame = WasmFrame { index,base,pc:1,operands }
+                    for j in sp..operands { vm.values[j] = 0 }
+                    sp = operands
+                },
+                0x1a => sp -= 1,
+                0x1b | 0x1c => {
+                    sp -= 2
+                    if vm.values[sp+1] == 0 { vm.values[sp-1] = vm.values[sp] }
+                },
+                0x21 | 0x22 => { vm.values[frame.base+code.a] = vm.values[sp-1]; if op == 0x21 { sp -= 1 } },
+                0x23 => { vm.values[sp] = m.globals[code.a]; sp += 1 },
+                0x24 => { sp -= 1; m.globals[code.a] = vm.values[sp] },
+                0x3f => { vm.values[sp] = m.memory.len()/65536; sp += 1 },
+                0x40 => vm.values[sp-1] = if vm.values[sp-1] == 0 { m.memory.len()/65536 } else { 4294967295 },
+                0xfc0a | 0xfc0b => {
+                    sp -= 3
+                    guest_bulk(mut m.memory,op,vm.values[sp],vm.values[sp+1],vm.values[sp+2],mut fuel)?
+                },
+                _ => fail guest_trap(),
+            }
+        }
+    }
+}

@@ -1,0 +1,119 @@
+namespace audiocode
+
+// Bounded binary reader for project DSP v1. The end of the current function
+// or section is authoritative, even if a longer module follows it.
+pub const W_I32: u8 = 0x7f
+pub const W_I64: u8 = 0x7e
+pub const W_F32: u8 = 0x7d
+pub const W_F64: u8 = 0x7c
+pub const W_LIMIT: u64 = 16384
+
+pub struct WasmReader { bytes: Vec<u8>, at: u64 = 0, end: u64 }
+priv fn malformed_wasm() -> EngineError { guest_error("invalid WebAssembly module") }
+priv fn wasm_require(ok: bool) fails { EngineError } { if !ok { fail malformed_wasm() } }
+
+pub fn WasmReader.byte(mut r: WasmReader) -> u8 fails { EngineError } {
+    if r.at >= r.end { fail malformed_wasm() }
+    let b = r.bytes[r.at]
+    r.at += 1
+    b
+}
+// Signed and unsigned LEB128, including valid non-minimal encodings. Validate
+// the unused high bits before shifting the final partial group.
+pub fn WasmReader.leb(mut r: WasmReader, bits: u64, signed: bool) -> u64 fails { EngineError } {
+    let n: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let b = r.byte()?.to_u64()
+        if shift+7 > bits {
+            let count = bits-shift
+            let high = b >> count
+            let negative = signed && (b & (1u64 << (count-1))) != 0
+            if (b & 128) != 0 || high != (if negative { 127u64 >> count } else { 0 }) { fail malformed_wasm() }
+        }
+        n |= (b & 127) << shift
+        shift += 7
+        if b < 128 {
+            if signed && (b & 64) != 0 && shift < 64 { n |= std.u64.MAX << shift }
+            return n
+        }
+        if shift >= bits { fail malformed_wasm() }
+    }
+}
+pub fn WasmReader.unsigned(mut r: WasmReader) -> u64 fails { EngineError } { r.leb(32,false)? }
+pub fn WasmReader.extent(mut r: WasmReader) -> u64 fails { EngineError } {
+    let n = r.unsigned()?
+    wasm_require(n <= r.end-r.at)?
+    r.at+n
+}
+pub fn WasmReader.name(mut r: WasmReader) -> str fails { EngineError } {
+    let stop = r.extent()?
+    let s = std.text.from_utf8_slice(r.bytes[r.at..stop]) catch { _ => fail malformed_wasm() }
+    r.at = stop
+    s
+}
+pub fn WasmReader.value_type(mut r: WasmReader) -> u8 fails { EngineError } {
+    let ty = r.byte()?
+    wasm_require(ty >= W_F64 && ty <= W_I32)?
+    ty
+}
+pub fn WasmReader.type_list(mut r: WasmReader) -> Vec<u8> fails { EngineError } {
+    let count = r.unsigned()?
+    if count > 128 { fail guest_error("function signature too large") }
+    let values: Vec<u8> = []
+    for i in 0..count { values.push(r.value_type()?) }
+    values
+}
+pub fn WasmReader.immediate(mut r: WasmReader, ty: u8) -> u64 fails { EngineError } {
+    match ty {
+        0x7f => r.leb(32,true)?.to_u32().to_u64(),
+        0x7e => r.leb(64,true)?,
+        0x7d => {
+            if r.end-r.at < 4 { fail malformed_wasm() }
+            r.at += 4
+            std.bytes.load_u32_le(r.bytes,r.at-4).to_u64()
+        },
+        0x7c => {
+            if r.end-r.at < 8 { fail malformed_wasm() }
+            r.at += 8
+            std.bytes.load_u64_le(r.bytes,r.at-8)
+        },
+        _ => fail malformed_wasm(),
+    }
+}
+pub fn WasmReader.initial(mut r: WasmReader, ty: u8) -> u64 fails { EngineError } {
+    let op = r.byte()?
+    wasm_require(op == 0x41 + (W_I32-ty))?
+    let n = r.immediate(ty)?
+    wasm_require(r.byte()? == 0x0b)?
+    n
+}
+pub fn WasmReader.fixed_size(mut r: WasmReader, min: u64, max: u64) -> u64 fails { EngineError } {
+    wasm_require(r.unsigned()? == 1)?
+    let count = r.unsigned()?
+    wasm_require(count >= min && count <= max && count == r.unsigned()?)?
+    count
+}
+
+pub struct WasmType { input: Vec<u8>, output: Vec<u8> }
+@derive(Copy)
+pub struct WasmBranch { label: u64 = 0, height: u64 = 0, count: u64 = 0 }
+@derive(Copy)
+pub struct WasmCode { op: u32, a: u64 = 0, b: u64 = 0 }
+pub struct WasmFunction {
+    signature: u64, locals: Vec<u8> = [], code: Vec<WasmCode> = [], targets: Vec<WasmBranch> = [], depth: u64 = 0,
+}
+pub struct WasmModule {
+    types: Vec<WasmType> = [], functions: Vec<WasmFunction> = [], table: Vec<u64> = [], has_table: bool = false,
+    global_types: Vec<u8> = [], stack: u64 = std.u64.MAX, globals: Vec<u64> = [],
+    memory: Vec<u8> = [], main: u64 = std.u64.MAX, declared_data: u64 = std.u64.MAX,
+    total_locals: u64 = 0, total_targets: u64 = 0,
+}
+
+test "bounded Wasm integer decoding validates unused high bits" {
+    let r = WasmReader { bytes:[0xff,0xff,0xff,0xff,0x0f,0x7f,0xff,0xff,0xff,0xff,0x1f],end:11 }
+    assert r.unsigned()? == 4294967295
+    assert r.leb(32,true)? == std.u64.MAX
+    let too_large = try { r.unsigned()? }
+    assert too_large is .Err(_)
+}

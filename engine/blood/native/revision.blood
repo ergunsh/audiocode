@@ -149,6 +149,12 @@ priv fn apply_revision(mut s: Session, p: J, mut next: Session, project: J, q: J
                 std.mem.swap(mut next.plan.graph,mut s.plan.graph)
                 std.mem.swap(mut next.plan.clips,mut s.plan.clips)
             }
+            if kind == "parameters" {
+                s.live.mixer.master.adopt_parameters(mut next.live.mixer.master)
+                for i in 0..s.live.mixer.buses.len() {
+                    s.live.mixer.buses[i].chain.adopt_parameters(mut next.live.mixer.buses[i].chain)
+                }
+            }
             adopt_route(mut s,mut next)
         }
         next.live.take = digest("apply-revision:${s.live.take}:${next.request.project_hash}:${next.live.listening.hash}:$generation:$cursor:$at:$kind:${next.live.initialization}")

@@ -1,0 +1,127 @@
+namespace audiocode
+
+priv fn read_branch(mut r: WasmReader, mut stack: TypeStack, mut f: WasmFunction, op: u32) -> WasmCode fails { EngineError } {
+    let code = WasmCode { op,a:f.targets.len() }
+    if op == 0x0d || op == 0x0e { let _ = stack.pop_type(W_I32)? }
+    if op == 0x0e {
+        let n = r.unsigned()?
+        if n > 8192 { fail guest_error("branch table exceeds limit") }
+        code.b = n
+        let first = stack.branch(mut f,r.unsigned()?,std.u64.MAX)?
+        for i in 0..n { let _ = stack.branch(mut f,r.unsigned()?,first)? }
+    } else {
+        let depth = if op == 0x0f { stack.blocks.len()-1 } else { r.unsigned()? }
+        let _ = stack.branch(mut f,depth,std.u64.MAX)?
+    }
+    if op != 0x0d { stack.dead() }
+    code
+}
+
+priv fn read_instruction(mut r: WasmReader, module: WasmModule, mut f: WasmFunction, mut s: TypeStack)
+    -> WasmCode fails { EngineError } {
+    let op = r.byte()?.to_u32()
+    if op == 0xfc {
+        let extended = r.unsigned()?
+        wasm_require(extended <= 11)?
+        op = 0xfc00 + extended.to_u32()
+    }
+    let code = WasmCode { op }
+    if op >= 0x28 && op <= 0x3e {
+        wasm_require(!module.memory.is_empty() && r.unsigned()? <= guest_alignment(op))?
+        code.a = r.unsigned()?
+        code.b = 1u64 << guest_alignment(op)
+        if op >= 0x36 { let _ = s.pop_type(guest_memory_type(op))? }
+        let _ = s.pop_type(W_I32)?
+        if op < 0x36 { s.push_type(guest_memory_type(op))? }
+    } else if op >= 0x41 && op <= 0x44 {
+        let ty = W_I32-(op-0x41).to_u8()
+        code.a = r.immediate(ty)?
+        s.push_type(ty)?
+    } else if op >= 0x45 && op <= 0xc4 || (op >= 0xfc00 && op <= 0xfc07) {
+        let (input,output) = numeric_types(op)?
+        let _ = s.pop_type(input)?
+        if binary_numeric(op) { let _ = s.pop_type(input)?; code.b = 1 }
+        s.push_type(output)?
+    } else {
+        match op {
+            0 => s.dead(),
+            1 => {},
+            2 | 3 | 4 => s.begin(op,f.code.len(),r.block_type(module)?)?,
+            5 | 0x0b => {
+                code.a = s.blocks[s.blocks.len()-1].label
+                s.finish(mut f,op)?
+            },
+            0x0c | 0x0d | 0x0e | 0x0f => code = read_branch(mut r,mut s,mut f,op)?,
+            0x10 | 0x11 => {
+                code.a = r.unsigned()?
+                let index = code.a
+                if op == 0x10 {
+                    wasm_require(index < module.functions.len())?
+                    index = module.functions[index].signature
+                } else {
+                    wasm_require(module.has_table && r.unsigned()? == 0 && index < module.types.len())?
+                    let _ = s.pop_type(W_I32)?
+                }
+                s.take_types(module.types[index].input)?
+                s.give(module.types[index].output)?
+            },
+            0x1a => { let _ = s.pop_type(0)? },
+            0x1b | 0x1c => {
+                let t: u8 = 0
+                if op == 0x1c { wasm_require(r.unsigned()? == 1)?; t = r.value_type()? }
+                let _ = s.pop_type(W_I32)?
+                let a = s.pop_type(t)?
+                let b = s.pop_type(a)?
+                s.push_type(if a != 0 { a } else { b })?
+            },
+            0x20 | 0x21 | 0x22 => {
+                code.a = r.unsigned()?
+                wasm_require(code.a < f.locals.len())?
+                if op != 0x20 { let _ = s.pop_type(f.locals[code.a])? }
+                if op != 0x21 { s.push_type(f.locals[code.a])? }
+            },
+            0x23 | 0x24 => {
+                code.a = r.unsigned()?
+                wasm_require(code.a < module.globals.len())?
+                if op == 0x23 { s.push_type(module.global_types[code.a])? }
+                else { wasm_require(code.a == module.stack)?; let _ = s.pop_type(W_I32)? }
+            },
+            0x3f | 0x40 => {
+                wasm_require(!module.memory.is_empty() && r.byte()? == 0)?
+                if op == 0x40 { let _ = s.pop_type(W_I32)? }
+                s.push_type(W_I32)?
+            },
+            0xfc0a | 0xfc0b => {
+                wasm_require(!module.memory.is_empty() && r.byte()? == 0)?
+                if op == 0xfc0a { wasm_require(r.byte()? == 0)? }
+                s.take_types([W_I32,W_I32,W_I32])?
+            },
+            _ => fail guest_error("unsupported project DSP instruction"),
+        }
+    }
+    code
+}
+
+priv fn read_function(mut r: WasmReader, m: WasmModule, index: u64) -> WasmFunction fails { EngineError } {
+    let sig = m.functions[index].signature
+    let ty = m.types[sig]
+    let f = WasmFunction { signature:sig,locals:ty.input.clone(),code:[WasmCode { op:0xff }] }
+    let n = r.unsigned()?
+    wasm_require(n <= r.end-r.at)?
+    for i in 0..n {
+        let count = r.unsigned()?
+        let kind = r.value_type()?
+        if count + f.locals.len() > W_LIMIT { fail guest_error("local storage exceeds limit") }
+        for j in 0..count { f.locals.push(kind) }
+    }
+    let s = TypeStack {}
+    s.begin(0xff,0,WasmType { input:[],output:ty.output.clone() })?
+    while !s.blocks.is_empty() {
+        let code = read_instruction(mut r,m,mut f,mut s)?
+        f.code.push(code)
+    }
+    wasm_require(r.at == r.end)?
+    f.depth = s.depth
+    wasm_require(f.depth + f.locals.len() <= W_LIMIT)?
+    f
+}

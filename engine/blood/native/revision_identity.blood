@@ -77,7 +77,7 @@ priv fn revision_identity(p: J) -> RevisionIdentity {
     let fixed = digest(object(dependencies))
     let notes = digest("$top:$fixed")
     let patterns = digest(canonical(p.field("patterns")))
-    let identity = RevisionIdentity { fader:digest("$notes:$patterns"),notes }
+    let identity = RevisionIdentity { parameters:guest_signature(p),fader:digest("$notes:$patterns"),notes }
     if source_kind(p) == "arrangement" && p.field("clips").len() > 0 {
         identity.timeline = digest("$top:${bound_references(p,"")}")
         for id in p.field("clips").keys() { identity.clips.insert(id.clone(),bound_references(p,id)) }

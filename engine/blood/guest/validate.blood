@@ -1,0 +1,144 @@
+namespace audiocode
+
+// Validate the operand stack and resolve structured branches once. The
+// runtime jumps to labelled instructions without decoding arbitrary bytes.
+pub struct WasmBlock {
+    op: u32, label: u64, base: u64, input: Vec<u8>, output: Vec<u8>,
+    unreachable: bool = false, alternate: bool = false,
+}
+pub struct TypeStack {
+    values: Vec<u8> = [], blocks: Vec<WasmBlock> = [], depth: u64 = 0,
+}
+pub fn TypeStack.push_type(mut s: TypeStack, ty: u8) fails { EngineError } {
+    if s.values.len() >= W_LIMIT { fail guest_error("operand stack exceeds limit") }
+    s.values.push(ty)
+    s.depth = std.num.max(s.depth,s.values.len())
+}
+pub fn TypeStack.pop_type(mut s: TypeStack, expected: u8) -> u8 fails { EngineError } {
+    let block = s.blocks[s.blocks.len()-1]
+    if s.values.len() == block.base && block.unreachable { return expected }
+    if s.values.len() <= block.base { fail malformed_wasm() }
+    let ty = s.values.pop() catch { _ => fail malformed_wasm() }
+    if ty != 0 && expected != 0 && ty != expected { fail malformed_wasm() }
+    ty
+}
+pub fn TypeStack.give(mut s: TypeStack, types: [u8]) fails { EngineError } {
+    for ty in types { s.push_type(ty)? }
+}
+pub fn TypeStack.take_types(mut s: TypeStack, types: [u8]) fails { EngineError } {
+    let n = types.len()
+    while n > 0 { n -= 1; let _ = s.pop_type(types[n])? }
+}
+pub fn TypeStack.dead(mut s: TypeStack) {
+    let i = s.blocks.len()-1
+    s.values.truncate(s.blocks[i].base)
+    s.blocks[i].unreachable = true
+}
+priv fn same_types(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+priv fn same_signature(a: WasmType, b: WasmType) -> bool {
+    same_types(a.input,b.input) && same_types(a.output,b.output)
+}
+pub fn WasmReader.block_type(mut r: WasmReader, module: WasmModule) -> WasmType fails { EngineError } {
+    let tag = r.byte()?
+    if tag == 0x40 { return WasmType { input:[],output:[] } }
+    if tag >= W_F64 && tag <= W_I32 { return WasmType { input:[],output:[tag] } }
+    r.at -= 1
+    let index = r.leb(33,true)?
+    if index >= module.types.len() { fail malformed_wasm() }
+    WasmType { input:module.types[index].input.clone(),output:module.types[index].output.clone() }
+}
+pub fn TypeStack.begin(mut s: TypeStack, op: u32, label: u64, move signature: WasmType) fails { EngineError } {
+    if s.blocks.len() >= 512 { fail guest_error("control nesting exceeds limit") }
+    if op == 4 { let _ = s.pop_type(W_I32)? }
+    if op != 0xff { s.take_types(signature.input)? }
+    let base = s.values.len()
+    s.give(signature.input)?
+    s.blocks.push(WasmBlock { op,label,base,input:signature.input,output:signature.output })
+}
+pub fn TypeStack.finish(mut s: TypeStack, mut f: WasmFunction, op: u32) fails { EngineError } {
+    let i = s.blocks.len()-1
+    let out = s.blocks[i].output.clone()
+    s.take_types(out)?
+    let block = s.blocks.pop() catch { _ => fail malformed_wasm() }
+    wasm_require(s.values.len() == block.base)?
+    if op == 5 {
+        wasm_require(block.op == 4 && !block.alternate)?
+        f.code[block.label].a = f.code.len()+1
+        block.alternate = true
+        block.unreachable = false
+        s.give(block.input)?
+        s.blocks.push(block)
+    } else {
+        if block.op == 4 && !block.alternate {
+            wasm_require(same_types(block.input,block.output))?
+            f.code[block.label].a = f.code.len()+1
+        }
+        f.code[block.label].b = if block.op == 3 { block.label+1 } else { f.code.len()+1 }
+        s.give(out)?
+    }
+}
+pub fn TypeStack.branch(mut s: TypeStack, mut f: WasmFunction, depth: u64, matches: u64) -> u64 fails { EngineError } {
+    if depth >= s.blocks.len() { fail malformed_wasm() }
+    let i = s.blocks.len()-1-depth
+    let ty = if s.blocks[i].op == 3 { s.blocks[i].input.clone() } else { s.blocks[i].output.clone() }
+    if matches != std.u64.MAX {
+        let other = if s.blocks[matches].op == 3 { s.blocks[matches].input.clone() } else { s.blocks[matches].output.clone() }
+        wasm_require(same_types(other,ty))?
+    } else {
+        s.take_types(ty)?
+        s.give(ty)?
+    }
+    f.targets.push(WasmBranch { label:s.blocks[i].label,height:s.blocks[i].base,count:ty.len() })
+    i
+}
+
+priv fn guest_memory_type(op: u32) -> u8 {
+    match op {
+        0x28 | 0x2c | 0x2d | 0x2e | 0x2f | 0x36 | 0x3a | 0x3b => W_I32,
+        0x2a | 0x38 => W_F32,
+        0x2b | 0x39 => W_F64,
+        _ => W_I64,
+    }
+}
+priv fn guest_alignment(op: u32) -> u64 {
+    match op {
+        0x29 | 0x2b | 0x37 | 0x39 => 3,
+        0x28 | 0x2a | 0x34 | 0x35 | 0x36 | 0x38 | 0x3e => 2,
+        0x2e | 0x2f | 0x32 | 0x33 | 0x3b | 0x3d => 1,
+        _ => 0,
+    }
+}
+priv fn binary_numeric(op: u32) -> bool {
+    (op >= 0x46 && op <= 0x66 && op != 0x50) || (op >= 0x6a && op <= 0x78) ||
+    (op >= 0x7c && op <= 0x8a) || (op >= 0x92 && op <= 0x98) || (op >= 0xa0 && op <= 0xa6)
+}
+priv fn numeric_types(op: u32) -> (u8,u8) fails { EngineError } {
+    if op >= 0xfc00 && op <= 0xfc07 {
+        return (if (op & 2) == 0 { W_F32 } else { W_F64 },if op < 0xfc04 { W_I32 } else { W_I64 })
+    }
+    if op < 0x45 || op > 0xc4 { fail guest_error("unsupported instruction") }
+    if op <= 0x4f { return (W_I32,W_I32) }
+    if op <= 0x5a { return (W_I64,W_I32) }
+    if op <= 0x60 { return (W_F32,W_I32) }
+    if op <= 0x66 { return (W_F64,W_I32) }
+    if op <= 0x78 { return (W_I32,W_I32) }
+    if op <= 0x8a { return (W_I64,W_I64) }
+    if op <= 0x98 { return (W_F32,W_F32) }
+    if op <= 0xa6 { return (W_F64,W_F64) }
+    match op {
+        0xa7 => (W_I64,W_I32),
+        0xa8 | 0xa9 | 0xbc => (W_F32,W_I32), 0xaa | 0xab => (W_F64,W_I32),
+        0xac | 0xad => (W_I32,W_I64),
+        0xae | 0xaf => (W_F32,W_I64), 0xb0 | 0xb1 | 0xbd => (W_F64,W_I64),
+        0xb2 | 0xb3 | 0xbe => (W_I32,W_F32), 0xb4 | 0xb5 => (W_I64,W_F32),
+        0xb6 => (W_F64,W_F32),
+        0xb7 | 0xb8 => (W_I32,W_F64), 0xb9 | 0xba | 0xbf => (W_I64,W_F64),
+        0xbb => (W_F32,W_F64), 0xc0 | 0xc1 => (W_I32,W_I32),
+        0xc2 | 0xc3 | 0xc4 => (W_I64,W_I64),
+        _ => fail guest_trap(),
+    }
+}

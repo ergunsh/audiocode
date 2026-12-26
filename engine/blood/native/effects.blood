@@ -113,6 +113,13 @@ priv fn process_chain(p: J, chain: J, ctx: Binding, clock: MusicalClock, frames:
                     truncate_pcm(mut audio,frames + t.latency + t.tail)
                 }
             },
+            "wasm-v1" => {
+                t.tail += guest_tail(effect,ctx.rate)?
+                if process {
+                    let guest = guest_effect(effect,ctx)?
+                    guest.render(mut audio,0,t.latency,frames+t.latency+t.tail)?
+                }
+            },
             "distortion" => {
                 let transfer = saturation_kind(effect.s("kind"))?
                 let drive = param(effect.field("drive"),ctx)?

@@ -1,0 +1,136 @@
+namespace audiocode
+
+pub struct GuestParameter { value: Param, low: f64, high: f64 }
+pub struct GuestEffect {
+    module: WasmModule, vm: Machine = Machine {}, controls: Vec<GuestParameter> = [], tail: u64,
+}
+
+priv fn guest_tail(e: J, rate: f64) -> u64 fails { EngineError } {
+    let v = e.field("maxTail")
+    if v.len() != 2 || v.s("unit") != "ms" || !v.field("value").number() || v.value() < 0.0 || v.value() > 60000.0 {
+        fail guest_error("maxTail must be 0 to 60000 milliseconds")
+    }
+    round_even(v.value()*rate/1000.0).to_u64()
+}
+priv fn guest_key(key: str) -> bool {
+    if key.len() == 0 || key.len() > 20 { return false }
+    let bytes: [u8] = key
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { continue }
+        if i > 0 && ((c >= '0' && c <= '9') || c == '_') { continue }
+        return false
+    }
+    true
+}
+priv fn check_unit_value(name: str, value: f64) needs { Libm } fails { EngineError } {
+    let ok = match name {
+        "hz" | "ms" | "beats" | "q" => value > 0.0,
+        "norm" => value >= 0.0 && value <= 1.0,
+        "db-gain" => Libm.powf(10.0,value.to_f32()/20.0).is_finite(),
+        "dbfs" => true,
+        _ => false,
+    }
+    if !ok || !value.is_finite() { fail bad_value("invalid $name value") }
+}
+priv fn guest_effect(e: J, ctx: Binding) -> GuestEffect needs { Libm } fails { EngineError } {
+    expect_fields(e,["id","type","maxTail","parameters","wasm","structuralHash"],"INVALID_IR")?
+    let tail = guest_tail(e,ctx.rate)?
+    let params = e.field("parameters")
+    if !params.array() || params.len() == 0 || params.len() > 8 { fail guest_error("expected 1 to 8 parameters") }
+    let entry = "audiocode_v1"
+    let seen: Set<str> = Set.new()
+    let controls: Vec<GuestParameter> = []
+    for item in params.items() {
+        expect_fields(item,["key","unit","min","max","value"],"INVALID_IR")?
+        let key = item.s("key")
+        if !guest_key(key) || !seen.insert(key.clone()) { fail guest_error("invalid or duplicate parameter key") }
+        entry.push("_${key.len()}_$key")
+        let name = item.s("unit")
+        if name != "norm" && name != "hz" && name != "ms" && name != "db-gain" { fail guest_error("unsupported parameter unit") }
+        let low = item.f("min")
+        let high = item.f("max")
+        if !item.field("min").number() || !item.field("max").number() || low < -1.0e6 || high > 1.0e6 || low >= high {
+            fail guest_error("invalid parameter bounds")
+        }
+        check_unit_value(name,low)?
+        check_unit_value(name,high)?
+        let arg = item.field("value")
+        if arg.s("unit") != name && arg.field("control").s("unit") != name { fail bad_value("DSP parameter unit mismatch") }
+        let value = param(arg,ctx)?
+        if value.literal() {
+            check_unit_value(name,value.constant())?
+            if value.constant() < low || value.constant() > high { fail guest_error("parameter outside bounds") }
+        }
+        controls.push(GuestParameter { value,low,high })
+    }
+    let module = wasm_module(e.s("wasm"),entry)?
+    GuestEffect { module,controls,tail }
+}
+
+pub fn GuestEffect.render(mut g: GuestEffect, mut pcm: Pcm, first: u64, latency: u64, end: u64)
+    needs { Libm } fails { EngineError } {
+    let args = Vec.filled<u64>(12,0)
+    args[2] = pcm.rate.to_f32().to_bits().to_u64()
+    for i in 0..pcm.frames() {
+        let at = first+i
+        if at < latency || at >= end { pcm.left[i] = 0.0; pcm.right[i] = 0.0; continue }
+        let frame = at-latency
+        args[0] = pcm.left[i].to_bits().to_u64()
+        args[1] = pcm.right[i].to_bits().to_u64()
+        args[3] = frame
+        for j in 0..g.controls.len() {
+            let v = g.controls[j].value.sample(frame,pcm.rate.to_f64())?
+            if !v.is_finite() || v < g.controls[j].low || v > g.controls[j].high {
+                fail bad_value("DSP automation outside bounds at frame $frame")
+            }
+            args[j+4] = v.to_f32().to_bits().to_u64()
+        }
+        let bits = g.vm.invoke(mut g.module,args)?
+        let l = std.f32.from_bits(bits.to_u32())
+        let r = std.f32.from_bits((bits >> 32).to_u32())
+        if !l.is_finite() || !r.is_finite() { fail guest_error("non-finite output at frame $frame") }
+        pcm.left[i] = l
+        pcm.right[i] = r
+    }
+}
+
+// Mask only literal parameter payloads. Control programs, ranges, bytecode,
+// routing, automation and the parameter order remain compatibility inputs.
+priv fn guest_signature(p: J) -> str {
+    let out: Vec<(str,str)> = []
+    let any = false
+    let effects = p.field("effects")
+    for id in effects.keys() {
+        let e = effects.field(id)
+        if e.s("type") != "wasm-v1" { out.push((id.clone(),canonical(e))); continue }
+        any = true
+        let params: Vec<str> = []
+        for item in e.field("parameters").items() {
+            let v = item.field("value")
+            if v.s("unit") != "" && v.field("value").number() {
+                params.push(array([except_fields(item,["value"]),except_fields(v,["value"])]))
+            } else { params.push(canonical(item)) }
+        }
+        out.push((id.clone(),array([except_fields(e,["structuralHash","parameters"]),array(params)])))
+    }
+    if !any { return "" }
+    digest(array([except_fields(p,["effects"]),object(out)]))
+}
+pub fn LiveChain.adopt_parameters(mut a: LiveChain, mut b: LiveChain) {
+    for i in 0..a.stages.len() {
+        if !(a.stages[i].op is .Guest(_)) { continue }
+        let old = std.mem.replace(mut a.stages[i].op,.Bypass)
+        let next = std.mem.replace(mut b.stages[i].op,.Bypass)
+        a.stages[i].op = match move old {
+            .Guest(guest) => {
+                match move next {
+                    .Guest(candidate) => guest.controls = candidate.controls,
+                    _ => {},
+                }
+                LiveInsert.Guest(guest)
+            },
+            _ => LiveInsert.Bypass,
+        }
+    }
+}

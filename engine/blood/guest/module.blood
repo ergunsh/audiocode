@@ -1,0 +1,164 @@
+namespace audiocode
+
+priv fn wasm_exports(mut m: WasmModule, mut r: WasmReader, entry: str) fails { EngineError } {
+    let names: Set<str> = Set.new()
+    let stack = false
+    let memory = false
+    let count = r.unsigned()?
+    wasm_require(count <= 1024)?
+    for i in 0..count {
+        let name = r.name()?
+        wasm_require(names.insert(name.clone()))?
+        let kind = r.byte()?
+        let index = r.unsigned()?
+        match kind {
+            0 => {
+                wasm_require(index < m.functions.len())?
+                if name == entry { m.main = index }
+            },
+            1 => wasm_require(m.has_table && index == 0)?,
+            2 => {
+                wasm_require(m.memory.len() > 0 && index == 0)?
+                if name == "memory" { memory = true }
+            },
+            3 => {
+                wasm_require(index < m.globals.len())?
+                if name == "__stack_pointer" && index == m.stack { stack = true }
+            },
+            _ => fail malformed_wasm(),
+        }
+    }
+    if !memory || !stack || m.main == std.u64.MAX { fail guest_error("missing DSP entry, memory or stack pointer") }
+    let ty = m.types[m.functions[m.main].signature]
+    let args: [u8;12] = [W_F32,W_F32,W_F32,W_I64,W_F32,W_F32,W_F32,W_F32,W_F32,W_F32,W_F32,W_F32]
+    if !same_types(ty.input,args) || !same_types(ty.output,[W_I64]) { fail guest_error("unexpected project DSP signature") }
+}
+
+priv fn wasm_elements(mut m: WasmModule, mut r: WasmReader, count: u64) fails { EngineError } {
+    for k in 0..count {
+        let kind = r.unsigned()?
+        if !m.has_table || (kind != 0 && kind != 2 && kind != 4 && kind != 6) { fail guest_error("expected active function elements") }
+        if kind == 2 || kind == 6 { wasm_require(r.unsigned()? == 0)? }
+        let base = r.initial(W_I32)?
+        if kind == 2 { wasm_require(r.byte()? == 0)? }
+        if kind == 6 { wasm_require(r.byte()? == 0x70)? }
+        let n = r.unsigned()?
+        wasm_require(base+n <= m.table.len())?
+        for i in 0..n {
+            if kind >= 4 { wasm_require(r.byte()? == 0xd2)? }
+            let index = r.unsigned()?
+            wasm_require(index < m.functions.len())?
+            m.table[base+i] = index
+            if kind >= 4 { wasm_require(r.byte()? == 0x0b)? }
+        }
+    }
+}
+
+priv fn wasm_section(mut m: WasmModule, mut r: WasmReader, kind: u8, entry: str) fails { EngineError } {
+    if kind == 0 { let _ = r.name()?; r.at = r.end; return }
+    if kind == 7 { wasm_exports(mut m,mut r,entry)?; return }
+    let count = r.unsigned()?
+    if count > 4096 { fail guest_error("section count exceeds limit") }
+    match kind {
+        1 => {
+            for i in 0..count {
+                wasm_require(r.byte()? == 0x60)?
+                m.types.push(WasmType { input:r.type_list()?,output:r.type_list()? })
+            }
+        },
+        2 => if count != 0 { fail guest_error("imports are forbidden") },
+        3 => {
+            for i in 0..count {
+                let signature = r.unsigned()?
+                wasm_require(signature < m.types.len())?
+                m.functions.push(WasmFunction { signature })
+            }
+        },
+        4 => {
+            wasm_require(count <= 1)?
+            if count > 0 {
+                wasm_require(r.byte()? == 0x70)?
+                m.table = Vec.filled<u64>(r.fixed_size(0,256)?,std.u64.MAX)
+                m.has_table = true
+            }
+        },
+        5 => {
+            wasm_require(count == 1)?
+            let pages = r.fixed_size(1,16)?
+            m.memory = Vec.filled<u8>(pages*65536,0)
+        },
+        6 => {
+            for i in 0..count {
+                let ty = r.value_type()?
+                let mutable = r.byte()?
+                if mutable != 0 {
+                    if mutable != 1 || ty != W_I32 || m.stack != std.u64.MAX { fail guest_error("only the exported stack pointer may be mutable") }
+                    m.stack = i
+                }
+                m.global_types.push(ty)
+                m.globals.push(r.initial(ty)?)
+            }
+        },
+        8 => fail guest_error("start functions are forbidden"),
+        9 => wasm_elements(mut m,mut r,count)?,
+        10 => {
+            wasm_require(count == m.functions.len())?
+            for i in 0..count {
+                let end = r.end
+                r.end = r.extent()?
+                let f = read_function(mut r,m,i)?
+                m.total_locals += f.locals.len()
+                m.total_targets += f.targets.len()
+                if m.total_locals > 131072 || m.total_targets > 32768 { fail guest_error("module workspace exceeds limit") }
+                m.functions[i] = move f
+                r.end = end
+            }
+        },
+        11 => {
+            wasm_require(m.declared_data == std.u64.MAX || count == m.declared_data)?
+            m.declared_data = 0
+            for i in 0..count {
+                let flags = r.unsigned()?
+                if flags == 2 { wasm_require(r.unsigned()? == 0)? }
+                else if flags != 0 { fail guest_error("passive data is unsupported") }
+                let base = r.initial(W_I32)?
+                let n = r.unsigned()?
+                wasm_require(!m.memory.is_empty() && base+n <= m.memory.len() && n <= r.end-r.at)?
+                for j in 0..n { m.memory[base+j] = r.bytes[r.at+j] }
+                r.at += n
+            }
+        },
+        12 => m.declared_data = count,
+        _ => fail malformed_wasm(),
+    }
+}
+
+priv fn wasm_module(hex: str, entry: str) -> WasmModule fails { EngineError } {
+    if hex.len() > 131072 { fail limit("DSP module exceeds 64 KiB") }
+    let digits: [u8] = hex
+    for ch in digits { if ch >= 'A' && ch <= 'F' { fail guest_error("expected lowercase hexadecimal module") } }
+    let bytes = std.enc.hex_decode_vec(hex) catch { _ => fail guest_error("expected hexadecimal module") }
+    let size = bytes.len()
+    if size < 8 || std.bytes.load_u64_le(bytes,0) != 0x000000016d736100 { fail malformed_wasm() }
+    let r = WasmReader { bytes,at:8,end:size }
+    let m = WasmModule {}
+    let last: u8 = 0
+    while r.at < size {
+        let kind = r.byte()?
+        if kind != 0 {
+            wasm_require(kind <= 12)?
+            let order = if kind == 12 { 10u8 } else if kind >= 10 { kind+1 } else { kind }
+            wasm_require(order > last)?
+            last = order
+        }
+        let end = r.extent()?
+        r.end = end
+        wasm_section(mut m,mut r,kind,entry)?
+        wasm_require(r.at == end)?
+        r.end = size
+    }
+    if m.main == std.u64.MAX || m.functions[m.main].code.is_empty() || (m.declared_data != 0 && m.declared_data != std.u64.MAX) {
+        fail malformed_wasm()
+    }
+    m
+}

@@ -1,0 +1,85 @@
+namespace audiocode
+
+priv fn guest_round(a: f64, op: u32) -> f64 {
+    if !a.is_finite() || a == 0.0 || a.abs() >= 4503599627370496.0 { return a }
+    let y = match op {
+        0 => a.ceil(), 1 => a.floor(), 2 => if a < 0.0 { a.ceil() } else { a.floor() },
+        _ => round_even(a),
+    }
+    if y == 0.0 && a < 0.0 { std.f64.from_bits(0x8000000000000000) } else { y }
+}
+priv fn guest_float_compare(op: u32, a: f64, b: f64) -> u64 {
+    truth(match op { 0 => a == b, 1 => a != b, 2 => a < b, 3 => a > b, 4 => a <= b, _ => a >= b })
+}
+priv fn guest_f32(op: u32, x: u32, y: u32) -> u64 {
+    let a = std.f32.from_bits(x)
+    let b = std.f32.from_bits(y)
+    let bits: u32 = match op {
+        0x8b => x & 0x7fffffff, 0x8c => x ^ 0x80000000,
+        0x8d | 0x8e | 0x8f | 0x90 => guest_round(a.to_f64(),op-0x8d).to_f32().to_bits(),
+        0x91 => a.sqrt().to_bits(), 0x92 => (a+b).to_bits(), 0x93 => (a-b).to_bits(),
+        0x94 => (a*b).to_bits(), 0x95 => (a/b).to_bits(),
+        0x96 => if a == b { x | y } else if a < b || a != a { x } else { y },
+        0x97 => if a == b { x & y } else if a > b || a != a { x } else { y },
+        _ => (x & 0x7fffffff) | (y & 0x80000000),
+    }
+    bits.to_u64()
+}
+priv fn guest_f64(op: u32, x: u64, y: u64) -> u64 {
+    let a = std.f64.from_bits(x)
+    let b = std.f64.from_bits(y)
+    match op {
+        0x99 => x & 0x7fffffffffffffff, 0x9a => x ^ 0x8000000000000000,
+        0x9b | 0x9c | 0x9d | 0x9e => guest_round(a,op-0x9b).to_bits(),
+        0x9f => a.sqrt().to_bits(), 0xa0 => (a+b).to_bits(), 0xa1 => (a-b).to_bits(),
+        0xa2 => (a*b).to_bits(), 0xa3 => (a/b).to_bits(),
+        0xa4 => if a == b { x | y } else if a < b || a != a { x } else { y },
+        0xa5 => if a == b { x & y } else if a > b || a != a { x } else { y },
+        _ => (x & 0x7fffffffffffffff) | (y & 0x8000000000000000),
+    }
+}
+priv fn guest_trunc(x: u64, mode: u32, saturate: bool) -> u64 fails { EngineError } {
+    let input = if (mode & 2) != 0 { std.f64.from_bits(x) } else { std.f32.from_bits(x.to_u32()).to_f64() }
+    if input != input { if saturate { return 0 }; fail guest_trap() }
+    let v = guest_round(input,2)
+    let wide = mode >= 4
+    let signed = mode % 2 == 0
+    let magnitude = if wide { 9223372036854775808.0 } else { 2147483648.0 }
+    let lo = if signed { -magnitude } else { 0.0 }
+    let hi = if signed { magnitude } else { magnitude*2.0 }
+    if v < lo || v >= hi {
+        if !saturate { fail guest_trap() }
+        if v < lo { return if !signed { 0 } else if wide { 0x8000000000000000 } else { 0x80000000 } }
+        if signed { return if wide { 0x7fffffffffffffff } else { 0x7fffffff } }
+        return if wide { std.u64.MAX } else { 0xffffffff }
+    }
+    if !signed { return v.to_u64() }
+    if wide { v.to_i64().to_u64() } else { v.to_i32().to_u32().to_u64() }
+}
+
+priv fn guest_convert(op: u32, x: u64) -> u64 fails { EngineError } {
+    match op {
+        0xa7 => x.to_u32().to_u64(),
+        0xa8 | 0xa9 | 0xaa | 0xab => guest_trunc(x,op-0xa8,false)?,
+        0xac => x.to_i32().to_i64().to_u64(), 0xad => x.to_u32().to_u64(),
+        0xae | 0xaf | 0xb0 | 0xb1 => guest_trunc(x,op-0xaa,false)?,
+        0xb2 => x.to_i32().to_f32().to_bits().to_u64(), 0xb3 => x.to_u32().to_f32().to_bits().to_u64(),
+        0xb4 => x.to_i64().to_f32().to_bits().to_u64(), 0xb5 => x.to_f32().to_bits().to_u64(),
+        0xb6 => std.f64.from_bits(x).to_f32().to_bits().to_u64(),
+        0xb7 => x.to_i32().to_f64().to_bits(), 0xb8 => x.to_u32().to_f64().to_bits(),
+        0xb9 => x.to_i64().to_f64().to_bits(), 0xba => x.to_f64().to_bits(),
+        0xbb => std.f32.from_bits(x.to_u32()).to_f64().to_bits(),
+        0xbc | 0xbd | 0xbe | 0xbf => x,
+        0xc0 => x.to_i8().to_i32().to_u32().to_u64(), 0xc1 => x.to_i16().to_i32().to_u32().to_u64(),
+        0xc2 => x.to_i8().to_i64().to_u64(), 0xc3 => x.to_i16().to_i64().to_u64(),
+        0xc4 => x.to_i32().to_i64().to_u64(),
+        _ => guest_trunc(x,op-0xfc00,true)?,
+    }
+}
+test "Wasm floats preserve signed zero and trap on an invalid ordinary conversion" {
+    assert guest_f32(0x96,0,0x80000000) == 0x80000000
+    assert guest_f64(0xa5,0,0x8000000000000000) == 0
+    assert guest_convert(0xfc01,0x7f800000)? == 0xffffffff
+    let trapped = try { guest_convert(0xa8,0x7f800000)? }
+    assert trapped is .Err(_)
+}

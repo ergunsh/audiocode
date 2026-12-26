@@ -172,6 +172,13 @@ priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
     }
     validate_profile(p)?
     validate_clips(p)?
+    for id in p.field("effects").keys() {
+        let fx = p.field("effects").field(id)
+        if fx.s("type") == "wasm-v1" {
+            let _ = guest_effect(fx,Binding { rate:48000.0 })?
+            check(fx.s("structuralHash") == digest(except_fields(fx,["id","structuralHash"])),"effect structural hash mismatch")?
+        }
+    }
     check(p.field("masters").len() == 1 && p.field("masters").field(master_id(p)).s("id") == master_id(p), "missing master root")?
     public_id(master_id(p))?
     check(!p.field("buses").field(main_bus_id(p)).missing(), "master input bus is missing")?

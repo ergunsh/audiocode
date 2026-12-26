@@ -1,0 +1,66 @@
+namespace audiocode
+
+// Stack cells carry bits. Restrict narrow operands to 32 bits at every
+// instruction boundary and intercept integer traps before host arithmetic.
+priv fn guest_error(reason: str) -> EngineError { error("INVALID_EFFECT","project DSP: $reason") }
+priv fn guest_trap() -> EngineError { guest_error("guest instruction trapped") }
+priv fn truth(ok: bool) -> u64 { if ok { 1 } else { 0 } }
+
+priv fn compare_i32(op: u32, a: u32, b: u32) -> u64 {
+    truth(match op {
+        0x45 => a == 0, 0x46 => a == b, 0x47 => a != b,
+        0x48 => a.to_i32() < b.to_i32(), 0x49 => a < b,
+        0x4a => a.to_i32() > b.to_i32(), 0x4b => a > b,
+        0x4c => a.to_i32() <= b.to_i32(), 0x4d => a <= b,
+        0x4e => a.to_i32() >= b.to_i32(), _ => a >= b,
+    })
+}
+priv fn compare_i64(op: u32, a: u64, b: u64) -> u64 {
+    truth(match op {
+        0x50 => a == 0, 0x51 => a == b, 0x52 => a != b,
+        0x53 => a.to_i64() < b.to_i64(), 0x54 => a < b,
+        0x55 => a.to_i64() > b.to_i64(), 0x56 => a > b,
+        0x57 => a.to_i64() <= b.to_i64(), 0x58 => a <= b,
+        0x59 => a.to_i64() >= b.to_i64(), _ => a >= b,
+    })
+}
+
+priv fn guest_i32(op: u32, a: u32, b: u32) -> u32 fails { EngineError } {
+    if op >= 0x6d && op <= 0x70 && b == 0 { fail guest_trap() }
+    let signed_overflow = a == 0x80000000 && b == std.u32.MAX
+    match op {
+        0x67 => a.leading_zeros(), 0x68 => a.trailing_zeros(), 0x69 => a.popcount(),
+        0x6a => a.wrapping_add(b), 0x6b => a.wrapping_sub(b), 0x6c => a.wrapping_mul(b),
+        0x6d => { if signed_overflow { fail guest_trap() }; (a.to_i32()/b.to_i32()).to_u32() },
+        0x6e => a/b,
+        0x6f => if signed_overflow { 0 } else { (a.to_i32()%b.to_i32()).to_u32() },
+        0x70 => a%b, 0x71 => a & b, 0x72 => a | b, 0x73 => a ^ b,
+        0x74 => a << (b & 31), 0x75 => (a.to_i32() >> (b & 31).to_i32()).to_u32(),
+        0x76 => a >> (b & 31), 0x77 => a.rotate_left(b), 0x78 => a.rotate_right(b),
+        _ => fail guest_trap(),
+    }
+}
+
+priv fn guest_i64(op: u32, a: u64, b: u64) -> u64 fails { EngineError } {
+    if op >= 0x7f && op <= 0x82 && b == 0 { fail guest_trap() }
+    let signed_overflow = a == 0x8000000000000000 && b == std.u64.MAX
+    match op {
+        0x79 => a.leading_zeros(), 0x7a => a.trailing_zeros(), 0x7b => a.popcount(),
+        0x7c => a.wrapping_add(b), 0x7d => a.wrapping_sub(b), 0x7e => a.wrapping_mul(b),
+        0x7f => { if signed_overflow { fail guest_trap() }; (a.to_i64()/b.to_i64()).to_u64() },
+        0x80 => a/b,
+        0x81 => if signed_overflow { 0 } else { (a.to_i64()%b.to_i64()).to_u64() },
+        0x82 => a%b, 0x83 => a & b, 0x84 => a | b, 0x85 => a ^ b,
+        0x86 => a << (b & 63), 0x87 => (a.to_i64() >> (b & 63).to_i64()).to_u64(),
+        0x88 => a >> (b & 63), 0x89 => a.rotate_left(b), 0x8a => a.rotate_right(b),
+        _ => fail guest_trap(),
+    }
+}
+test "Wasm integer traps, arithmetic shifts, narrow wrapping and comparisons" {
+    assert guest_i32(0x6a,std.u32.MAX,1)? == 0
+    assert guest_i32(0x75,0x80000000,62)? == 0xfffffffe
+    assert guest_i64(0x81,0x8000000000000000,std.u64.MAX)? == 0
+    assert compare_i64(0x53,std.u64.MAX,1) == 1
+    let trapped = try { guest_i32(0x6d,0x80000000,std.u32.MAX)? }
+    assert trapped is .Err(_)
+}

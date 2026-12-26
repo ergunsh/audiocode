@@ -44,7 +44,7 @@ pub struct LiveWork {
     retained: u64 = 0, limiter_retained: u64 = 0,
 }
 pub enum LiveInsert {
-    Common(Stage), Dynamic(Compressor), Limiting(LiveLimiter), Color(Distortion,Param,Param), Bypass,
+    Common(Stage), Guest(GuestEffect), Dynamic(Compressor), Limiting(LiveLimiter), Color(Distortion,Param,Param), Bypass,
 }
 pub struct LiveEffect { op: LiveInsert, input: u64, active: u64, history: u64 = 0 }
 pub struct LiveChain {
@@ -94,6 +94,14 @@ priv fn live_chain(p: J, chain: J, r: Request, clock: MusicalClock, timing: Timi
                 .Limiting(LiveLimiter { latency,ceiling:Libm.pow(10.0,e.f("ceiling") / 20.0),
                     release:time_coefficient(e.f("release"),ctx.rate),table:peak_table() })
             },
+            "wasm-v1" => {
+                let guest = guest_effect(e,ctx)?
+                t.tail += guest.tail
+                out.workspace += 4*MIB
+                if out.workspace > 64*MIB { fail limit("guest workspace exceeds 64 MiB") }
+                out.state += guest.module.memory.len()
+                LiveInsert.Guest(guest)
+            },
             "distortion" => {
                 if static_zero(e.field("drive")) || static_zero(e.field("mix")) { LiveInsert.Bypass }
                 else {
@@ -126,6 +134,7 @@ pub fn LiveChain.block(mut chain: LiveChain, mut audio: Pcm, first: u64, clock: 
         let op = std.mem.replace(mut chain.stages[i].op,.Bypass)
         chain.stages[i].op = match move op {
             .Common(s) => { s.run_effect(mut audio,clock,input,first,active)?; .Common(s) },
+            .Guest(s) => { s.render(mut audio,first,input,active)?; .Guest(s) },
             .Dynamic(c) => { c.apply(mut audio,first,input)?; .Dynamic(c) },
             .Limiting(s) => {
                 work.limiters += n
