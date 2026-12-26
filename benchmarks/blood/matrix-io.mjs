@@ -3,10 +3,36 @@
 // launcher supplies a callback to execute missing jobs.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, linkSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {overview} from './overview.mjs';
 import {checkMatrixWorkloads, checkPairing, checkSamples, matrixJobs} from './matrix-checks.mjs';
+
+// Generate each job under our own scratch directory on the same filesystem.
+// A crash can leave a private draft, but never a half-written completed job.
+export function publishRun(scratch, output, id, generate) {
+  assert(!existsSync(output), 'Refusing to overwrite an existing job ' + id);
+  const draft = join(scratch, id);
+  generate(draft);
+  for (const name of ['results.json', 'report.html', 'report.md']) {
+    assert(existsSync(join(draft, name)), 'Missing job file ' + name);
+  }
+  renameSync(draft, output);
+}
+
+// Link individual files only after the write completes. The index is last.
+// When resuming during publication, accept an identical file and never
+// overwrite a partial, changed or unrelated one.
+export function publishSummary(scratch, dir, file, text) {
+  const target = join(dir, file);
+  if (existsSync(target)) {
+    assert(readFileSync(target, 'utf8') === text, 'Refusing to overwrite ' + file);
+    return;
+  }
+  const draft = join(scratch, file);
+  writeFileSync(draft, text, {flag: 'wx'});
+  linkSync(draft, target);
+}
 
 export function readMatrix(dir, {run, log = () => {}} = {}) {
   const plan = JSON.parse(readFileSync(join(dir, 'plan.json')));

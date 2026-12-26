@@ -321,3 +321,63 @@ test('Every matrix subprocess verifies the original executable digests', async (
   assert.throws(() => checkEnginePair({rust, blood: {...blood, bin:rust.bin}}), /changed/);
   assert.throws(() => checkEnginePair({rust, blood:rust}), /independent/);
 });
+
+test('A partial job stays private and interrupted summary publication resumes without clobbering files', async () => {
+  const {join} = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  const {existsSync, mkdirSync, readFileSync, writeFileSync} = await import('node:fs');
+  const {scratchDirectory} = await import('./support/workspace.mjs');
+  const {publishRun, publishSummary} = await import('../benchmarks/blood/matrix-io.mjs');
+  await using dir = await scratchDirectory(join(tmpdir(), 'audiocode-publish-'));
+  const id = 'e2e-48000';
+  const output = join(dir.path, id);
+  const generate = draft => {
+    mkdirSync(draft);
+    writeFileSync(join(draft, 'results.json'), '{}');
+  };
+  {
+    await using work = await scratchDirectory(join(dir.path, '.working-'));
+    assert.throws(() => publishRun(work.path, output, id, generate), /Missing job file/);
+    assert(!existsSync(output));
+    publishSummary(work.path, dir.path, 'overview.json', 'original');
+  }
+  await using retry = await scratchDirectory(join(dir.path, '.working-'));
+  publishRun(retry.path, output, id, draft => {
+    generate(draft);
+    for (const ext of ['html','md']) writeFileSync(join(draft, 'report.' + ext), 'report');
+  });
+  assert.equal(readFileSync(join(output, 'report.md'), 'utf8'), 'report');
+  assert.throws(() => publishRun(retry.path, output, id, generate), /Refusing/);
+  publishSummary(retry.path, dir.path, 'overview.json', 'original');
+  assert.throws(() => publishSummary(retry.path, dir.path, 'overview.json', 'changed'), /Refusing/);
+  assert.equal(readFileSync(join(dir.path, 'overview.json'), 'utf8'), 'original');
+});
+
+test('A resumed matrix detects changes in the SDK or Companion even with identical CLI entry files', async () => {
+  const {join} = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  const {mkdirSync, readFileSync, writeFileSync} = await import('node:fs');
+  const {scratchDirectory} = await import('./support/workspace.mjs');
+  const {runtimeDigest} = await import('../benchmarks/blood/artifacts.mjs');
+  const {checkPairing} = await import('../benchmarks/blood/matrix-checks.mjs');
+  await using scratch = await scratchDirectory(join(tmpdir(), 'audiocode-runtime-'));
+  const dirs = ['installed','checkout'].map(folder => join(scratch.path, folder));
+  for (const dist of dirs) {
+    mkdirSync(join(dist, 'dev/companion'), {recursive:true});
+    writeFileSync(join(dist, 'cli.js'), 'entry');
+    writeFileSync(join(dist, 'index.js'), 'sdk');
+    writeFileSync(join(dist, 'dev/companion/index.html'), 'ui');
+  }
+  const sdkRuntime = runtimeDigest(dirs[0]);
+  assert.equal(sdkRuntime, runtimeDigest(dirs[1]));
+  const report = {metadata:{suite:'e2e', sdkRuntime}};
+  for (const name of ['dev/companion/index.html','index.js']) {
+    const file = join(dirs[1], name);
+    const original = readFileSync(file);
+    writeFileSync(file, 'changed');
+    const changed = {metadata:{suite:'e2e', sdkRuntime:runtimeDigest(dirs[1])}};
+    assert.throws(() => checkPairing(report, changed), /sdkRuntime/);
+    writeFileSync(file, original);
+  }
+  assert.equal(sdkRuntime, runtimeDigest(dirs[1]));
+});

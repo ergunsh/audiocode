@@ -3,6 +3,15 @@ import {globSync, readFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {sha256, verifyArtifacts} from '../../scripts/engine-pair.mjs';
 
+// The CLI entry alone can stay unchanged while a loaded SDK module or a
+// Companion asset changes. Use relative names so an install and a checkout
+// of the same bundle have the same digest, including when a run is resumed.
+export function runtimeDigest(dist) {
+  const paths = globSync('**/*.{js,mjs,json,html,css,woff,woff2}', {cwd: dist}).sort();
+  assert(paths.includes('cli.js'), 'Missing built AudioCode CLI');
+  return sha256(JSON.stringify(paths.map(path => [path, sha256(readFileSync(join(dist, path)))])));
+}
+
 // Check bytes after the timer stops, including the unquantized samples of
 // PCM24 exports. The cache for each project starts empty and has a 512 MiB cap.
 export function checkArtifacts(result, side, build) {

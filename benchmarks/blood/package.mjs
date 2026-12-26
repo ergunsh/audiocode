@@ -7,7 +7,7 @@ import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {sha256} from '../../scripts/engine-pair.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
-import {checkArtifacts} from './artifacts.mjs';
+import {checkArtifacts, runtimeDigest} from './artifacts.mjs';
 import {checkRender} from './stats.mjs';
 
 const prepare = 'scripts/prepare-stillwater-example.mjs';
@@ -79,6 +79,7 @@ export async function packageBench(metadata, archive, scratch, rounds) {
   const dist = join(pkg, 'dist');
   metadata.version = json(join(pkg, 'package.json')).version;
   metadata.sdk = digest(join(dist, 'cli.js'));
+  metadata.sdkRuntime = runtimeDigest(dist);
   const {packagedEnginePath} = await import(pathToFileURL(join(dist, 'native-engine.js')));
   for (const side of ['rust','blood']) {
     const binary = packagedEnginePath(pkg, side);

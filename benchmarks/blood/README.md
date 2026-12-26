@@ -51,6 +51,11 @@ interrupted run with the same build and host settings. Verify a finished
 directory with just Node.js. The verifier checks the per-run file digests,
 recomputes summaries from paired samples, checks the order balance and
 compares inputs and audio between production and instrumented runs.
+A job appears in the matrix only once its JSON, HTML and Markdown files
+are complete. Resume skips complete jobs and restarts an interrupted job
+from its warm-up. It checks the CLI and the built SDK and Companion runtime
+digests, including scripts, JSON, HTML, styles and fonts. Keep the same
+source checkout, CPU affinity, compiler settings and browser for the run.
 
 ```sh
 node benchmarks/blood/matrix.mjs --resume .audio/benchmarks/blood/matrix-EXAMPLE

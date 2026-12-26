@@ -10,7 +10,7 @@ import {enginePair, checkEnginePair, sha256} from '../../scripts/engine-pair.mjs
 import {bloodNativeOptions} from '../../scripts/blood-native.mjs';
 import {projectFiles, copyProject, projects, liveProjects, cliRequest} from './projects.mjs';
 import {checkRender, compare, workloadTotals} from './stats.mjs';
-import {checkArtifacts} from './artifacts.mjs';
+import {checkArtifacts, runtimeDigest} from './artifacts.mjs';
 import {checkSamples} from './matrix-checks.mjs';
 import {markdown} from './report.mjs';
 import {dashboard} from './dashboard.mjs';
@@ -66,6 +66,7 @@ const metadata = {
   dirty: Boolean(command('git', 'status', '--porcelain')),
   cpuList, glibc: process.report.getReport().header.glibcVersionRuntime ?? null,
   sdk: packaged ? null : sha256(readFileSync('dist/cli.js')),
+  sdkRuntime: packaged ? null : runtimeDigest('dist'),
   cpuMax: readLimit('cpu.max'), memoryMax: readLimit('memory.max'),
   rustc: packaged ? 'prebuilt Rust' : command('rustc', '--version'),
   bloodc: packaged ? 'prebuilt Blood' : execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
@@ -252,4 +253,5 @@ writeFileSync(join(output, 'results.json'), JSON.stringify(report, null, 2) + '\
 const text = markdown(report);
 writeFileSync(join(output, 'report.md'), text);
 writeFileSync(join(output, 'report.html'), dashboard([report]));
-console.log(text, '\nReport and raw paired samples:', output);
+console.log(text);
+if (!values.output) console.log('Report and raw paired samples:', output);

@@ -105,7 +105,7 @@ export function checkSamples({metadata, cases, totals}) {
 // native renders expose the internal processing extent.
 export function checkPairing(first, report) {
   const keys = ['revision', 'dirty', 'node', 'arch', 'cpu', 'platform', 'release', 'bloodc', 'rustc',
-    'sdk', 'glibc', 'cpuList', 'cxx', 'cpuMax', 'memoryMax', 'parallelism', 'pairs', 'warmups', 'rustFlags', 'bloodCc'];
+    'sdk', 'sdkRuntime', 'glibc', 'cpuList', 'cxx', 'cpuMax', 'memoryMax', 'parallelism', 'pairs', 'warmups', 'rustFlags', 'bloodCc'];
   if (report.metadata.suite !== 'web') {
     keys.push('bloodCpu', 'bloodThreads', 'bloodLtoRequested', 'bloodNoLto', 'rust', 'blood', 'rustBytes', 'bloodBytes');
     assert.deepEqual(report.metadata.engineProfiles, first.metadata.engineProfiles, 'Renderer profiles changed');
