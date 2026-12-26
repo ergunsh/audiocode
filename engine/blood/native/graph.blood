@@ -51,6 +51,9 @@ pub struct Scratch {
     freq: Vec<f64> = Vec.filled<f64>(BLOCK, 0.0), width: Vec<f64> = Vec.filled<f64>(BLOCK, 0.0),
 }
 pub struct Graph {
+    // During planning only the latency and support of each player are
+    // needed. A miss binds its decoded sample window once before processing.
+    pending: Vec<(u64,str)> = [],
     nodes: Vec<Processor> = [], outputs: Vec<Pcm> = [], spare: Pcm, scratch: Scratch = Scratch {},
     rate: u64, latency: u64 = 0, tail: u64 = 0, cursor: u64 = 0,
 }
@@ -219,6 +222,7 @@ priv fn compile_graph(graph: J, target: str, ctx: Binding, bank: Bank, duration:
         let v = graph.field("nodes").field(slot.id)
         let op = setup_kernel(mut n, v, ctx, bank)?
         n.op = op
+        if op is .UnboundPlayer { g.pending.push((g.nodes.len(),canonical(v.field("parameters")))) }
         history += n.history.frames()
         if history > 33554432 { fail limit("graph history too large") }
         n.support = if op is .Filter(_) || op is .Delay(_, false) { std.u64.MAX } else { n.input_end.saturating_add(n.tail) }
@@ -230,6 +234,11 @@ priv fn compile_graph(graph: J, target: str, ctx: Binding, bank: Bank, duration:
         g.outputs.push(silence(rate, BLOCK))
     }
     g
+}
+
+pub fn Graph.bind_players(mut graph: Graph, bank: Bank) fails { EngineError } {
+    for entry in graph.pending { graph.nodes[entry.0].op = bank.player(entry.1)? }
+    graph.pending = []
 }
 
 priv fn process_node(mut n: Processor, inputs: [Pcm], bank: Bank, mut s: Scratch, rate: f64,

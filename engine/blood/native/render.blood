@@ -134,8 +134,20 @@ priv fn commit_render(p: J, r: Request, mut cache: Cache, mut result: ResultAudi
     object(fields)
 }
 
-priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Bank, mut source: RenderPlan, mut route: EffectRoute,
-                        mut audit: RenderAudit) -> str needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStats, Libm } fails { EngineError } {
+// Only materialize reachable audio on a miss, or when an eligible checkpoint
+// must first prove the exact prefix of its upstream route. A verified hit
+// never decodes a voice sample, synthesizes a frozen child or stretches a clip.
+priv fn bind_render(p: J, r: Request, mut bank: Bank, mut source: RenderPlan, mut cache: Cache)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    if !bank.planning_only { return }
+    populate_bank(p,r,mut bank,mut cache)?
+    prepare_clips(p,r.rate,mut bank,mut cache)?
+    source.graph.bind_players(bank)?
+    for i in 0..source.clips.len() { source.clips[i].bind_players(bank)? }
+}
+
+priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, mut bank: Bank, mut source: RenderPlan, mut route: EffectRoute,
+                        mut audit: RenderAudit) -> str needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let dir = "${cache.dir}/renders/${hex_hash(hash)}"
     let key = "render:$hash"
     if exists(dir) {
@@ -164,6 +176,9 @@ priv fn execute_request(p: J, r: Request, mut cache: Cache, hash: str, bank: Ban
         return estimate(p,r,cache,false,r.addresses.len())?
     }
     audit.begin_dsp()
+    let inputs = audit.tick()
+    bind_render(p,r,mut bank,mut source,mut cache)?
+    audit.scope("inputs",inputs)
     let captured: Vec<Capture> = []
     let out = if source.graph_snapshots {
         let time = audit.tick()
@@ -205,9 +220,8 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
         let duration = project_duration(p,r.hz(),0)?
         resolve_range(mut r,p,o.field("range"),duration)?
     }
-    let bank = if cache.readonly { timing_inputs(p,r,mut cache)? } else { prepare_bank(p,r,mut cache)? }
+    let bank = timing_inputs(p,r,mut cache)?
     if buffer { resolve_range(mut r,p,o.field("range"),bank.duration)? }
-    if !cache.readonly { prepare_clips(p,r.rate,mut bank,mut cache)? }
     let source = prepare_render(p, mut r, bank)?
     audit.global = source.mix.result.global
     let tail = source.mix.result.tail
@@ -218,12 +232,13 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
     }
     let route = checkpoint_route(p,r,source.clock)?
     if route.enabled() && r.start >= r.rate && !cache.readonly {
+        bind_render(p,r,mut bank,mut source,mut cache)?
         route_inputs(p,r,bank,mut source,mut route)?
         recover_route(p,mut r,source.clock,mut route,mut cache)?
     }
     let hash = render_identity(p, r, cache.profile_hash)
     if cache.readonly {
-        let estimate_result = execute_request(p, r, mut cache, hash, bank, mut source, mut route, mut audit)?
+        let estimate_result = execute_request(p, r, mut cache, hash, mut bank, mut source, mut route, mut audit)?
         if c.cmd == "dev-prepare" {
             return object([("build",summarize(p,r.project_hash)), ("estimate",estimate_result)])
         }
@@ -232,7 +247,7 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
     let locks = "${cache.dir}/locks"
     mkdir(locks)?
     let lock = std.os.lock_file_blocking("$locks/renders-${hex_hash(hash)}.lock") catch { _ => fail error("IO_ERROR","failed to lock render cache") }
-    let output = try { execute_request(p, r, mut cache, hash, bank, mut source, mut route, mut audit)? }
+    let output = try { execute_request(p, r, mut cache, hash, mut bank, mut source, mut route, mut audit)? }
     std.os.close_quiet(move lock)
     match move output {
         .Ok(text) => {

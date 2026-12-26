@@ -88,7 +88,10 @@ priv fn web_process(bytes: [u8]) -> str needs { std.tasks.Tasks, WebOutput, Libm
         web_track("signal",tracks.samples[i],source.graph.latency,frames)?
     }
     let ignored: Vec<Capture> = []
-    let mix = mix_tracks(p,r,source.mix,source.clock,mut tracks,end,mut ignored)?
+    let audit = RenderAudit { enabled:false,global:false,started:0,planned:0 }
+    let mix = provide { AnalysisClock.Disabled } {
+        mix_tracks(p,r,source.mix,source.clock,mut tracks,end,mut ignored,mut audit)?
+    }
     let audio = if r.latency == 0 { move mix } else { mix.excerpt(r.latency,frames) }
     let levels = peak_levels(audio)?
     let diagnostics = validate_ceiling(p,levels,"preview")?

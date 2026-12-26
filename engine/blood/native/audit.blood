@@ -6,6 +6,19 @@ pub extern service NativeStats {
     fn usage(mut counters: [u64]) -> i32 = "ac_process_usage"
 }
 
+// Analysis taps are measured while the corresponding bus still exists.
+// Keep this work in the measurement stage of the audit without retaining
+// every uncompressed track until the end of the render.
+pub service AnalysisClock {
+    fn stamp() -> (u64,u64)
+}
+pub layer AnalysisClock.Native: AnalysisClock needs { std.sys.Clock, NativeStats } {
+    fn stamp() -> (u64,u64) { (std.sys.Clock.now(),process_us()) }
+}
+pub layer AnalysisClock.Disabled: AnalysisClock {
+    fn stamp() -> (u64,u64) { (0,0) }
+}
+
 priv fn auditing() -> bool needs { std.sys.Env } {
     if std.sys.Env.var("AUDIOCODE_EXECUTION_AUDIT") is .Some(v) { return v != "0" }
     false
@@ -23,7 +36,7 @@ priv fn add_usage(mut fields: Vec<(str,str)>) needs { NativeStats } {
 }
 pub struct RenderAudit {
     enabled: bool, global: bool, started: u64, planned: u64, mark: u64 = 0,
-    dsp_us: u64 = 0, setup: f64 = 0.0, planning: f64 = 0.0, dsp: f64 = 0.0, measurement: f64 = 0.0, publication: f64 = 0.0,
+    tap_cpu: u64 = 0, dsp_us: u64 = 0, setup: f64 = 0.0, planning: f64 = 0.0, dsp: f64 = 0.0, measurement: f64 = 0.0, publication: f64 = 0.0,
     scopes: Vec<(str,str)> = [],
 }
 
@@ -35,20 +48,23 @@ pub fn RenderAudit.begin_dsp(mut a: RenderAudit) needs { std.sys.Clock, NativeSt
 }
 pub fn RenderAudit.begin_measurement(mut a: RenderAudit) needs { std.sys.Clock, NativeStats } {
     if !a.enabled { return }
-    a.dsp = elapsed_ms(a.mark)
-    a.dsp_us = process_us().saturating_sub(a.dsp_us)
+    a.dsp = std.num.max(0.0,elapsed_ms(a.mark)-a.measurement)
+    a.dsp_us = process_us().saturating_sub(a.dsp_us).saturating_sub(a.tap_cpu)
     a.mark = std.sys.Clock.now()
 }
 pub fn RenderAudit.begin_publication(mut a: RenderAudit, hit: bool) needs { std.sys.Clock } {
     if !a.enabled { return }
-    if hit { a.planning = elapsed_ms(a.planned) } else { a.measurement = elapsed_ms(a.mark) }
+    if hit { a.planning = elapsed_ms(a.planned) } else { a.measurement += elapsed_ms(a.mark) }
     a.mark = std.sys.Clock.now()
 }
 pub fn RenderAudit.tick(a: RenderAudit) -> u64 needs { std.sys.Clock } {
     if a.enabled { std.sys.Clock.now() } else { 0 }
 }
 pub fn RenderAudit.scope(mut a: RenderAudit, name: str, t: u64) needs { std.sys.Clock } {
-    if a.enabled { a.scopes.push((name.clone(),num(elapsed_ms(t)))) }
+    if a.enabled {
+        let taps = if name == "mix" { a.measurement } else { 0.0 }
+        a.scopes.push((name.clone(),num(std.num.max(0.0,elapsed_ms(t)-taps))))
+    }
 }
 
 priv fn counted_effects(p: J, chain: J, frames: u64, mut effects: Map<str,u64>) {

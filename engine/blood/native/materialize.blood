@@ -215,10 +215,18 @@ priv fn prepare_inputs(p: J, g: J, target: str, rate: u64, seed: i64, mut bank: 
 priv fn prepare_bank(p: J, r: Request, mut cache: Cache) -> Bank
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let bank = Bank {}
+    populate_bank(p,r,mut bank,mut cache)?
+    bank
+}
+
+priv fn populate_bank(p: J, r: Request, mut bank: Bank, mut cache: Cache)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    bank.planning_only = false
+    if p.field("assets").len() == 0 && p.field("materializations").len() == 0 { return }
     let graphs = p.field("dspGraphs")
     if !timeline(p) {
         prepare_inputs(p,graphs.field(r.graph_id),r.node,r.rate,r.seed,mut bank,mut cache)?
-        return bank
+        return
     }
     let used: Set<str> = Set.new()
     for id in p.field("patterns").keys() {
@@ -237,5 +245,4 @@ priv fn prepare_bank(p: J, r: Request, mut cache: Cache) -> Bank
             prepare_inputs(p,graphs.field(graph),clip.s("root"),r.rate,r.seed,mut bank,mut cache)?
         }
     }
-    bank
 }

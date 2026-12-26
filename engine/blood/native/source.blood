@@ -23,7 +23,9 @@ priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { s
             let graph = compile_graph(g,definition.s("root"),ctx,bank,clip.end - clip.start)?
             if !definition.field("adaptation").empty() {
                 check(graph.nodes.len() == 1,"clip adaptation requires a single player")?
-                graph.nodes[0].op = bank.player(clip_key(clip.name,clip.original))?
+                let key = clip_key(clip.name,clip.original)
+                if bank.planning_only { graph.pending = [(0,key)] }
+                else { graph.nodes[0].op = bank.player(key)? }
             }
             timing.latency = std.num.max(timing.latency,graph.latency)
             source.clips.push(graph)
@@ -93,14 +95,16 @@ priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, fram
     tracks
 }
 
-priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan, mut captured: Vec<Capture>, mut audit: RenderAudit) -> Pcm needs { std.tasks.Tasks, Libm, std.sys.Clock } fails { EngineError } {
+priv fn render_source(p: J, r: Request, bank: Bank, mut source: RenderPlan, mut captured: Vec<Capture>, mut audit: RenderAudit) -> Pcm needs { std.tasks.Tasks, Libm, std.sys.Clock, NativeStats } fails { EngineError } {
     let end = if source.mix.result.global { std.num.max(r.frames,r.stop()) } else { r.stop() }
     let frames = end + r.latency
     let t = audit.tick()
     let tracks = render_tracks(p,r,bank,mut source,frames)?
     audit.scope("sources",t)
     let t2 = audit.tick()
-    let out = mix_tracks(p,r,source.mix,source.clock,mut tracks,frames,mut captured)?
+    let out = provide { AnalysisClock.Native } {
+        mix_tracks(p,r,source.mix,source.clock,mut tracks,frames,mut captured,mut audit)?
+    }
     audit.scope("mix",t2)
     if r.latency == 0 && r.start == 0 && end == r.stop() { return out }
     out.excerpt(r.start + r.latency,r.stop() - r.start)

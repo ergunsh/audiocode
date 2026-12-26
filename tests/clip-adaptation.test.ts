@@ -215,6 +215,14 @@ test("prepared clip cache binds adaptation, survives gain edits, and repairs cor
   const objects=files.filter(path=>path.includes("clip-preparations/") && path.endsWith("/native.pcm"));
   assert.equal(objects.length,2);
   for(const object of objects) await writeFile(resolve(root,".audio",object),new Uint8Array([1,2,3]));
+  // The verified output is independent of the now-broken preparation.
+  // Only an actual render miss should inspect or repair those child caches.
+  const hit=await render(make(root,clip),"master");
+  assert.equal(hit.cached,true);
+  assert.equal(hit.nativePcmHash,first.nativePcmHash);
+  assert.deepEqual(hit.cache.misses,[]);
+  assert.deepEqual(hit.cache.hits,["render:"+first.renderHash]);
+  for(const object of objects) assert.deepEqual([...await readFile(resolve(root,".audio",object))],[1,2,3]);
   const repaired=await render(make(root,clip.gain(dB(-3))),"master");
   assert.ok(repaired.diagnostics.some(entry=>entry.code === "CACHE_CORRUPT" && String(entry.details?.cacheKey).startsWith("clip-preparation:")));
   const repairedPcm=channel(inspectWav(await readFile(repaired.path)));

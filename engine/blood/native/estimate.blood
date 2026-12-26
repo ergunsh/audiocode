@@ -6,6 +6,7 @@ namespace audiocode
 priv fn timing_inputs(p: J, r: Request, mut cache: Cache) -> Bank
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
     let bank = Bank { planning_only:true }
+    if p.field("assets").len() == 0 { return bank }
     let graphs = p.field("dspGraphs")
     for id in graphs.keys() {
         let nodes = graphs.field(id).field("nodes")

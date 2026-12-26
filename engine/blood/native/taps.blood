@@ -51,13 +51,23 @@ pub struct Capture {
 priv fn empty_grid() -> Spectra {
     Spectra { first:0,count:0,windows:0,hz:0.0,limited:false,aggregate:[] }
 }
-priv fn capture(mut taps: Vec<Capture>, r: Request, audio: Pcm, shift: u64, direct: bool)
-    needs { Libm } fails { EngineError } {
+priv fn capture(mut taps: Vec<Capture>, r: Request, audio: Pcm, shift: u64, direct: bool, mut audit: RenderAudit)
+    needs { std.tasks.Tasks, AnalysisClock, Libm } fails { EngineError } {
+    let before = if audit.enabled { AnalysisClock.stamp() } else { (0u64,0u64) }
     let sliced = audio.excerpt(r.start + shift,r.stop() - r.start)
-    let levels = peak_levels(sliced)?
-    let grid = spectra(sliced,direct)
+    let levels = sample_levels(sliced)?
+    let table = peak_table()
+    let (a,b,grid) = if sliced.frames() >= 32768 && std.tasks.Tasks.width() > 1 {
+        all { channel_peak(sliced.left,table),channel_peak(sliced.right,table),spectra(sliced,direct) }
+    } else { (channel_peak(sliced.left,table),channel_peak(sliced.right,table),spectra(sliced,direct)) }
+    levels.true_peak = std.num.max(a,b).to_f32()
     let measurements = measure_grid(sliced,levels,true,grid)
     taps.push(Capture { measurements,spectra:if direct { move grid } else { empty_grid() },direct })
+    if audit.enabled {
+        let after = AnalysisClock.stamp()
+        audit.measurement += after.0.saturating_sub(before.0).to_f64()/1000000.0
+        audit.tap_cpu += after.1.saturating_sub(before.1)
+    }
 }
 
 pub struct Tap {
