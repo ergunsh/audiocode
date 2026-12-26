@@ -110,6 +110,23 @@ function gatedSamples({ beats, bpm, dB, env, ms, norm, note, pitch, player, samp
   return standalone([bass,...stops], {tempo:bpm(124)});
 }
 
+// Reuse a band-limited pitch across short and long placements. The
+// window is applied in song time even when a pattern begins with silence.
+function sparsePlacements({ arrange, beats, bpm, bus, dB, hz, instrument, master, norm, note, project,
+  section, square, transition }) {
+  const pulse = instrument(v => square(hz(181)).mul(v.gate));
+  const part = (id, length, offset) => note('A3', {duration:beats(length),velocity:norm(.5)})
+    .sound(pulse).nudge(beats(offset)).gain(dB(-24)).id(id);
+  const arrangement = arrange(
+    section('tick', {length:beats(.5),layers:[part('short',.117,.067)]}).repeat(3),
+    section('rise', {length:beats(.75),layers:[part('long',.64,.11)],
+      transitionOut:transition.overlap({duration:beats(.23)})}),
+    section('end', {length:beats(1),layers:[part('last',.76,.051)],
+      transitionOut:transition.fade({duration:beats(.36)})}),
+  );
+  return project({tempo:bpm(120),arrangement,master:master({input:bus({id:'sparse',input:arrangement})})});
+}
+
 export async function extraProjects(scratch, installed) {
   const dist = resolve(installed ?? '.', 'dist');
   const sdk = await import(pathToFileURL(join(dist, 'index.js')));
@@ -141,6 +158,7 @@ export async function extraProjects(scratch, installed) {
   const instruments = [
     score('gated-percussion', percussionProject(sdk)),
     score('interrupted-releases', interruptedReleases(sdk)),
+    score('sparse-placements', sparsePlacements(sdk)),
   ];
   return { imports, guests, instruments };
 }

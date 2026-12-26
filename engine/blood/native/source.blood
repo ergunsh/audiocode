@@ -46,7 +46,7 @@ priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { s
 
 priv fn part_tracks(p: J, mut perf: Performance, bank: Bank, mut tracks: Bank, mix: Mixer, frames: u64,
                     mut sum: Pcm) needs { std.tasks.Tasks, Libm } fails { EngineError } {
-    let cache = BandCache {}
+    let bands = BandPlan {}
     let offset = mix.source.latency
     let count = std.num.min(perf.frames,frames.saturating_sub(offset))
     for i in 0..perf.parts.len() {
@@ -55,9 +55,16 @@ priv fn part_tracks(p: J, mut perf: Performance, bank: Bank, mut tracks: Bank, m
         if !tap && (perf.parts[i].ghost || sum.frames() == 0) { continue }
         perf.parts[i].rendered = true
         allocate_part(p,mut perf.parts[i],perf.rate,perf.seed,bank)?
-        let audio = part_audio(p,perf.parts[i],perf.rate,perf.seed,bank,count,mut cache)?
-        if tap { tracks.accumulate(name,offset,audio,frames) }
-        if !perf.parts[i].ghost && sum.frames() > 0 { sum.add(offset,audio,0,count) }
+        collect_bands(p,perf.parts[i],perf.rate,perf.seed,count+perf.parts[i].latency,mut bands)?
+    }
+    let cache = prepare_bands(move bands,perf.rate)
+    for part in perf.parts {
+        if !part.rendered { continue }
+        let name = if part.ghost { "ghost:${part.id}" } else { "pattern:${part.id}" }
+        let (first,end) = voice_span(part,count)
+        let audio = part_audio(p,part,perf.rate,perf.seed,bank,end,cache,first)?
+        if mix.last.lookup(name) is .Some(_) { tracks.accumulate(name,offset+first,audio,frames) }
+        if !part.ghost && sum.frames() > 0 { sum.add(offset+first,audio,0,audio.frames()) }
     }
 }
 priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, frames: u64)

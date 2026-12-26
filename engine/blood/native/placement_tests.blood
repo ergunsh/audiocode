@@ -1,0 +1,45 @@
+namespace audiocode
+
+test "placed voice audio uses the first onset and the last actual release, clipped to the render" {
+    let a = test_part([test_note(0,1700,2200),test_note(1,2700,2900)])
+    a.notes[0].end = 3900
+    a.notes[1].end = 3040
+    assert voice_span(a,5000) == (1700,3900)
+    assert voice_span(a,3100) == (1700,3100)
+    assert voice_span(a,1100) == (1100,1100)
+    assert voice_span(test_part([]),4000) == (4000,4000)
+}
+
+priv fn placement_wave(hz: f64, frames: u64, saved: u64) -> WaveUse {
+    WaveUse { key:WaveKey { wave:2,hz:hz.to_bits(),width:0.5f64.to_bits() }, frames,saved }
+}
+
+test "prefix storage skips unique waves and entries that would exceed the sample budget" {
+    provide { std.tasks.PoolTasks, Libm } {
+        let plan = BandPlan { waves:[
+            placement_wave(160.0,128,0), placement_wave(180.0,2097152,128), placement_wave(220.0,129,129),
+        ] }
+        let cache = prepare_bands(move plan,48000)
+        assert cache.bands.len() == 1 && cache.frames == 129
+        assert cache.bands[0].key.hz == 220.0f64.to_bits()
+    }
+}
+
+test "offline prefixes prioritize repeated low pitches and bound the number of entries" {
+    provide { std.tasks.PoolTasks, Libm } {
+        let plan = BandPlan {}
+        for i in 0u64..72 { plan.waves.push(placement_wave(1900.0-i.to_f64(),129,258)) }
+        let cache = prepare_bands(move plan,44100)
+        assert cache.bands.len() == 64 && cache.frames == 64 * 129
+        assert cached_index(cache,placement_wave(1900.0,129,1).key) == std.u64.MAX
+        assert cached_index(cache,placement_wave(1829.0,129,1).key) == 0
+    }
+}
+
+test "a long shared wave preserves the exact samples of a shorter occurrence" {
+    provide { Libm } {
+        let short = synthesize_band(placement_wave(181.0,131,1),48000.0)
+        let long = synthesize_band(placement_wave(181.0,717,1),48000.0)
+        for i in 0..short.samples.len() { assert short.samples[i].to_bits() == long.samples[i].to_bits() }
+    }
+}

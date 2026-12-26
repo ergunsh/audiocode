@@ -155,18 +155,37 @@ priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) ne
     }
 }
 
-priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64, mut cache: BandCache) -> Pcm
+// An arrangement may place the same pattern many times. Allocate only
+// the interval reached by this placement after voice stealing and release.
+// Keep absolute frame numbers for controls, fades and latency lookahead.
+priv fn voice_span(part: Part, frames: u64) -> (u64,u64) {
+    let first = frames
+    let end: u64 = 0
+    for note in part.notes {
+        first = std.num.min(first,note.start)
+        end = std.num.max(end,note.end)
+    }
+    (first,std.num.max(first,std.num.min(frames,end)))
+}
+
+priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64, cache: BandCache, first: u64 = 0) -> Pcm
     needs { std.tasks.Tasks, Libm } fails { EngineError } {
-    let result = silence(rate, frames)
+    let result = silence(rate, frames-first)
     let order: Vec<(u64,u64)> = []
     for i in 0..part.notes.len() { order.push((part.notes[i].slot, i)) }
     order.sort_by(|x: (u64, u64), y: (u64, u64)| -> std.Ordering { x.0.cmp(y.0).then(x.1.cmp(y.1)) })
-    prepare_bands(p,part,rate,seed,frames+part.latency,mut cache)?
-    add_voices(p,part,rate,seed,bank,frames,order,cache,mut result)?
-    for i in 0..result.frames() {
-        let gain = part.window.gain(i)
-        result.left[i] = result.left[i] * part.gain * gain
-        result.right[i] = result.right[i] * part.gain * gain
+    add_voices(p,part,rate,seed,bank,first,order,cache,mut result)?
+    if first >= part.window.fade_in_end && frames <= part.window.fade_out_start && frames <= part.window.cut {
+        if part.gain != 1.0 {
+            for x in mut result.left { x *= part.gain }
+            for x in mut result.right { x *= part.gain }
+        }
+    } else {
+        for i in 0..result.frames() {
+            let gain = part.window.gain(first+i)
+            result.left[i] = result.left[i] * part.gain * gain
+            result.right[i] = result.right[i] * part.gain * gain
+        }
     }
     result
 }
@@ -175,8 +194,9 @@ priv fn part_audio(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u
 // Each allocated note is independent. Publish back to the mix in slot/event
 // order regardless of completion order, including errors. Bound temporary PCM
 // for long notes and use the direct loop when a batch has only one voice.
-priv fn add_voices(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u64, order: [(u64,u64)], cache: BandCache, mut output: Pcm)
+priv fn add_voices(p: J, part: Part, rate: u64, seed: i64, bank: Bank, first: u64, order: [(u64,u64)], cache: BandCache, mut output: Pcm)
     needs { std.tasks.Tasks, Libm } fails { EngineError } {
+    let frames = first + output.frames()
     let stop = frames+part.latency
     let width = std.num.clamp(std.tasks.Tasks.width(),1,8)
     let i: u64 = 0
@@ -196,7 +216,7 @@ priv fn add_voices(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u
                 let note = part.notes[pair.1]
                 if note.start >= frames || note.end <= note.start { continue }
                 let audio = voice_audio(p,part,note,rate,seed,bank,stop,false,cache)?
-                output.add(note.start,audio,0,std.num.min(audio.frames(),frames-note.start))
+                output.add(note.start-first,audio,0,std.num.min(audio.frames(),frames-note.start))
             }
         } else {
             let waves = std.tasks.par_map(block, |pair: (u64,u64)| -> std.Result<Pcm,EngineError> {
@@ -209,7 +229,7 @@ priv fn add_voices(p: J, part: Part, rate: u64, seed: i64, bank: Bank, frames: u
                 let wave = std.mem.replace(mut waves[k],.Ok(Pcm {}))
                 match move wave {
                     .Ok(audio) => {
-                        if start < frames { output.add(start,audio,0,std.num.min(audio.frames(),frames-start)) }
+                        if start < frames { output.add(start-first,audio,0,std.num.min(audio.frames(),frames-start)) }
                     },
                     .Err(e) => fail e,
                 }

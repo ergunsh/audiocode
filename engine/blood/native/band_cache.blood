@@ -6,7 +6,8 @@ namespace audiocode
 @derive(Copy, std.Eq)
 priv struct WaveKey { wave: u32, hz: u64, width: u64 }
 @derive(Copy)
-priv struct WaveUse { key: WaveKey, frames: u64, uses: u64 = 1 }
+priv struct WaveUse { key: WaveKey, frames: u64, saved: u64 = 0 }
+priv struct BandPlan { waves: Vec<WaveUse> = [], remaining: u64 = 512 }
 priv struct Band { key: WaveKey, samples: Vec<f32>, phase: f64 = 0.0 }
 priv struct BandCache { bands: Vec<Band> = [], frames: u64 = 0 }
 
@@ -87,12 +88,11 @@ priv fn bind_bands(mut g: Graph, cache: BandCache, start: u64, count: u64) {
     }
 }
 
-// Inspect a bounded prefix after voice allocation so a stolen note only
-// reserves its audible prefix. Misses take the ordinary SIMD path. A large
-// score cannot build up an unbounded collection of unique note recordings.
-priv fn prepare_bands(p: J, part: Part, rate: u64, seed: i64, stop: u64, mut cache: BandCache)
-    needs { std.tasks.Tasks, Libm } fails { EngineError } {
-    if part.notes.len() < 2 || cache.bands.len() >= 64 || cache.frames >= 2097152 { return }
+// Pick prefixes across placements, using actual lengths after stealing
+// and decay. An early short note must not prevent reuse of a later long one.
+priv fn collect_bands(p: J, part: Part, rate: u64, seed: i64, stop: u64, mut plan: BandPlan)
+    needs { Libm } fails { EngineError } {
+    if part.sampled || part.notes.is_empty() || plan.remaining == 0 { return }
     let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
     let eligible = for id in nodes.keys() {
         let v = nodes.field(id)
@@ -100,45 +100,54 @@ priv fn prepare_bands(p: J, part: Part, rate: u64, seed: i64, stop: u64, mut cac
             v.field("parameters").s("wave") != "sine" { break true }
     } else { false }
     if !eligible { return }
-    let uses: Vec<WaveUse> = []
-    for i in 0..std.num.min(64,part.notes.len()) {
+    // Bound discovery separately from the eight MiB storage cap. Misses
+    // use the ordinary SIMD oscillator in voice order.
+    let count = std.num.min(plan.remaining,std.num.min(64,part.notes.len()))
+    plan.remaining -= count
+    for i in 0..count {
         let note = part.notes[i]
         let n = std.num.min(stop,note.end).saturating_sub(note.start)
         if n < 128 || n > 2097152 { continue }
         let ctx = note_binding(p,part,note,rate.to_f64(),seed)?
         let keys = note_waves(p,part,nodes,ctx)?
         if keys.len() > 64 { return }
-        let missing = false
         for key in keys {
-            if cached_index(cache,key) != std.u64.MAX { continue }
-            missing = true
-            let seen = for item in mut uses {
+            let seen = for item in mut plan.waves {
                 if item.key == key {
-                    item.uses += 1
+                    item.saved += std.num.min(item.frames,n)
                     item.frames = std.num.max(item.frames,n)
                     break true
                 }
             } else { false }
-            if !seen && uses.len() < 64 { uses.push(WaveUse { key,frames:n }) }
+            if !seen && plan.waves.len() < 256 { plan.waves.push(WaveUse { key,frames:n }) }
         }
-        if i == 0 && !missing { return }
     }
-    // Favor the greatest number of avoided harmonics per stored sample.
-    // Lower fundamental frequencies have more harmonics below Nyquist.
-    uses.sort_by(|x: WaveUse, y: WaveUse| -> std.Ordering {
-        let a = x.uses.to_f64()/std.num.max(std.f64.from_bits(x.key.hz),1.0)
-        let b = y.uses.to_f64()/std.num.max(std.f64.from_bits(y.key.hz),1.0)
+}
+
+priv fn saved_harmonics(item: WaveUse) -> f64 {
+    let repeated = item.saved.to_f64() / item.frames.to_f64()
+    repeated / std.num.max(std.f64.from_bits(item.key.hz),1.0)
+}
+
+priv fn prepare_bands(move plan: BandPlan, rate: u64) -> BandCache needs { std.tasks.Tasks, Libm } {
+    // Prefer the greatest number of avoided harmonics per stored sample.
+    plan.waves.sort_by(|x: WaveUse, y: WaveUse| -> std.Ordering {
+        let a = saved_harmonics(x)
+        let b = saved_harmonics(y)
         if a > b { .Less } else if a < b { .Greater } else { .Equal }
     })
+    let cache = BandCache {}
     let pending: Vec<WaveUse> = []
-    for item in uses {
-        if item.uses < 2 || cache.frames + item.frames > 2097152 || cache.bands.len()+pending.len() >= 64 { continue }
+    for item in plan.waves {
+        if item.saved == 0 || cache.frames + item.frames > 2097152 { continue }
         cache.frames += item.frames
         pending.push(item)
+        if pending.len() == 64 { break }
     }
-    if pending.is_empty() { return }
-    let built = std.tasks.par_map(pending, |item: WaveUse| -> Band { synthesize_band(item,rate.to_f64()) })
-    for b in move built { cache.bands.push(move b) }
+    if !pending.is_empty() {
+        cache.bands = std.tasks.par_map(pending, |item: WaveUse| -> Band { synthesize_band(item,rate.to_f64()) })
+    }
+    cache
 }
 
 // A hit still applies this note's modulation, noise stream, decay and

@@ -115,8 +115,7 @@ priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> P
     }
     part.notes.push(note)
     allocate_part(p,mut part,s.rate,s.seed,bank)?
-    let bands = BandCache {}
-    part_audio(p,part,s.rate,s.seed,bank,s.total,mut bands)?
+    part_audio(p,part,s.rate,s.seed,bank,s.total,BandCache {})?
 }
 
 priv fn make_frozen(p: J, record: J, s: Frozen, storage: GraphStorage, mut cache: Cache)
