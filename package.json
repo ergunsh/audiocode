@@ -49,7 +49,7 @@
     "test:engine": "node scripts/engine.mjs test",
     "test:engine:blood": "node scripts/engine.mjs test --backend=blood",
     "test:standalone": "node verification/check-standalone.mjs",
-    "test:parity": "node scripts/verify-blood.mjs",
+    "test:parity": "tsc -p tsconfig.build.json && node scripts/verify-blood.mjs",
     "bench:blood": "npm run build:sdk && node benchmarks/blood/run.mjs",
     "bench:blood:matrix": "npm run build:sdk && node benchmarks/blood/matrix.mjs",
     "test:stretch": "cargo test --manifest-path engine/crates/stretch/Cargo.toml --offline",

@@ -7,6 +7,7 @@ import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scratchDirectory } from '../verification/support/workspace.mjs';
 import { verifyErrors, verifyWireRecords } from './verify-blood-errors.mjs';
+import { extraProjects, importSource } from './verify-native-projects.mjs';
 import { verifyQueries } from './verify-analysis-queries.mjs';
 import { livePackets } from './verify-live-packets.mjs';
 import { renderReference } from './render-reference.mjs';
@@ -137,10 +138,11 @@ async function verifyTargets(name, ir, path) {
     const { output } = reference.verify(name + '/target/' + target, side => {
       const root = join(workspace.path, side);
       mkdirSync(root);
+      const initial = importSource(invoke, side, root, imports.get(path));
       const args = ['--ir', path, '--target', target, '--project-root', process.cwd(), '--artifact-root', root,
         '--options', opts];
       const estimate = invoke(side, ['estimate', ...args]);
-      assert.deepEqual(readdirSync(root), [], 'Target estimate wrote cache files');
+      assert.deepEqual(readdirSync(root).sort(), initial, 'Target estimate wrote cache files');
       const result = invoke(side, ['render', ...args]);
       return {
         estimate: estimate.error ? { error: estimate.error.code } : estimate,
@@ -148,7 +150,7 @@ async function verifyTargets(name, ir, path) {
       };
     });
     if (output.error) {
-      assert((output.error === 'MISSING_SAMPLE' && Object.keys(ir.assets).length) ||
+      assert((output.error === 'MISSING_SAMPLE' && !imports.has(path) && Object.keys(ir.assets).length) ||
         (output.error === 'INVALID_RENDER_TARGET' && ir.standalone.sourceKind === 'arrangement' &&
           !Object.hasOwn(ir.buses, target)), name + ' ' + target + ' ' + output.error);
       totals.targetErrors++;
@@ -160,8 +162,10 @@ async function verifyTargets(name, ir, path) {
 
 const rejectedProjects = verifyErrors(invoke, scratch.path, sides);
 const wireRecords = full ? verifyWireRecords(invoke, scratch.path, reference, fixturePaths) : undefined;
-const totals = { rejectedProjects, wireRecords, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, queries: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
-for (const path of fixturePaths) {
+const { imports, guests } = full ? await extraProjects(scratch.path, values.installed) : { imports: new Map(), guests: [] };
+const projects = [...fixturePaths, ...imports.keys(), ...guests];
+const totals = { rejectedProjects, wireRecords, importedProjects: imports.size, guestProjects: guests.length, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, queries: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
+for (const path of projects) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
   const name = basename(path, '.ir.json');
@@ -172,7 +176,7 @@ for (const path of fixturePaths) {
     await verifyTargets(name, ir, path);
   }
   totals.projects++;
-  if (totals.projects % 10 === 0) console.log(totals.projects + '/' + fixturePaths.length + ' projects');
+  if (totals.projects % 10 === 0) console.log(totals.projects + '/' + projects.length + ' projects');
   for (const [index,options] of profiles.entries()) {
     const key = name + '/' + index;
     await using workspace = await scratchDirectory(join(scratch.path, 'case-'));
@@ -181,14 +185,18 @@ for (const path of fixturePaths) {
     const roots = {};
     const render = (side, command = 'render') => invoke(side, [command, '--ir', path, '--target', ir.roots.master,
       '--project-root', process.cwd(), '--artifact-root', roots[side], '--options', opts]);
-    for (const side of sides) mkdirSync(roots[side] = join(workspace.path, side));
+    const initial = {};
+    for (const side of sides) {
+      mkdirSync(roots[side] = join(workspace.path, side));
+      initial[side] = importSource(invoke, side, roots[side], imports.get(path));
+    }
     const estimate = label => reference.verify(key + '/' + label, side => {
       const result = render(side, 'estimate');
       return result.error ? { error:result.error.code } : result;
     });
     try {
       estimate('cold');
-      for (const root of Object.values(roots)) assert.deepEqual(readdirSync(root), [], 'Estimate wrote cache files');
+      for (const side of sides) assert.deepEqual(readdirSync(roots[side]).sort(), initial[side], 'Estimate wrote cache files');
       totals.coldEstimates++;
       const results = {};
       const output = reference.verify(key + '/render', side => {
@@ -203,6 +211,7 @@ for (const path of fixturePaths) {
           assert.equal(output.error, 'INVALID_TIME_RANGE');
           totals.invalidRangePairs++;
         } else {
+          assert(!imports.has(path), 'Imported samples must resolve');
           assert.equal(output.error, 'MISSING_SAMPLE');
           totals.missingAssetPairs++;
         }

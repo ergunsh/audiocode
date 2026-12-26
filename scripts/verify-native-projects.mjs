@@ -1,0 +1,109 @@
+// Independent deterministic stereo test signals. Compute the expected
+// planar hash from each source word before either engine imports it.
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { sha256 } from './engine-pair.mjs';
+import { sampleProjects } from './sample-projects.mjs';
+import { encodeWav } from './production-capture.mjs';
+
+function testSource({ channels, frames, logicalName, sampleRate }, format) {
+  const pulse = logicalName === 'irs/short';
+  const channel = ch => Array.from({length: frames}, (_, i) => {
+    if (pulse) return i === ch ? .375 : i === 51 + ch * 7 ? -.25 : 0;
+    // Use different periods and asymmetric signed ramps to detect channel,
+    // indexing, sign extension and resampling errors.
+    const period = ch ? 113 : 157;
+    return .4 * ((i * 3 + ch) % period) / period - .2;
+  });
+  const samples = [channel(0), channel(1)];
+  assert.equal(channels, samples.length);
+  const bytes = encodeWav(sampleRate, samples);
+  const pcm = Buffer.alloc(frames * channels * 4);
+  const size = format === 'float' ? 4 : format / 8;
+  const stride = channels * size;
+  const wav = bytes.subarray(0, 44 + frames * stride);
+  if (format !== 'float') {
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt32LE(sampleRate * stride, 28);
+    wav.writeUInt16LE(stride, 32);
+    wav.writeUInt16LE(format, 34);
+    wav.writeUInt32LE(frames * stride, 40);
+  }
+  for (const [ch, data] of samples.entries()) {
+    for (const [i, x] of data.entries()) {
+      let value = x;
+      if (format !== 'float') {
+        const scale = 2 ** (format - 1);
+        const word = Math.round(x * scale);
+        wav.writeIntLE(word, 44 + i * stride + ch * size, size);
+        value = word / scale;
+      }
+      pcm.writeFloatLE(value, (ch * frames + i) * 4);
+    }
+  }
+  return { wav, entry: { channels, frames, logicalName, sampleRate,
+    sourceHash: sha256(wav), pcmHash: sha256(pcm) } };
+}
+
+// Exercise checked-in user processors without compiling Rust at test time.
+// A time-varying input also tests the control binding across packet splits.
+async function processorProjects({ bus, defineEffect, env, hz, master, ms, norm, project, sine }) {
+  const { default: glass } = await import('../examples/glasshouse/glass.dsp.ts');
+  const { default: oxide } = await import('../examples/double-take/oxide.dsp.ts');
+  const chamber = defineEffect(glass, { name: 'Glass', maxTail: ms(900), parameters: {
+    pitch: { default: hz(220), min: 110, max: 660 }, ring: { default: norm(.9), min: .4, max: .99 },
+    light: { default: norm(.72), min: 0, max: 1 }, mix: { default: norm(.62), min: 0, max: 1 },
+  } });
+  const tape = defineEffect(oxide, { name: 'Tape', maxTail: ms(10), parameters: {
+    wear: { default: norm(.4), min: 0, max: 1 }, drift: { default: norm(.3), min: 0, max: 1 },
+  } });
+  const movement = env.curve([{ at: ms(0), value: norm(.25) }, { at: ms(205), value: norm(.65) }],
+    { scope: 'project' });
+  const score = chain => project({ duration: ms(360),
+    master: master({ input: bus({ id: 'guest-input', input: sine(hz(311)).mul(.125), chain }) }) });
+  return {
+    'guest-glass': score([chamber({ light: movement }).id('glass')]),
+    'guest-tape': score([tape({ drift: movement }).id('tape-a'), tape({ wear: norm(.9) }).id('tape-b')]),
+  };
+}
+
+export async function extraProjects(scratch, installed) {
+  const dist = resolve(installed ?? '.', 'dist');
+  const sdk = await import(pathToFileURL(join(dist, 'index.js')));
+  const { compileProjectIr } = await import(pathToFileURL(join(dist, 'ir.js')));
+  const imports = new Map();
+  for (const [name, make] of Object.entries(sampleProjects(sdk))) {
+    const ref = JSON.parse(readFileSync('engine/tests/fixtures/' + name + '.ir.json'));
+    const [asset] = Object.values(ref.assets);
+    const format = ['float', 16, 24, 32][imports.size % 4];
+    const { wav, entry } = testSource(asset, format);
+    const source = join(scratch, name + '.wav');
+    const path = join(scratch, 'imported-' + name + '.ir.json');
+    const lock = { schemaVersion: '1', samples: { [entry.logicalName]: entry } };
+    const compiled = compileProjectIr(make(), lock);
+    writeFileSync(source, wav);
+    writeFileSync(path, compiled.canonicalJson + '\n');
+    imports.set(path, { source, entry });
+  }
+  const guests = [];
+  for (const [name, project] of Object.entries(await processorProjects(sdk))) {
+    const path = join(scratch, name + '.ir.json');
+    writeFileSync(path, compileProjectIr(project).canonicalJson + '\n');
+    guests.push(path);
+  }
+  return { imports, guests };
+}
+
+export function importSource(invoke, side, root, source) {
+  if (!source) return [];
+  const { entry } = source;
+  const result = invoke(side, ['import', '--source', source.source, '--as', entry.logicalName,
+    '--project-root', process.cwd(), '--artifact-root', root]);
+  assert.deepEqual(result, entry);
+  const lock = JSON.parse(readFileSync(join(root, 'manifest.lock')));
+  assert.deepEqual(lock.samples[entry.logicalName], entry);
+  return ['assets', 'manifest.lock'];
+}
