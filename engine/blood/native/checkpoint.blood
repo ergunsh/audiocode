@@ -134,6 +134,9 @@ priv fn load_processor(mut b: StateBytes, mut n: Processor) fails { EngineError 
     b.floats(mut n.history.right)?
     if n.op is .Shape(_) {
         n.nonlinear.last = Pair { l:b.double()?,r:b.double()? }
+        // Snapshots may hold stereo history even when the resumed input
+        // is mono. The independent-channel path accepts either history.
+        n.nonlinear.same_channels = false
         load_shape(mut b,mut n.nonlinear.up)?
         load_shape(mut b,mut n.nonlinear.down)?
     }

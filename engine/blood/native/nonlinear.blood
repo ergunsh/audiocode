@@ -90,7 +90,7 @@ pub struct HalfBand {
 }
 pub struct Shaper {
     up: Vec<HalfBand> = [], down: Vec<HalfBand> = [], a: Vec<Pair> = [], b: Vec<Pair> = [],
-    prefix: Vec<f64> = [], last: Pair = Pair {}, factor: u64 = 1,
+    same_channels: bool = true, prefix: Vec<f64> = [], last: Pair = Pair {}, factor: u64 = 1,
 }
 
 priv fn half_band(radius: u64, stride: u64) -> HalfBand needs { Libm } {
@@ -113,41 +113,79 @@ priv fn shaper(factor: u64) -> Shaper needs { Libm } {
 // Pack the interpolation phase contiguously as L0,R0,L1,R1,... . During
 // decimation only odd inputs have nonzero FIR coefficients. The even phase
 // supplies the delayed center sample, kept in the second half of the scratch.
-priv fn pack_phase(input: [Pair], mut data: [f64], first: u64, step: u64) {
+priv fn pack_phase(input: [Pair], mut data: [f64], first: u64, step: u64, mono: bool) {
+    if mono {
+        for j in 0..data.len() { data[j] = input[first+step*j].l }
+        return
+    }
     for j in 0..data.len()/2 {
         let p = input[first+step*j]
         data[2*j] = p.l
         data[2*j+1] = p.r
     }
 }
-priv fn phase_data(mut bank: HalfBand, input: [Pair], mut data: [f64], down: bool) {
+priv fn phase_data(mut bank: HalfBand, input: [Pair], mut data: [f64], down: bool, mono: bool) {
     let n = bank.history.len()
     if !bank.started {
         std.slice.fill(mut bank.history,input[0])
         bank.started = true
     }
+    let channels = if mono { 1u64 } else { 2u64 }
     if down {
-        let m = n+input.len()
-        pack_phase(bank.history,mut data[0..n],1,2)
-        pack_phase(input,mut data[n..m],1,2)
-        pack_phase(bank.history,mut data[m..m+n],0,2)
-        pack_phase(input,mut data[m+n..2*m],0,2)
+        let history = n/2*channels
+        let m = history+input.len()/2*channels
+        pack_phase(bank.history,mut data[0..history],1,2,mono)
+        pack_phase(input,mut data[history..m],1,2,mono)
+        pack_phase(bank.history,mut data[m..m+history],0,2,mono)
+        pack_phase(input,mut data[m+history..2*m],0,2,mono)
     } else {
-        pack_phase(bank.history,mut data[0..2*n],0,1)
-        pack_phase(input,mut data[2*n..2*(n+input.len())],0,1)
+        pack_phase(bank.history,mut data[0..channels*n],0,1,mono)
+        pack_phase(input,mut data[channels*n..channels*(n+input.len())],0,1,mono)
     }
     let count = std.num.min(n,input.len())
     for i in 0..n-count { bank.history[i] = bank.history[i+count] }
     let _ = std.slice.copy_from(mut bank.history[n-count..n],input[input.len()-count..input.len()])
 }
 
+// Four samples of an identical channel pair. The coefficients, order of
+// accumulation and history are the same as for two independent channels.
+// Keep both sides of the delay lines valid for a later stereo input.
+priv fn mono_pass(weights: [f64], data: [f64], count: u64, center: u64, down: bool, mut out: [Pair]) {
+    let radius = weights.len()
+    let first = if down { 0u64 } else { 1u64 }
+    let scale = std.simd.f64x4.splat(if down { 0.5 } else { 1.0 })
+    let i: u64 = 0
+    while i < count {
+        let middle = std.simd.f64x4.load_slice(data,center+i)
+        let sum = if down { middle } else { std.simd.f64x4.splat(0.0) }
+        let lo = first+i
+        let span = data[lo..lo+2*radius+3]
+        for k in 0..radius {
+            let w = std.simd.f64x4.splat(weights[k])
+            let hi = 2*radius-1-k
+            sum = sum + w*(std.simd.f64x4.load_slice(span,hi)+std.simd.f64x4.load_slice(span,k))
+        }
+        let f = std.simd.f64x4.to_array(sum*scale)
+        let x = std.simd.f64x4.to_array(middle)
+        for j in 0u64..4 {
+            if down { out[i+j] = Pair { l:f[j],r:f[j] } }
+            else {
+                out[2*(i+j)] = Pair { l:x[j],r:x[j] }
+                out[2*(i+j)+1] = Pair { l:f[j],r:f[j] }
+            }
+        }
+        i += 4
+    }
+}
+
 // Four stereo outputs at a time. Keep a separate accumulator per sample in
 // exactly the scalar tap order. This matters at arbitrary playback boundaries.
-priv fn half_band_pass(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut data: [f64], down: bool) {
-    phase_data(mut bank,input,mut data,down)
+priv fn half_band_pass(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut data: [f64], down: bool, mono: bool) {
+    phase_data(mut bank,input,mut data,down,mono)
     let count = if down { input.len()/2 } else { input.len() }
     let radius = bank.weights.len()
     let center = 2*radius + (if down { bank.history.len()+input.len() } else { 0 })
+    if mono { mono_pass(bank.weights,data,count,center/2,down,mut out); return }
     let first = if down { 0u64 } else { 2u64 }
     let last = 4*radius+first-2
     let i: u64 = 0
@@ -205,9 +243,16 @@ priv fn half_band_pass(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut d
 
 // The caller supplies one curve per base-rate sample or a singleton.
 pub fn Shaper.batch(mut s: Shaper, count: u64, curves: [Drive]) needs { Libm } {
+    if s.same_channels {
+        for i in 0..count {
+            if s.a[i].l.to_bits() != s.a[i].r.to_bits() { s.same_channels = false; break }
+        }
+    }
+    // A multiple of four remains aligned as it traverses the cascade.
+    let mono = s.same_channels && count%4 == 0
     let n = count
     for stage in mut s.up {
-        half_band_pass(mut stage, s.a[0..n], mut s.b, mut s.prefix, false)
+        half_band_pass(mut stage, s.a[0..n], mut s.b, mut s.prefix, false, mono)
         std.mem.swap(mut s.a, mut s.b)
         n *= 2
     }
@@ -220,7 +265,7 @@ pub fn Shaper.batch(mut s: Shaper, count: u64, curves: [Drive]) needs { Libm } {
         }
     }
     for stage in mut s.down {
-        half_band_pass(mut stage, s.a[0..n], mut s.b, mut s.prefix, true)
+        half_band_pass(mut stage, s.a[0..n], mut s.b, mut s.prefix, true, mono)
         std.mem.swap(mut s.a, mut s.b)
         n /= 2
     }
@@ -284,6 +329,41 @@ test "half-band history preserves stereo bits at odd packet boundaries" {
         for i in 0u64..891 {
             assert actual.left[i].to_bits() == expected.left[i].to_bits()
             assert actual.right[i].to_bits() == expected.right[i].to_bits()
+        }
+    }
+}
+
+test "identical half-band channels stay bit exact when a later block becomes stereo" {
+    provide { Libm } {
+        for factor in [32u64,512] {
+            let a = shaper(factor)
+            let b = shaper(factor)
+            b.same_channels = false
+            let rounds = if factor == 32 { 104u64 } else { 4u64 }
+            let curves = [saturation_curve(.Tube,0.138)]
+            for block in 0..rounds {
+                let count = if block%5 == 0 { 13u64 } else { 32u64 }
+                for i in 0..count {
+                    let x = Libm.sin((block*17+i).to_f64()*0.13)
+                    let y = if block >= rounds/2 && i == 7 { -x } else { x }
+                    a.a[i] = Pair { l:x,r:y }
+                    b.a[i] = Pair { l:x,r:y }
+                }
+                a.batch(count,curves)
+                b.batch(count,curves)
+                assert a.same_channels == (block < rounds/2)
+                for i in 0..count {
+                    assert a.a[i].l.to_bits() == b.a[i].l.to_bits()
+                    assert a.a[i].r.to_bits() == b.a[i].r.to_bits()
+                }
+            }
+            for i in 0..a.down.len() {
+                for j in 0..a.down[i].history.len() {
+                    let x = a.down[i].history[j]
+                    let y = b.down[i].history[j]
+                    assert x.l.to_bits() == y.l.to_bits() && x.r.to_bits() == y.r.to_bits()
+                }
+            }
         }
     }
 }
