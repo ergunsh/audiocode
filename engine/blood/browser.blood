@@ -7,6 +7,7 @@ pub extern service WebOutput {
     fn audio(key: [u8], left: [f32], right: [f32]) = "ac_web_audio"
 }
 
+@target(os: "wasm")
 @export("ac_web_hash")
 pub fn web_hash(data: [u8]) -> u32 needs { WebOutput } {
     if data.len() > 8388608 { return 0 }
@@ -103,6 +104,7 @@ priv fn web_process(bytes: [u8]) -> str needs { std.tasks.Tasks, WebOutput, Libm
         ("peak",peak),("diagnostics",array(diagnostics)),("grid",web_page(p,hash,"companion-grid",frames,0,"[]")?),
         ("timeline",web_page(p,hash,"companion-timeline",frames,0,"[]")?),("notes",web_notes(p,hash,frames)?)])
 }
+@target(os: "wasm")
 @export("ac_web_render")
 pub fn web_render(data: [u8]) -> u32 {
     provide { std.tasks.PoolTasks, WebOutput, Libm } {
