@@ -55,6 +55,43 @@ priv fn lower_block(stream: [WasmCode], locals: u64, height: u64, mut regs: Vec<
     block
 }
 
+// Two adjacent, non-trapping operations can share one dispatch if the
+// intermediate register has exactly one consumer. Keep evaluation order,
+// both f32 roundings and the original Wasm instruction charge.
+priv fn pair_operations(mut block: RegBlock, slots: u64) {
+    let uses = Vec.filled<u16>(slots,0)
+    for op in block.ops {
+        uses[op.x.to_u64()] += 1
+        uses[op.y.to_u64()] += 1
+        if op.op == 0x1b || op.op == 0x1c { uses[op.arg.to_u64()] += 1 }
+    }
+    for pair in block.out { uses[pair.1.to_u64()] += 1 }
+    let compiled: Vec<RegOp> = []
+    let i: u64 = 0
+    while i < block.ops.len() {
+        let first = block.ops[i]
+        i += 1
+        if i < block.ops.len() && uses[first.dst.to_u64()] == 1 {
+            let second = block.ops[i]
+            let code: u16 = if first.op == 0x94 && second.op == 0x92 { 0x100 }
+                else if first.op == 0x94 && second.op == 0x93 { 0x102 }
+                else if first.op == 0x93 && second.op == 0x94 { 0x104 }
+                else if first.op == 0x92 && second.op == 0x94 { 0x106 }
+                else if first.op == 0x71 && second.op == 0x74 && second.x == first.dst { 0x108 }
+                else { 0 }
+            if code != 0 && (second.x == first.dst || second.y == first.dst) {
+                let left = second.x == first.dst
+                first.op = if left { code } else { code+1 }
+                first.arg = (if left { second.y } else { second.x }).to_u32()
+                first.dst = second.dst
+                i += 1
+            }
+        }
+        compiled.push(first)
+    }
+    block.ops = compiled
+}
+
 priv fn lower_entry(mut f: WasmFunction, heights: [u64], mut regs: Vec<u64>) {
     // Limit both extra memory and setup time. Larger functions execute
     // directly in the validated stack interpreter, as do cold helper calls.
@@ -66,6 +103,7 @@ priv fn lower_entry(mut f: WasmFunction, heights: [u64], mut regs: Vec<u64>) {
         if i-first >= 8 {
             if regs.is_empty() { regs = Vec.filled<u64>(128+f.code.len(),0) }
             let block = lower_block(f.code[first..i],f.locals.len(),heights[first],mut regs)
+            pair_operations(mut block,regs.len())
             f.blocks.push(block)
             f.code[first].batch = f.blocks.len().to_u32()
         }
@@ -79,41 +117,59 @@ priv fn run_registers(block: RegBlock, mut regs: [u64], mut values: [u64], mut m
         let op = instruction.op.to_u32()
         let x = regs[instruction.x.to_u64()]
         let y = regs[instruction.y.to_u64()]
-        let value: u64 = 0
-        if op >= 0x92 && op <= 0x95 {
-            let a = std.f32.from_bits(x.to_u32())
-            let b = std.f32.from_bits(y.to_u32())
-            let result = match op { 0x92 => a+b, 0x93 => a-b, 0x94 => a*b, _ => a/b }
-            value = result.to_bits().to_u64()
-        } else if op == 0x28 || op == 0x2a {
-            let at = x.to_u32().to_u64()+instruction.arg.to_u64()
-            if at+4 > mem.len() { fail guest_trap() }
-            value = std.bytes.load_u32_le(mem,at).to_u64()
-        } else if op == 0x36 || op == 0x38 {
-            let at = x.to_u32().to_u64()+instruction.arg.to_u64()
-            if at+4 > mem.len() { fail guest_trap() }
-            std.bytes.store_u32_le_slice(mut mem,at,y.to_u32())
-            continue
-        } else if op >= 0x28 && op <= 0x3e {
-            let at = x.to_u32().to_u64()+instruction.arg.to_u64()
-            let width = 1u64 << guest_alignment(op)
-            if at+width > mem.len() { fail guest_trap() }
-            if op >= 0x36 { guest_store(mut mem,at,width,y); continue }
-            value = guest_load(mem,at,op)
-        } else {
-            value = match op {
-                0x1b | 0x1c => if regs[instruction.arg.to_u64()] == 0 { y } else { x },
-                0x6a => x.to_u32().wrapping_add(y.to_u32()).to_u64(),
-                0x6b => x.to_u32().wrapping_sub(y.to_u32()).to_u64(),
-                0x71 => x & y,
-                0x74 => (x.to_u32() << (y.to_u32() & 31)).to_u64(),
-                0x84 => x | y,
-                0x86 => x << (y & 63),
-                0x8b => x & 0x7fffffff,
-                0xad => x.to_u32().to_u64(),
-                0xb3 => x.to_u32().to_f32().to_bits().to_u64(),
-                _ => guest_math(op,x,y)?,
-            }
+        let value = match op {
+            0x92 => (std.f32.from_bits(x.to_u32())+std.f32.from_bits(y.to_u32())).to_bits().to_u64(),
+            0x93 => (std.f32.from_bits(x.to_u32())-std.f32.from_bits(y.to_u32())).to_bits().to_u64(),
+            0x94 => (std.f32.from_bits(x.to_u32())*std.f32.from_bits(y.to_u32())).to_bits().to_u64(),
+            0x95 => (std.f32.from_bits(x.to_u32())/std.f32.from_bits(y.to_u32())).to_bits().to_u64(),
+            0x100 | 0x101 | 0x102 | 0x103 | 0x104 | 0x105 | 0x106 | 0x107 => {
+                let a = std.f32.from_bits(x.to_u32())
+                let b = std.f32.from_bits(y.to_u32())
+                let c = std.f32.from_bits(regs[instruction.arg.to_u64()].to_u32())
+                let result = match op {
+                    0x100 => (a*b)+c, 0x101 => c+(a*b),
+                    0x102 => (a*b)-c, 0x103 => c-(a*b),
+                    0x104 => (a-b)*c, 0x105 => c*(a-b),
+                    0x106 => (a+b)*c, _ => c*(a+b),
+                }
+                result.to_bits().to_u64()
+            },
+            0x108 => ((x.to_u32() & y.to_u32()) << (regs[instruction.arg.to_u64()].to_u32() & 31)).to_u64(),
+            0x28 | 0x2a => {
+                let at = x.to_u32().to_u64()+instruction.arg.to_u64()
+                if at+4 > mem.len() { fail guest_trap() }
+                std.bytes.load_u32_le(mem,at).to_u64()
+            },
+            0x36 | 0x38 => {
+                let at = x.to_u32().to_u64()+instruction.arg.to_u64()
+                if at+4 > mem.len() { fail guest_trap() }
+                std.bytes.store_u32_le_slice(mut mem,at,y.to_u32())
+                continue
+            },
+            0x1b | 0x1c => if regs[instruction.arg.to_u64()] == 0 { y } else { x },
+            0x49 => truth(x.to_u32() < y.to_u32()),
+            0x4b => truth(x.to_u32() > y.to_u32()),
+            0x6a => x.to_u32().wrapping_add(y.to_u32()).to_u64(),
+            0x6b => x.to_u32().wrapping_sub(y.to_u32()).to_u64(),
+            0x71 => x & y,
+            0x74 => (x.to_u32() << (y.to_u32() & 31)).to_u64(),
+            0x84 => x | y,
+            0x86 => x << (y & 63),
+            0x8b => x & 0x7fffffff,
+            0xad => x.to_u32().to_u64(),
+            0xb3 => x.to_u32().to_f32().to_bits().to_u64(),
+            0xfc01 => {
+                let v = std.f32.from_bits(x.to_u32())
+                if v >= 4294967296.0 { 4294967295u64 } else if v > 0.0 { v.to_u32().to_u64() } else { 0u64 }
+            },
+            _ if op >= 0x28 && op <= 0x3e => {
+                let at = x.to_u32().to_u64()+instruction.arg.to_u64()
+                let width = 1u64 << guest_alignment(op)
+                if at+width > mem.len() { fail guest_trap() }
+                if op >= 0x36 { guest_store(mut mem,at,width,y); continue }
+                guest_load(mem,at,op)
+            },
+            _ => guest_math(op,x,y)?,
         }
         regs[instruction.dst.to_u64()] = value
     }
@@ -172,5 +228,48 @@ test "guest branches into a register block preserve unaligned access and trap or
         let actual = try { vm.invoke(mut fast,args)? }
         let expected = try { vm.invoke(mut slow,args)? }
         assert actual is .Err(_) && expected is .Err(_)
+    }
+}
+
+test "register pairs keep both roundings and leave shared operands intact" {
+    let a = 1.0000001192092896f32.to_bits().to_u64()
+    let b = 0.9999998807907104f32.to_bits().to_u64()
+    let c = (-1.0f32).to_bits().to_u64()
+    let regs: [u64;130] = [0;130]
+    let memory: [u8;1] = [0]
+    for ops in [(0x94u16,0x92u16),(0x94u16,0x93u16),(0x93u16,0x94u16),(0x92u16,0x94u16),(0x71u16,0x74u16)] {
+        for left in [true,false] {
+            let code = RegBlock { before:3,after:4,count:7,ops:[
+                RegOp { op:ops.0,dst:128,x:0,y:1,arg:0 },
+                RegOp { op:ops.1,dst:129,x:if left { 128 } else { 2 },y:if left { 2 } else { 128 },arg:0 }
+            ],out:[(3,129)] }
+            let values: [u64;4] = [a,b,c,0]
+            run_registers(code,mut regs,mut values,mut memory)?
+            let expected = values[3]
+            pair_operations(mut code,130)
+            assert code.ops.len() == (if ops.0 == 0x71 && !left { 2u64 } else { 1u64 })
+            values[3] = 0
+            regs[128] = 0
+            run_registers(code,mut regs,mut values,mut memory)?
+            assert values[3] == expected
+        }
+    }
+    let code = RegBlock { before:3,after:2,count:7,ops:[
+        RegOp { op:0x94,dst:128,x:0,y:1,arg:0 },
+        RegOp { op:0x92,dst:129,x:128,y:2,arg:0 },
+    ],out:[(0,128),(1,129)] }
+    pair_operations(mut code,130)
+    assert code.ops.len() == 2
+}
+
+test "fast unsigned sample index conversions match Wasm saturating truncation" {
+    let regs: [u64;129] = [0;129]
+    let memory: [u8;1] = [0]
+    let code = RegBlock { before:1,after:1,count:3,
+        ops:[RegOp { op:0xfc01,dst:128,x:0,y:0,arg:0 }],out:[(0,128)] }
+    for x in [0u64,0x80000000,0x80000001,0x42eb999a,0x7f800000,0x7fc00000,0x4f800000,0x4f7fffff,0xff800000] {
+        let data: [u64;1] = [x]
+        run_registers(code,mut regs,mut data,mut memory)?
+        assert data[0] == guest_convert(0xfc01,x)?
     }
 }
