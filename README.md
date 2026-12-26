@@ -89,9 +89,19 @@ cargo fetch --locked --manifest-path engine/Cargo.toml
 npm run build
 ```
 
-To try the experimental [Blood graph DSP backend](engine/blood/README.md),
-run `npm run build:engine:blood` after installing the pinned compiler.
-The default build uses Rust.
+Rust is the default. To try the independent [Blood engine](engine/blood/README.md)
+for rendering, analysis, playback and the web studio, install Blood 0.0.23
+and select it for both the build and the running SDK.
+
+```sh
+export AUDIOCODE_BACKEND=blood
+npm run build
+node dist/cli.js render master examples/v0.2-tune.ts --json
+```
+
+You can also build just the second executable with `npm run build:engine:blood`.
+Unset `AUDIOCODE_BACKEND` to return to the default. The two backends maintain
+separate caches. An explicit `AUDIOCODE_ENGINE` executable path takes precedence.
 
 To start a new song with this local build, continue from the checkout.
 
@@ -166,11 +176,16 @@ The default copyable prompt always uses the public GitHub skill.
 - `npm run test:focus -- tests/dev-player.test.ts` runs a single test file.
   Add `-t "seek"` to filter by name. An empty match fails the command.
 - `npm run test:full` includes both verification levels, all root integration
-  tests and both Rust crates. See [the contributor guide](AGENTS.md).
+  tests and both Rust crates by default. Use `npm run test:full -- --blood`
+  for the Blood engine. See [the contributor guide](AGENTS.md).
 - `npm run test:package` exercises package contents, installed CLI capabilities,
   project initialization and skill management from one freshly built archive.
+- `npm run test:parity -- --full` compares both engines against the same
+  fixtures, including PCM, WAV, measurements, cache behavior and live packets.
 - `npm run bench:blood` compares [Rust and Blood render performance](benchmarks/blood/README.md)
-  with matched release builds, verified audio and per-stage timings.
+  from CLI startup to completed audio. Use `-- --suite live` for interactive
+  edits, `-- --suite web` for the browser, or `-- --suite pipeline` for
+  native stage timings.
 - After `npm run build`, run `node benchmarks/dev-loop/listen.mjs 5` to time
   five two-bar sketches in a disposable offline project. It measures setup,
   save to first live audio and a separate four-second stereo WAV audition.
