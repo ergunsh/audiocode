@@ -68,7 +68,7 @@ function mount(data) {
   data.forEach((item, index) => runs.add(new Option(item.label, index)));
   const names = {
     firstAudioMs: 'Startup to first audio', packetMedianMs: 'Median packet', packetP95Ms: '95th percentile packet',
-    editToAudioMs: 'Save to first revised packet', seekToAudioMs: 'Seek to first packet', openMs: 'Session open',
+    packetTotalMs: '20 steady packets', editToAudioMs: 'Save to first revised packet', seekToAudioMs: 'Seek to first packet', openMs: 'Session open',
     elapsedMs: 'Elapsed time', dspMs: 'DSP elapsed time', dspCpuMs: 'DSP CPU time',
     processCpuMs: 'Process CPU time', commandSetupMs: 'Command setup',
     planningAndCacheMs: 'Planning and cache', measurementAndEncodingMs: 'Measurement and encoding',

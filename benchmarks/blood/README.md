@@ -120,7 +120,10 @@ many workloads and metrics. Zero denominators produce no percentage.
 For one pass, the runner adds each backend's elapsed times within a round,
 then computes the paired comparison of those totals. These results describe
 running each included job once. Longer jobs contribute more time. Cold
-requests and verified cache hits have separate totals.
+requests and verified cache hits have separate totals. The report sums
+individual stages, startup, the twenty steady packets, edits and seeks
+the same way. It leaves out non-additive metrics such as peak memory
+and packet percentiles.
 
 The audit separates engine setup, planning and cache lookup, DSP,
 measurement and encoding, and publication. CPU time sums user and system

@@ -67,6 +67,10 @@ export function checkRender(result, hit, unauditedRange) {
 // each request exactly once per engine. Add times inside the round before
 // computing medians, with cold requests and cache hits kept separate.
 export function workloadTotals(cases) {
+  // Percentiles, per-packet medians and resident set sizes are not additive.
+  const durations = ['elapsedMs', 'commandSetupMs', 'planningAndCacheMs', 'dspMs',
+    'measurementAndEncodingMs', 'publicationMs', 'dspCpuMs', 'processCpuMs',
+    'firstAudioMs', 'openMs', 'packetTotalMs', 'editToAudioMs', 'seekToAudioMs'];
   const groups = [];
   for (const hit of [false, true]) {
     const rows = cases.filter(c => Boolean(c.hit) === hit);
@@ -75,7 +79,7 @@ export function workloadTotals(cases) {
     assert(rows.every(row => row.samples.length === count), 'Missing benchmark rounds');
     const samples = Array.from({length: count}, (_, i) => {
       const pair = {rust: {}, blood: {}};
-      for (const key of ['elapsedMs', 'dspMs', 'dspCpuMs', 'processCpuMs']) {
+      for (const key of durations) {
         if (!rows.every(row => Number.isFinite(row.samples[i].rust[key]) && Number.isFinite(row.samples[i].blood[key]))) continue;
         for (const side of ['rust', 'blood']) {
           pair[side][key] = rows.reduce((time, row) => time + row.samples[i][side][key], 0);

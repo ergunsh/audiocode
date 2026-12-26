@@ -73,7 +73,7 @@ try {
   const seekToAudioMs = ms(seek);
   const sorted = packetTimesMs.toSorted((a, b) => a - b);
   const metrics = {firstAudioMs, openMs, packetMedianMs: (sorted[9] + sorted[10]) / 2,
-    packetP95Ms: sorted[18], editToAudioMs, seekToAudioMs, peakRssBytes};
+    packetP95Ms: sorted[18], packetTotalMs: packetTimesMs.reduce((a, b) => a + b, 0), editToAudioMs, seekToAudioMs, peakRssBytes};
   process.stdout.write(JSON.stringify({signature, packetTimesMs, metrics}));
 } finally {
   await session.close();

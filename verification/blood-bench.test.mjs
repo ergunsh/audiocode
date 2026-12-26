@@ -71,7 +71,21 @@ test('Elapsed totals add matching rounds before taking medians and keep hits sep
     ({rust: {elapsedMs: ms}, blood: {elapsedMs: 0.6 * ms}}))});
   const rows = [row('a', [1,1,1,1,50,50]), row('b', [50,50,1,1,1,1]),
     row('a-hit', Array(6).fill(3), true), row('b-hit', Array(6).fill(4), true)];
+  for (const row of rows) {
+    for (const {rust,blood} of row.samples) {
+      rust.planningAndCacheMs = 1;
+      blood.planningAndCacheMs = 2;
+      for (const sample of [rust, blood]) {
+        sample.packetP95Ms = sample.peakRssBytes = 20;
+      }
+    }
+  }
   const [cold, hits] = workloadTotals(rows);
+  assert.equal(cold.summary.planningAndCacheMs.rust, 2);
+  assert.equal(cold.summary.planningAndCacheMs.blood, 4);
+  assert.equal(cold.summary.planningAndCacheMs.verdict, 'higher');
+  assert.equal('packetP95Ms' in cold.summary, false);
+  assert.equal('peakRssBytes' in cold.summary, false);
   assert.deepEqual(cold.cases, ['a', 'b']);
   assert.equal(cold.summary.elapsedMs.rust, 51);
   assert.equal(cold.summary.elapsedMs.verdict, 'lower');

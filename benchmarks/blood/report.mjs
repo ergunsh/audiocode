@@ -10,12 +10,28 @@ function table(headers, rows) {
 function roundTotals(totals, suite) {
   if (!totals.length) return [];
   const label = suite === 'live' ? 'sessions' : suite === 'web' ? 'scores' : 'cold requests';
-  return ['## Elapsed time for one pass',
+  const sections = ['## Elapsed time for one pass',
     'Each round runs each workload once per backend. Times are summed within the round before computing medians. These totals describe this specific workload mix.',
     table(['Workloads', 'Rust ms', 'Blood ms', 'Paired change [interval]'], totals.map(group => {
       const x = group.summary.elapsedMs;
       return [group.cases.length + ' ' + (group.hit ? 'cache hits' : label), number(x.rust), number(x.blood), delta(x)];
     }))];
+  const metrics = {
+    commandSetupMs:'Setup', planningAndCacheMs:'Planning and cache', dspMs:'DSP',
+    measurementAndEncodingMs:'Measurement and encoding', publicationMs:'Publication',
+    dspCpuMs:'DSP CPU', processCpuMs:'Process CPU', firstAudioMs:'Startup to first packet',
+    openMs:'Session open', packetTotalMs:'20 steady packets', editToAudioMs:'Save to audio', seekToAudioMs:'Seek to audio',
+  };
+  for (const group of totals) {
+    const rows = Object.entries(metrics).flatMap(([metric, name]) => {
+      const x = group.summary[metric];
+      return x?.interval ? [[name, number(x.rust), number(x.blood), delta(x)]] : [];
+    });
+    if (rows.length) sections.push('### One pass across ' + group.cases.length + ' ' + (group.hit ? 'cache hits' : label),
+      'Each metric is summed independently. Some time spans overlap.',
+      table(['Metric', 'Rust ms', 'Blood ms', 'Paired change [interval]'], rows));
+  }
+  return sections;
 }
 
 export function markdown({metadata: m, cases, totals = []}) {
@@ -80,7 +96,7 @@ function liveMarkdown(m, cases, sums) {
   ];
   sections.push(...sums);
   for (const [title, key] of [['Startup to first audio', 'firstAudioMs'], ['Session open', 'openMs'],
-    ['Steady packet median', 'packetMedianMs'], ['Steady packet p95', 'packetP95Ms'],
+    ['Steady packet median', 'packetMedianMs'], ['Steady packet p95', 'packetP95Ms'], ['20 steady packets', 'packetTotalMs'],
     ['Save to revised audio', 'editToAudioMs'], ['Seek to audio', 'seekToAudioMs'],
     ['Full client lifetime', 'elapsedMs']]) {
     sections.push('## ' + title, table(['Workload', 'Rust ms', 'Blood ms', 'Paired change [interval]'],
