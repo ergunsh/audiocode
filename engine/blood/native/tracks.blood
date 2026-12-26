@@ -1,0 +1,59 @@
+namespace audiocode
+
+// An arrangement can have more than a thousand named sources, each a few
+// beats long. Keep only the rendered spans until their bus consumes them.
+// A routed bus, the full sum and standalone stems are already dense.
+pub struct SourceSpan { offset: u64, audio: Pcm }
+pub struct Track { spans: Vec<SourceSpan> = [], retained: u64 = 0, dense: bool = false }
+pub struct Tracks {
+    dense: Bank = Bank {},
+    slots: Map<str,u64> = Map.new(), parts: Vec<Track> = [],
+}
+
+pub fn Tracks.place(mut tracks: Tracks, name: str, offset: u64, move audio: Pcm, frames: u64) {
+    let i = tracks.slots.get(name) ?? tracks.parts.len()
+    if i == tracks.parts.len() {
+        tracks.slots.insert(name.clone(),i)
+        tracks.parts.push(Track {})
+    }
+    tracks.parts[i].append(offset,move audio,frames)
+}
+
+// If many overlapping placements reuse one key, keeping them separately
+// could cost more than one full track. Sum in placement order from then on.
+pub fn Track.append(mut track: Track, offset: u64, move audio: Pcm, frames: u64) {
+    if !track.dense && !track.spans.is_empty() && track.retained+audio.frames() >= frames {
+        let total = track.layer(audio.rate,frames,0)
+        track.spans = [SourceSpan { offset:0,audio:move total }]
+        track.dense = true
+    }
+    if track.dense {
+        let count = std.num.min(audio.frames(),frames.saturating_sub(offset))
+        track.spans[0].audio.add(offset,audio,0,count)
+    } else {
+        track.retained += audio.frames()
+        track.spans.push(SourceSpan { offset,audio:move audio })
+    }
+}
+
+pub fn Track.accumulate(track: Track, mut output: Pcm, shift: u64) {
+    for s in track.spans {
+        let start = s.offset+shift
+        output.add(start,s.audio,0,std.num.min(s.audio.frames(),output.frames().saturating_sub(start)))
+    }
+}
+pub fn Track.layer(track: Track, rate: u64, frames: u64, shift: u64) -> Pcm {
+    let audio = silence(rate,frames)
+    track.accumulate(mut audio,shift)
+    audio
+}
+
+// Keep the original addition order. Overlapping placements of the same
+// pattern are summed together before they are added to the other inputs.
+pub fn Track.mix_in(track: Track, mut output: Pcm, shift: u64) {
+    if track.spans.len() == 1 { track.accumulate(mut output,shift) }
+    else {
+        let audio = track.layer(output.rate,output.frames(),shift)
+        output.add(0,audio,0,output.frames())
+    }
+}

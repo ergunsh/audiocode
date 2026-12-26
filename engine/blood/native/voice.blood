@@ -112,6 +112,48 @@ priv fn voice_capacity(part: Part, rate: u64, sample: bool) -> u64 {
     std.num.min(count, peak)
 }
 
+// A general voice graph can outlive a gate. For a one-shot, an
+// exponential envelope only becomes silent once it reaches exact f32 zero.
+// Use the renderer's own decay calculation, including its rounding.
+priv fn silent_decay(start: u64, stop: u64, rate: f64, seconds: f32) -> u64 needs { Libm } {
+    let lo = start
+    let hi = stop
+    while lo < hi {
+        let middle = lo+(hi-lo)/2
+        if decay_level(middle-start,rate,seconds) == 0.0 { hi = middle }
+        else { lo = middle+1 }
+    }
+    lo
+}
+
+// A filter can keep ringing after its input stops. Propagate bounds
+// only through a known pointwise operation. Never infer silence from
+// a sample value or cut a tail at an amplitude threshold here.
+priv fn silent_graph(nodes: J, order: [PlanNode], ctx: Binding, stop: u64) -> u64 needs { Libm } fails { EngineError } {
+    let ends: Vec<u64> = []
+    for node in order {
+        let v = nodes.field(node.id)
+        let end = stop
+        match v.s("type") {
+            "voice-envelope" => {
+                let t = param(v.field("parameters").field("decay"),ctx)?
+                let seconds = (t.sample(ctx.start,ctx.rate)?/1000.0).to_f32()
+                if seconds <= 0.0 { fail bad_value("invalid voice decay") }
+                end = silent_decay(ctx.start,ends[node.inputs[0]],ctx.rate,seconds)
+            },
+            "mix" => {
+                end = ctx.start
+                for i in node.inputs { end = std.num.max(end,ends[i]) }
+            },
+            "multiply" => { for i in node.inputs { end = std.num.min(end,ends[i]) } },
+            "multiply-scalar" | "multiply-control" | "gain" | "pan" => { end = ends[node.inputs[0]] },
+            _ => {},
+        }
+        ends.push(end)
+    }
+    ends[ends.len()-1]
+}
+
 // Allocate in event order, then sum by physical slot. That order is observable
 // in the least significant bits of chords, even for mathematically equal sums.
 priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) needs { Libm } fails { EngineError } {
@@ -122,6 +164,8 @@ priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) ne
     let decaying = for id in nodes.keys() {
         if nodes.field(id).s("type") == "voice-envelope" { break true }
     } else { false }
+    let order: Vec<PlanNode> = []
+    let silent: Vec<(u64,u64)> = []
     let used = Vec.filled<u64>(voice_capacity(part, rate, sample), std.u64.MAX)
     for i in 0..part.notes.len() {
         let frame = part.notes[i].start
@@ -150,8 +194,18 @@ priv fn allocate_part(p: J, mut part: Part, rate: u64, seed: i64, bank: Bank) ne
             if !synth.parts.is_empty() {
                 let end = synth.end(frame, part.notes[i].end, ctx.rate)
                 part.notes[i].end = end
+            } else if part.one_shot && part.latency == 0 && part.glide == 0.0 {
+                if order.is_empty() { order = plan(p.field("dspGraphs").field(part.graph),part.root_id)? }
+                let end = silent_graph(nodes,order,ctx,part.notes[i].end)?
+                if end < part.notes[i].end { silent.push((i,end)) }
             }
         }
+    }
+    // Voice stealing and slot order are observable. Preserve the allocation
+    // decisions even when the tail of a slot needs no audio processing.
+    for entry in silent {
+        let i = entry.0
+        part.notes[i].end = std.num.min(part.notes[i].end,entry.1)
     }
 }
 

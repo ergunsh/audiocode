@@ -1,0 +1,79 @@
+namespace audiocode
+
+test "placed audio retains only the actual signal and clips to the shifted output" {
+    let tracks = Tracks {}
+    tracks.place("near",4,Pcm { left:[1.0,2.0,3.0],right:[4.0,5.0,6.0] },1000000000)
+    tracks.place("far",999999999,Pcm { left:[-1.0],right:[1.0] },1000000000)
+    assert tracks.parts.len() == 2
+    assert tracks.parts[1].spans[0].audio.frames() == 1
+    let out = tracks.parts[0].layer(48000,8,2)
+    tracks.parts[1].mix_in(mut out,1)
+    assert out.frames() == 8
+    for i in 0u64..6 { assert out.left[i] == 0.0 && out.right[i] == 0.0 }
+    assert out.left[6] == 1.0 && out.right[6] == 4.0
+    assert out.left[7] == 2.0 && out.right[7] == 5.0
+}
+
+test "overlapping placements form one input before rounding against the destination" {
+    let tracks = Tracks {}
+    tracks.place("layer",1,Pcm { left:[1.0,16777216.0],right:[2.0,0.5] },1000000000)
+    tracks.place("layer",2,Pcm { left:[-16777216.0],right:[0.5] },1000000000)
+    let out = silence(48000,4)
+    out.left[2] = 1.0
+    tracks.parts[0].mix_in(mut out,0)
+    assert out.left[2] == 1.0
+    assert out.right[2] == 1.0
+    assert out.left[1] == 1.0 && out.right[1] == 2.0
+    assert tracks.parts.len() == 1
+}
+
+test "a zero-length placement still names a silent track" {
+    let tracks = Tracks {}
+    tracks.place("muted",1024,Pcm {},1000000000)
+    let out = tracks.parts[0].layer(48000,3,48000)
+    assert out.frames() == 3
+    for x in out.left { assert x.to_bits() == 0 }
+}
+
+test "one-shot graph envelopes keep their subnormal tail through the last nonzero frame" {
+    provide { Libm } {
+        for rate in [44100.0f64,48000.0,96000.0] {
+            for length in [0.003f32,0.036,0.152] {
+                let start: u64 = 1234567
+                let cutoff = silent_decay(start,start+2000000,rate,length)
+                assert cutoff > start+1 && cutoff < start+2000000
+                assert decay_level(cutoff-start-1,rate,length) > 0.0
+                assert decay_level(cutoff-start,rate,length) == 0.0
+                assert silent_decay(start,start+111,rate,length) == start+111
+            }
+        }
+    }
+}
+
+test "mixes require all paths to end while a filter may ring after its input stops" {
+    provide { Libm } {
+        let doc = parse_bytes(r#"{"n":{"type":"noise"},"e":{"type":"voice-envelope","parameters":{"decay":{"unit":"ms","value":3}}},"f":{"type":"svf12"},"product":{"type":"multiply"},"sum":{"type":"mix"}}"#)?
+        let ctx = Binding { rate:48000.0,seed:0,start:4000 }
+        let order = [PlanNode { id:"n",inputs:[] },PlanNode { id:"e",inputs:[0] },
+            PlanNode { id:"f",inputs:[1] },PlanNode { id:"product",inputs:[1,2] },
+            PlanNode { id:"sum",inputs:[1,2] }]
+        let e = silent_decay(ctx.start,90000,ctx.rate,0.003)
+        assert e < 90000
+        assert silent_graph(root(doc),order[0..2],ctx,90000)? == e
+        assert silent_graph(root(doc),order[0..3],ctx,90000)? == 90000
+        assert silent_graph(root(doc),order[0..4],ctx,90000)? == e
+        assert silent_graph(root(doc),order,ctx,90000)? == 90000
+    }
+}
+
+test "dense overlapping placements reuse one buffer and preserve previously summed audio" {
+    let tracks = Tracks {}
+    tracks.place("tap",1,Pcm { left:[1.0,2.0],right:[5.0,6.0] },4)
+    tracks.place("tap",2,Pcm { left:[3.0,4.0],right:[7.0,8.0] },4)
+    tracks.place("tap",3,Pcm { left:[9.0,10.0],right:[11.0,12.0] },4)
+    let tap = tracks.parts[0]
+    assert tap.dense && tap.spans.len() == 1
+    let out = tap.layer(48000,4,0)
+    assert out.left[0] == 0.0 && out.left[1] == 1.0 && out.left[2] == 5.0 && out.left[3] == 13.0
+    assert out.right[1] == 5.0 && out.right[2] == 13.0 && out.right[3] == 19.0
+}

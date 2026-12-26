@@ -160,6 +160,14 @@ controls inside a voice graph. A sparse arrangement repeats a pitch with
 different lengths across a section overlap and fade. This exercises the
 [shared oscillator prefixes](native/band_cache.blood) and checks that
 [placement buffers](native/voice.blood) preserve absolute frame positions.
+A grouped drum bank checks the order of addition in live playback. Each
+authored input is summed before it reaches its bus. Offline rendering
+keeps the original order of individual taps. [Arrangement tracks](native/tracks.blood)
+keep only the spans they contribute and switch to a dense buffer if
+overlapping placements would exceed the space for a full track.
+After slot allocation, the engine can skip a one-shot graph's remaining
+tail if every output path has reached exact floating-point zero.
+It never infers silence from a filter input.
 
 The [Wasm gate](../../scripts/verify-blood-web.mjs) builds both engines
 and loads them through the studio adapter in Node. It compares raw f32

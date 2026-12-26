@@ -44,7 +44,7 @@ priv fn prepare_render(p: J, mut r: Request, bank: Bank) -> RenderPlan needs { s
     source
 }
 
-priv fn part_tracks(p: J, mut perf: Performance, bank: Bank, mut tracks: Bank, mix: Mixer, frames: u64,
+priv fn part_tracks(p: J, mut perf: Performance, bank: Bank, mut tracks: Tracks, mix: Mixer, frames: u64,
                     mut sum: Pcm) needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let bands = BandPlan {}
     let offset = mix.source.latency
@@ -63,13 +63,16 @@ priv fn part_tracks(p: J, mut perf: Performance, bank: Bank, mut tracks: Bank, m
         let name = if part.ghost { "ghost:${part.id}" } else { "pattern:${part.id}" }
         let (first,end) = voice_span(part,count)
         let audio = part_audio(p,part,perf.rate,perf.seed,bank,end,cache,first)?
-        if mix.last.lookup(name) is .Some(_) { tracks.accumulate(name,offset+first,audio,frames) }
         if !part.ghost && sum.frames() > 0 { sum.add(offset+first,audio,0,audio.frames()) }
+        if mix.last.lookup(name) is .Some(_) {
+            if source_kind(p) == "arrangement" { tracks.place(name,offset+first,move audio,frames) }
+            else { tracks.dense.accumulate(name,offset+first,audio,frames) }
+        }
     }
 }
 priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, frames: u64)
-    -> Bank needs { std.tasks.Tasks, Libm } fails { EngineError } {
-    let tracks = Bank {}
+    -> Tracks needs { std.tasks.Tasks, Libm } fails { EngineError } {
+    let tracks = Tracks {}
     let sum = if source.mix.last.lookup("sum") is .Some(_) { silence(r.rate,frames) } else { Pcm {} }
     if timeline(p) {
         part_tracks(p,mut source.performance,bank,mut tracks,source.mix,frames,mut sum)?
@@ -86,8 +89,8 @@ priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, fram
                 layer.left[j] = layer.left[j] * gain * w
                 layer.right[j] = layer.right[j] * gain * w
             }
-            if source.mix.last.lookup(name) is .Some(_) { tracks.accumulate(name,offset,layer,frames) }
             if sum.frames() > 0 { sum.add(offset,layer,0,count) }
+            if source.mix.last.lookup(name) is .Some(_) { tracks.place(name,offset,move layer,frames) }
         }
     } else {
         let output = source.graph.outputs.len() - 1
@@ -98,7 +101,7 @@ priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, fram
             sum.copy_from(at,source.graph.outputs[output],0,count)
         }
     }
-    if sum.frames() > 0 { let _ = tracks.store("sum",move sum) }
+    if sum.frames() > 0 { let _ = tracks.dense.store("sum",move sum) }
     tracks
 }
 

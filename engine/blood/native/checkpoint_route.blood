@@ -153,14 +153,18 @@ priv fn checkpoint_route(p: J, r: Request, clock: MusicalClock) -> EffectRoute n
     route
 }
 
-priv fn branch_input(p: J, bus: J, tracks: Bank, r: Request, n: u64) -> Pcm needs { Libm } fails { EngineError } {
+priv fn branch_input(p: J, bus: J, tracks: Tracks, r: Request, n: u64) -> Pcm needs { Libm } fails { EngineError } {
     let v = bus.field("inputs").at(0)
     let tapped = v.s("kind") == "send"
     let source = if tapped { p.field("buses").field(v.s("source")) } else { bus }
     let audio = silence(r.rate,n)
     for pattern in source.field("inputs").at(0).field("patterns").items() {
-        let index = tracks.find("pattern:${pattern.text()}")?
-        audio.add(0,tracks.samples[index],0,n)
+        let key = "pattern:${pattern.text()}"
+        if tracks.slots.lookup(key) is .Some(i) { tracks.parts[i].mix_in(mut audio,0) }
+        else {
+            let index = tracks.dense.find(key)?
+            audio.add(0,tracks.dense.samples[index],0,n)
+        }
     }
     if tapped {
         if !v.field("preFader").flag() { fader(mut audio,source,r.seed,0,r.latency)? }
@@ -191,7 +195,7 @@ priv fn route_inputs(p: J, r: Request, bank: Bank, mut plan: RenderPlan, mut rou
         }
         route.branches[0].input = move sum
     } else {
-        let input = tracks.take("sum")?
+        let input = tracks.dense.take("sum")?
         if route.scope == "master" { fader(mut input,bus,r.seed,0,r.latency)? }
         route.branches[0].input = move input
     }

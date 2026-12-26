@@ -110,6 +110,21 @@ function gatedSamples({ beats, bpm, dB, env, ms, norm, note, pitch, player, samp
   return standalone([bass,...stops], {tempo:bpm(124)});
 }
 
+// A grouped bank after a separate input exercises floating-point order in
+// retained playback. The open hat starts while the closed hat is decaying.
+function groupedBank({ arrange, bank, bars, bpm, bus, dB, hat, hz, kick808, master, ms, norm, project, s, section }) {
+  const pulse = s(kick808({tune:hz(48),decay:ms(183),drive:norm(.2)}).id('thump'))
+    .pattern('x*4').gain(dB(-1)).id('pulse');
+  const hats = bank({
+    closed:hat({decay:ms(36),tone:norm(.58)}).id('tick'),
+    open:hat({decay:ms(152),tone:norm(.43)}).id('air'),
+  });
+  const rhythm = s(hats).pattern('x:closed ~ x:open ~ x:closed ~ x:open ~ x:closed ~ x:open ~ x:closed ~ x:open ~')
+    .nudge(ms(7)).gain(dB(-11)).id('hats');
+  const arrangement = arrange(section('bank', {length:bars(1),layers:[pulse,rhythm]})).id('grouped-bank');
+  return project({tempo:bpm(125), arrangement, master:master({input:bus({id:'drums',input:[pulse,rhythm]})})});
+}
+
 // Reuse a band-limited pitch across short and long placements. The
 // window is applied in song time even when a pattern begins with silence.
 function sparsePlacements({ arrange, beats, bpm, bus, dB, hz, instrument, master, norm, note, project,
@@ -159,6 +174,7 @@ export async function extraProjects(scratch, installed) {
     score('gated-percussion', percussionProject(sdk)),
     score('interrupted-releases', interruptedReleases(sdk)),
     score('sparse-placements', sparsePlacements(sdk)),
+    score('grouped-bank', groupedBank(sdk)),
   ];
   return { imports, guests, instruments };
 }

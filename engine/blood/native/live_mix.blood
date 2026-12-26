@@ -43,8 +43,15 @@ pub fn LiveFader.process(mut f: LiveFader, mut audio: Pcm, first: u64, latency: 
     }
 }
 
+// Live routing compensates one authored input at a time. A bank is a
+// group of pattern taps, each with its own selection ramp. Retain the
+// grouping because adding each tap straight to the bus changes rounding.
+pub struct LiveInput {
+    start: u64, end: u64, playable: bool, upstream: bool, delay: Alignment,
+    level: Param = Param {},
+}
 pub struct LiveBus {
-    inputs: Vec<Alignment> = [], detector: Vec<Alignment> = [], program: Alignment, sends: Vec<Param> = [],
+    inputs: Vec<LiveInput> = [], detector: Vec<Alignment> = [], program: Alignment,
     chain: LiveChain, fader: LiveFader, duck: DuckState = DuckState {},
     width: Param = Param {}, stereo: bool = false, alpha: f64 = 0.0, low: f64 = 0.0,
 }
@@ -65,14 +72,22 @@ priv fn live_mix(p: J, r: Request, plan: RenderPlan) -> LiveMix needs { Libm } f
         out.state += chain.state + 8 * program.frames + 1024
         out.workspace += chain.workspace
         let live = LiveBus { chain,fader,program }
-        for i in 0..step.inputs.len() {
-            let timing = routing.timing.get(step.inputs[i]) ?? routing.source
+        let start: u64 = 0
+        for input in bus.field("inputs").items() {
+            let playable = input.s("kind") == "playable"
+            let end = start+(if playable { input.field("patterns").len() } else { 1 })
+            if end <= start || end > step.inputs.len() { fail invalid("invalid live input group") }
+            let timing = routing.timing.get(step.inputs[start]) ?? routing.source
             let frames = step.before.latency-timing.latency
-            live.inputs.push(Alignment { frames })
+            let send = input.s("kind") == "send"
+            let upstream = send || input.s("kind") == "bus"
+            let layer = LiveInput { start,end,playable,upstream,delay:Alignment { frames } }
+            if send { layer.level = param(input.field("levelDb"),ctx)? }
+            live.inputs.push(layer)
             out.state += 8*frames
-            if step.sends[i] == std.u64.MAX { live.sends.push(Param {}) }
-            else { live.sends.push(param(bus.field("inputs").at(step.sends[i]).field("levelDb"),ctx)?) }
+            start = end
         }
+        if start != step.inputs.len() { fail invalid("unmatched live route source") }
         for name in step.detector {
             let timing = routing.timing.get(name) ?? routing.source
             let frames = step.output.latency-timing.latency
@@ -110,19 +125,43 @@ pub fn LiveBus.block(mut s: LiveBus, bus: J, routing: Mixer, index: u64, row: Li
                      mut tracks: Bank, first: u64, rate: u64, n: u64, mut work: LiveWork)
     -> Pcm needs { Libm } fails { EngineError } {
     let step = routing.steps[index]
-    let output = Pcm {}
-    for i in 0..step.inputs.len() {
+    let output = silence(rate,n)
+    for input in mut s.inputs {
+        let i = input.start
         let name = step.inputs[i]
-        let layer = live_layer(tracks,name,rate,n)
-        row.edges[i].apply(mut layer,first)
-        if step.sends[i] != std.u64.MAX {
-            let t = routing.timing.get(name) ?? routing.source
-            live_send(mut layer,mut s.sends[i],first,t.latency)?
+        let layer = Pcm {}
+        if input.playable {
+            for j in i..input.end {
+                if tracks.slots.lookup(step.inputs[j]) is .Some(slot) {
+                    if layer.frames() == 0 { layer = silence(rate,n) }
+                    let gain = row.edges[j]
+                    if gain.goal == 1.0 && (gain.initial == 1.0 || first >= gain.end) {
+                        layer.add(0,tracks.samples[slot],0,n)
+                    } else {
+                        let data = tracks.samples[slot].excerpt(0,n)
+                        gain.apply(mut data,first)
+                        layer.add(0,data,0,n)
+                    }
+                }
+            }
+            // Inactive routed patterns are common in long arrangements.
+            // A delay can still contain previously active samples.
+            if layer.frames() == 0 {
+                if input.delay.frames == 0 { continue }
+                layer = silence(rate,n)
+            }
+        } else {
+            layer = live_layer(tracks,name,rate,n)
+            if !input.upstream { row.edges[i].apply(mut layer,first) }
+            if step.sends[i] != std.u64.MAX {
+                let t = routing.timing.get(name) ?? routing.source
+                live_send(mut layer,mut input.level,first,t.latency)?
+            }
         }
-        s.inputs[i].shift(mut layer,first)
-        if i == 0 { output = move layer } else { output.add(0,layer,0,n) }
+        input.delay.shift(mut layer,first)
+        if input.upstream { row.edges[i].apply(mut layer,first) }
+        output.add(0,layer,0,n)
     }
-    if output.frames() != n { fail invalid("empty live bus input") }
     s.chain.block(mut output,first,clock,mut work)?
     if !step.detector.is_empty() {
         let detector = silence(rate,n)

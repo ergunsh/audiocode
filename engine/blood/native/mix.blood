@@ -131,7 +131,7 @@ priv fn route_layer(mix: Mixer, mut tracks: Bank, key: str, index: u64, release:
     tracks.samples[slot].excerpt(0,tracks.samples[slot].frames())
 }
 
-priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks: Bank, frames: u64, mut captured: Vec<Capture>, mut audit: RenderAudit)
+priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks: Tracks, frames: u64, mut captured: Vec<Capture>, mut audit: RenderAudit)
     -> Pcm needs { std.tasks.Tasks, AnalysisClock, Libm } fails { EngineError } {
     let ctx = Binding { rate:r.hz(), seed:r.seed }
     let inspect = r.analysis() && source_kind(p) == "arrangement"
@@ -140,17 +140,33 @@ priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks
         let bus = p.field("buses").field(id)
         let step = mix.steps[index]
         let output = Pcm {}
+        let has_track = false
         for i in 0..step.inputs.len() {
             let name = step.inputs[i].clone()
             let t = mix.timing.get(name) ?? mix.source
             let last = true
             for j in (i + 1)..step.inputs.len() { if step.inputs[j] == name { last = false } }
             for d in step.detector { if d == name { last = false } }
-            let layer = route_layer(mix,mut tracks,name,index,last)?
+            let shift = step.before.latency - t.latency
+            if tracks.slots.lookup(name) is .Some(slot) {
+                // A first dense input may include negative zero. Preserve
+                // the addition of silent samples on its first sparse mix.
+                if inspect || (i > 0 && !has_track) {
+                    let layer = tracks.parts[slot].layer(r.rate,frames,shift)
+                    if inspect { capture(mut captured,r,layer,step.before.latency,true,mut audit)? }
+                    if i == 0 { output = move layer } else { output.add(0,layer,0,frames) }
+                } else if i == 0 {
+                    output = tracks.parts[slot].layer(r.rate,frames,shift)
+                } else { tracks.parts[slot].mix_in(mut output,shift) }
+                if last && (mix.last.get(name) ?? std.u64.MAX) == index { tracks.parts[slot] = Track {} }
+                has_track = true
+                continue
+            }
+            let layer = route_layer(mix,mut tracks.dense,name,index,last)?
             if step.sends[i] != std.u64.MAX {
                 send_level(mut layer,bus.field("inputs").at(step.sends[i]).field("levelDb"),ctx,t.latency)?
             }
-            delay_pcm(mut layer,step.before.latency - t.latency)
+            delay_pcm(mut layer,shift)
             if inspect { capture(mut captured,r,layer,step.before.latency,true,mut audit)? }
             if i == 0 { output = move layer } else { output.add(0,layer,0,frames) }
         }
@@ -160,22 +176,25 @@ priv fn mix_tracks(p: J, r: Request, mix: Mixer, clock: MusicalClock, mut tracks
             let detector = silence(r.rate,frames)
             for name in step.detector {
                 let t = mix.timing.get(name) ?? mix.source
-                let layer = route_layer(mix,mut tracks,name,index,true)?
                 let shift = step.output.latency - t.latency
-                detector.add(shift,layer,0,frames.saturating_sub(shift))
+                if tracks.slots.lookup(name) is .Some(slot) { tracks.parts[slot].mix_in(mut detector,shift) }
+                else {
+                    let layer = route_layer(mix,mut tracks.dense,name,index,true)?
+                    detector.add(shift,layer,0,frames.saturating_sub(shift))
+                }
             }
             delay_pcm(mut output,step.output.latency - step.after.latency)
             duck(mut output,mut detector,bus.field("duck"))
         }
         width(mut output,bus.field("width"),ctx,step.output.latency)?
-        if mix.last.lookup("pre:$id") is .Some(_) { let _ = tracks.store("pre:$id",output.excerpt(0,frames)) }
+        if mix.last.lookup("pre:$id") is .Some(_) { let _ = tracks.dense.store("pre:$id",output.excerpt(0,frames)) }
         fader(mut output,bus,r.seed,0,step.output.latency)?
         if inspect && (r.target == master_id(p) || index + 1 < mix.steps.len()) {
             capture(mut captured,r,output,step.output.latency,false,mut audit)?
         }
-        let _ = tracks.store("post:$id",move output)
+        let _ = tracks.dense.store("post:$id",move output)
     }
-    let out = tracks.take(mix.target)?
+    let out = tracks.dense.take(mix.target)?
     if r.target == master_id(p) {
         if inspect { capture(mut captured,r,out,mix.steps[mix.steps.len() - 1].output.latency,true,mut audit)? }
         let chain = p.field("masters").field(r.target).field("chain")

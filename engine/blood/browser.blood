@@ -83,11 +83,11 @@ priv fn web_process(bytes: [u8]) -> str needs { std.tasks.Tasks, WebOutput, Libm
     let tracks = render_tracks(p,r,bank,mut source,end)?
     if source_kind(p) == "playable" {
         for id in p.field("patterns").keys() {
-            if tracks.slots.lookup("pattern:$id") is .Some(i) { web_track("track:$id",tracks.samples[i],r.latency,frames)? }
+            if tracks.dense.slots.lookup("pattern:$id") is .Some(i) { web_track("track:$id",tracks.dense.samples[i],r.latency,frames)? }
         }
     } else if source_kind(p) == "signal" {
-        let i = tracks.find("sum")?
-        web_track("signal",tracks.samples[i],source.graph.latency,frames)?
+        let i = tracks.dense.find("sum")?
+        web_track("signal",tracks.dense.samples[i],source.graph.latency,frames)?
     }
     let ignored: Vec<Capture> = []
     let audit = RenderAudit { enabled:false,global:false,started:0,planned:0 }
