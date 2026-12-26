@@ -154,7 +154,7 @@ priv fn ghost_patterns(p: J, rate: u64, frames: u64, seed: i64, clock: MusicalCl
     let buses = p.field("buses")
     for id in buses.keys() {
         let detector = buses.field(id).field("duck").field("source")
-        if detector.s("kind") != "ghost-pattern" { continue }
+        if detector_kind(detector) != "ghost-pattern" { continue }
         for source in detector.field("sources").items() {
             if !used.insert(source.s("pattern")) { continue }
             let placement = Placement { cycle: exact_beat(source.field("cycleBeats"))?,

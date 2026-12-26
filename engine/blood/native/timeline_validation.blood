@@ -38,9 +38,9 @@ priv fn validate_detectors(p: J, patterns: Map<str,PatternExtent>, mut extent: T
     let ghosts: Map<str,str> = Map.new()
     for id in p.field("buses").keys() {
         let detector = p.field("buses").field(id).field("duck").field("source")
-        if detector.s("kind") == "placed-pattern" {
+        if detector_kind(detector) == "placed-pattern" {
             for name in detector.field("patterns").items() { check_trigger(p,name.text())? }
-        } else if detector.s("kind") == "ghost-pattern" {
+        } else if detector_kind(detector) == "ghost-pattern" {
             let sources = detector.field("sources")
             validate_sources(p,patterns,sources,false,mut extent)?
             for source in sources.items() {

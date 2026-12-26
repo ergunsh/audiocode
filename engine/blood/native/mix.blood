@@ -15,9 +15,10 @@ priv fn upstream_id(v: J) -> str {
     }
 }
 
-priv fn input_keys(from: J) -> Vec<str> fails { EngineError } {
+priv fn input_keys(from: J, detector: bool = false) -> Vec<str> fails { EngineError } {
     let ids: Vec<str> = []
-    match from.s("kind") {
+    let kind = if detector { detector_kind(from) } else { from.s("kind") }
+    match kind {
         "arrangement" | "graph" => ids.push("sum"),
         "playable" | "placed-pattern" => { for name in from.field("patterns").items() { ids.push("pattern:${name.text()}") } },
         "clip" => ids.push("clip:${from.s("clip")}"),
@@ -57,9 +58,9 @@ priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
     step.output = step.after
     let driver = bus.field("duck").field("source")
     if !driver.empty() {
-        let upstream = upstream_id(driver)
+        let upstream = if detector_kind(driver) == "bus" { driver.s("bus") } else { "" }
         if upstream != "" { visit_bus(p,upstream,ctx,clock,frames,mut mix,mut active)? }
-        step.detector = input_keys(driver)?
+        step.detector = input_keys(driver,true)?
         for name in step.detector {
             let t = mix.timing.get(name) ?? mix.source
             step.output.latency = std.num.max(t.latency,step.output.latency)
@@ -76,7 +77,9 @@ priv fn visit_bus(p: J, id: str, ctx: Binding, clock: MusicalClock, frames: u64,
 
 priv fn mixer(p: J, r: Request, clock: MusicalClock, source: Timing) -> Mixer needs { std.tasks.Tasks, Libm } fails { EngineError } {
     let ctx = Binding { rate:r.hz(), seed:r.seed }
-    let id = if source_kind(p) == "arrangement" && r.target != master_id(p) { r.target.clone() } else { main_bus_id(p) }
+    // Estimate uses the main bus latency for a voice node. The renderer
+    // rejects such a node after asset admission, before routing any audio.
+    let id = if source_kind(p) == "arrangement" && p.field("buses").field(r.target).object() { r.target.clone() } else { main_bus_id(p) }
     let mix = Mixer { source, target:"post:$id" }
     let active: Set<str> = Set.new()
     visit_bus(p,id,ctx,clock,r.frames,mut mix,mut active)?

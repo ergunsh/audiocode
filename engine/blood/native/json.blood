@@ -31,6 +31,24 @@ pub fn J.uint(v: J) -> u64 { if v.present { return v.node.as_u64() ?? 0 }; 0 }
 pub fn J.int(v: J) -> i64 { if v.present { return v.node.as_i64() ?? 0 }; 0 }
 pub fn J.num(v: J) -> f64 { if v.present { return v.node.as_f64() ?? 0.0 }; 0.0 }
 pub fn J.s(v: J, key: str) -> str { v.field(key).text() }
+// Two nested, typed records historically also decode a JSON unsigned
+// integer as a variant index. Do not coerce numeric strings or floats, or
+// alter the original project bytes used for identity.
+priv fn nested_tag(v: J, names: [str]) -> str {
+    if v.string() { return v.text() }
+    if v.number() {
+        let i = v.uint()
+        if i < names.len() && v.raw() == "$i" { return names[i].clone() }
+    }
+    ""
+}
+priv fn band_name(v: J) -> str {
+    nested_tag(v.field("type"),["peak","low-shelf","high-shelf","highpass","lowpass"])
+}
+priv fn detector_kind(v: J) -> str {
+    nested_tag(v.field("kind"),["bus","placed-pattern","ghost-pattern"])
+}
+
 pub fn J.value(v: J) -> f64 { if v.number() { v.num() } else { v.field("value").num() } }
 pub fn J.f(v: J, key: str) -> f64 { v.field(key).value() }
 

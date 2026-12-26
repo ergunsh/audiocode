@@ -40,8 +40,8 @@ priv fn check_bus(p: J, b: J) needs { Libm } fails { EngineError } {
     check(duck.len() == 7 && !duck.field("band").missing(),"invalid duck settings")?
     string_fields(duck,["detector"])?
     let driver = duck.field("source")
-    if driver.s("kind") == "placed-pattern" { check(strings(driver.field("patterns")),"invalid detector pattern list")? }
-    if driver.s("kind") == "ghost-pattern" { check(driver.field("sources").array(),"invalid ghost pattern list")? }
+    if detector_kind(driver) == "placed-pattern" { check(strings(driver.field("patterns")),"invalid detector pattern list")? }
+    if detector_kind(driver) == "ghost-pattern" { check(driver.field("sources").array(),"invalid ghost pattern list")? }
     for key in ["amountDb","attackMs","releaseMs","holdMs"] { check(duck.field(key).number(),"expected duck $key")? }
     if !finite(duck.field("amountDb")) || duck.f("amountDb") > 0.0 { fail bad_value("duck gain must be non-positive") }
     for key in ["attackMs","releaseMs","holdMs"] {
@@ -136,7 +136,7 @@ priv fn route_order(p: J, id: str, mut state: RouteOrder) fails { EngineError } 
         if input.s("kind") == "send" || input.s("kind") == "bus" { route_order(p,upstream_id(input),mut state)? }
     }
     let driver = bus.field("duck").field("source")
-    if driver.s("kind") == "bus" { route_order(p,driver.s("bus"),mut state)? }
+    if detector_kind(driver) == "bus" { route_order(p,driver.s("bus"),mut state)? }
     let _ = state.pending.remove(id)
     let _ = state.done.insert(id.clone())
     state.order.push(id.clone())
@@ -201,7 +201,7 @@ priv fn validate_routes(p: J) fails { EngineError } {
         if bus.field("duck").empty() { continue }
         let driver = bus.field("duck").field("source")
         check(driver.len() == 2,"invalid detector fields")?
-        match driver.s("kind") {
+        match detector_kind(driver) {
             "bus" => {},
             "placed-pattern" => ordered_patterns(driver.field("patterns"),leaves,true)?,
             "ghost-pattern" => {

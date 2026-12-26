@@ -121,16 +121,55 @@ function companionPages(name, ir, path, projectHash) {
   return Object.keys(pages).length;
 }
 
+// A matching master can hide an upstream node difference. Include all
+// routable buses, aliases and source graph nodes. An arrangement voice node
+// can resolve during planning but is not a valid output bus.
+async function verifyTargets(name, ir, path) {
+  const input = ir.buses[ir.masters[ir.roots.master].input].inputs[0];
+  const source = input.kind === 'graph' ? input.graph : Object.keys(ir.dspGraphs).sort()[0];
+  const graph = ir.dspGraphs[source];
+  const targets = new Set([ir.buses, ir.aliases, graph.aliases, graph.nodes].flatMap(Object.keys));
+  for (const target of targets) {
+    await using workspace = await scratchDirectory(join(scratch.path, 'target-'));
+    const opts = join(workspace.path, 'options.json');
+    writeFileSync(opts, JSON.stringify(instructions));
+    const { output } = reference.verify(name + '/target/' + target, side => {
+      const root = join(workspace.path, side);
+      mkdirSync(root);
+      const args = ['--ir', path, '--target', target, '--project-root', process.cwd(), '--artifact-root', root,
+        '--options', opts];
+      const estimate = invoke(side, ['estimate', ...args]);
+      assert.deepEqual(readdirSync(root), [], 'Target estimate wrote cache files');
+      const result = invoke(side, ['render', ...args]);
+      return {
+        estimate: estimate.error ? { error: estimate.error.code } : estimate,
+        output: result.error ? { error: result.error.code } : audio(side, root, result),
+      };
+    });
+    if (output.error) {
+      assert((output.error === 'MISSING_SAMPLE' && Object.keys(ir.assets).length) ||
+        (output.error === 'INVALID_RENDER_TARGET' && ir.standalone.sourceKind === 'arrangement' &&
+          !Object.hasOwn(ir.buses, target)), name + ' ' + target + ' ' + output.error);
+      totals.targetErrors++;
+    } else {
+      totals.targetRenders++;
+    }
+  }
+}
+
 const rejectedProjects = verifyErrors(invoke, scratch.path, sides);
 const wireRecords = full ? verifyWireRecords(invoke, scratch.path, reference, fixturePaths) : undefined;
-const totals = { rejectedProjects, wireRecords, editorPages: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
+const totals = { rejectedProjects, wireRecords, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
 for (const path of fixturePaths) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
   const name = basename(path, '.ir.json');
   const build = reference.verify(name + '/build', side => invoke(side, args));
   assert(!build.error, path);
-  if (full) totals.editorPages += companionPages(name, ir, path, build.projectHash);
+  if (full) {
+    totals.editorPages += companionPages(name, ir, path, build.projectHash);
+    await verifyTargets(name, ir, path);
+  }
   totals.projects++;
   if (totals.projects % 10 === 0) console.log(totals.projects + '/' + fixturePaths.length + ' projects');
   for (const [index,options] of profiles.entries()) {

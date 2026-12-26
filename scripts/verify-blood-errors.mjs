@@ -145,6 +145,14 @@ export function verifyWireRecords(invoke, directory, reference, paths) {
       const wrongType = typeof original === 'string' ? 100 : 'wrong';
       const changes = [['missing',undefined], ['wrong-type',wrongType]];
       if (original !== null) changes.push(['null',null]);
+      // The reference decodes numeric tags only inside these nested enums.
+      const variants = kind.startsWith('effects/bands/') && key === 'type' ?
+        ['peak','low-shelf','high-shelf','highpass','lowpass'] : kind.startsWith('duck/') && key === 'kind' ?
+          ['bus','placed-pattern','ghost-pattern'] : [];
+      if (variants.includes(original)) {
+        const index = variants.indexOf(original);
+        changes.push(['variant-index',index], ['numeric-string',String(index)]);
+      }
       if (original && typeof original === 'object' && !Array.isArray(original)) {
         changes.push(['extra-field',{...original, unexpected:1}]);
       }

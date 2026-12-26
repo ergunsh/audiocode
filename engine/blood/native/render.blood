@@ -141,6 +141,9 @@ priv fn bind_render(p: J, r: Request, mut bank: Bank, mut source: RenderPlan, mu
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     if !bank.planning_only { return }
     populate_bank(p,r,mut bank,mut cache)?
+    if source_kind(p) == "arrangement" && r.target != master_id(p) && !p.field("buses").field(r.target).object() {
+        fail error("INVALID_RENDER_TARGET","unknown arrangement target: ${r.target}")
+    }
     prepare_clips(p,r.rate,mut bank,mut cache)?
     source.graph.bind_players(bank)?
     for i in 0..source.clips.len() { source.clips[i].bind_players(bank)? }

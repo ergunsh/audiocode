@@ -62,13 +62,29 @@ priv fn check_delay_effect(p: J, fx: J) needs { Libm } fails { EngineError } {
 }
 
 priv fn check_band(band: J) needs { Libm } fails { EngineError } {
-    let kind = band.s("type")
+    let kind = band_name(band)
     let pass = kind == "lowpass" || kind == "highpass"
     let shelf = kind == "low-shelf" || kind == "high-shelf"
     check((pass || shelf || kind == "peak") && band.len() == (if pass || shelf { 3 } else { 4 }),"invalid EQ band")?
     effect_parameter(band.field("frequency"),"hz")?
     if !pass { effect_parameter(band.field("gain"),"db-gain")? }
     if !shelf { effect_parameter(band.field("q"),"q")? }
+}
+
+// The EQ's structural hash covers the decoded bands. Project identity
+// continues to cover the full wire record.
+priv fn effect_identity(fx: J) -> str {
+    if fx.s("type") != "eq" { return digest(except_fields(fx,["id","structuralHash"])) }
+    let bands: Vec<str> = []
+    for band in fx.field("bands").items() {
+        let fields: Vec<(str,str)> = []
+        for key in band.keys() {
+            let value = if key == "type" { quote(band_name(band)) } else { canonical(band.field(key)) }
+            fields.push((key.clone(),value))
+        }
+        bands.push(object(fields))
+    }
+    digest(object([("bands",array(bands)),("type",quote("eq"))]))
 }
 
 priv fn validate_effect(p: J, fx: J) needs { Libm } fails { EngineError } {
@@ -147,7 +163,7 @@ priv fn validate_effect(p: J, fx: J) needs { Libm } fails { EngineError } {
         },
         _ => fail invalid("unknown effect type"),
     }
-    check(fx.s("structuralHash") == digest(except_fields(fx,["id","structuralHash"])),"effect structural hash mismatch")?
+    check(fx.s("structuralHash") == effect_identity(fx),"effect structural hash mismatch")?
 }
 
 priv fn validate_effects(p: J) needs { Libm } fails { EngineError } {

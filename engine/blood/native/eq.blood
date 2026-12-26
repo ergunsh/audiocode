@@ -99,7 +99,7 @@ pub struct EqBand {
 priv fn eq_plan(effect: J, ctx: Binding) -> Vec<EqBand> fails { EngineError } {
     let filters: Vec<EqBand> = []
     for band in effect.field("bands").items() {
-        let kind = band_kind(band.s("type"))?
+        let kind = band_kind(band_name(band))?
         let hz = param(band.field("frequency"), ctx)?
         let db = if band.field("gain").empty() { fixed(0.0) } else { param(band.field("gain"), ctx)? }
         let q = if band.field("q").empty() { fixed(0.7071067811865476) } else { param(band.field("q"), ctx)? }

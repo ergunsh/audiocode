@@ -110,17 +110,19 @@ AUDIOCODE_BACKEND=blood npm run test:web
 compares valid and invalid builds, estimates, uncached native samples, WAV
 files, measurements, cache repair and live packets. The `--full` gate adds
 44.1 kHz rendering, a 96 kHz range, final export and analysis with independently
-hashed tap payloads. It also checks editor pages, continuous playback and
-seeks at all three sample rates. The [wire tests](../../scripts/verify-blood-errors.mjs)
+hashed tap payloads. It also tests buses, aliases and individual source
+nodes, including invalid arrangement outputs. Editor pages, continuous
+playback and seeks are checked separately, with playback at all three
+sample rates. The [wire tests](../../scripts/verify-blood-errors.mjs)
 vary required and optional fields, types, nulls and unknown keys in actual
 project records. They check the result or error code, including legal
 omissions. Some IR fixtures intentionally omit sample assets. The gate
 requires matching refusals for these, and the SDK integration suite imports
 actual WAVs.
 
-Use the SDK's named tags for EQ bands and ducking sources. Blood rejects
-numeric tags in hand-edited JSON. Rust's decoder can interpret a zero as the
-first enum variant in these records.
+Use the SDK's named tags for EQ bands and ducking sources. Both engines
+also decode integer variant indices for these two nested record types.
+The wire tests check them separately from strings containing digits.
 
 See [performance tests](../../benchmarks/blood/README.md)
 for full CLI, playback, native and browser timings.
