@@ -110,7 +110,8 @@ AUDIOCODE_BACKEND=blood npm run test:web
 compares valid and invalid builds, estimates, uncached native samples, WAV
 files, measurements, cache repair and live packets. The `--full` gate adds
 44.1 kHz rendering, a 96 kHz range, final export and analysis with independently
-hashed tap payloads. Some IR fixtures intentionally omit sample assets. The
+hashed tap payloads. It also checks editor pages, continuous playback and
+seeks at all three sample rates. Some IR fixtures intentionally omit sample assets. The
 gate requires matching refusals for these, and the SDK integration suite
 imports actual WAVs. See [performance tests](../../benchmarks/blood/README.md)
 for full CLI, playback, native and browser timings.

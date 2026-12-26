@@ -73,7 +73,12 @@ export function livePackets(engine, root, path, master, opts, options, frames) {
   for (const startFrame of new Set([0, a, b])) {
     if (startFrame !== 0) add({ type: 'seek', targetFrame: startFrame });
     const limit = startFrame === 0 ? Math.ceil(hz * .075) : hz / 10;
-    add({ type: 'advance', startFrame, endFrame: Math.min(frames, startFrame + limit) });
+    const endFrame = Math.min(frames, startFrame + limit);
+    add({ type: 'advance', startFrame, endFrame });
+    if (startFrame === 0 && endFrame < frames) {
+      // Continue across the partial block left at the 75 ms boundary.
+      add({ type: 'advance', startFrame: endFrame, endFrame: Math.min(frames, endFrame + hz / 10) });
+    }
   }
   add({ type: 'close' });
   const input = Buffer.concat(requests.map(frame));

@@ -12,7 +12,7 @@ priv fn extrema(points: [f32], count: u64) -> str fails { EngineError } {
             low = std.num.min(low,points[j])
             high = std.num.max(high,points[j])
         }
-        bins.push("[${std.json.encode(low)},${std.json.encode(high)}]")
+        bins.push("[${num(low.to_f64())},${num(high.to_f64())}]")
     }
     array(bins)
 }

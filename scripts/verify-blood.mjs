@@ -33,8 +33,8 @@ if (full) profiles.push(
   { ...instructions, quality: 'final', intent: 'export', encoding: 'wav-pcm24', seed: 722, tail: 'auto' },
   { ...instructions, quality: 'final', intent: 'analysis', seed: 20 },
 );
-function invoke(side, args) {
-  const r = spawnSync(engines[side].bin, args, { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 90000,
+function invoke(side, args, input) {
+  const r = spawnSync(engines[side].bin, args, { input, encoding: 'utf8', maxBuffer: 16 << 20, timeout: 90000,
     env: { ...process.env, AUDIOCODE_RENDER_CACHE_MIB: '512', AUDIOCODE_EXECUTION_AUDIT: '0' } });
   if (r.error) throw r.error;
   assert.equal(r.signal, null, side + ' interrupted: ' + r.stderr);
@@ -75,14 +75,61 @@ function audio(side, root, result) {
   return { manifest, taps, diagnostics: result.diagnostics };
 }
 
+// These are direct editor requests. Keep the PCM hash and
+// every waveform extremum. Only the identity embeds the backend profile.
+function companionPages(name, ir, path, projectHash) {
+  const sources = Object.keys(ir.patterns).sort().slice(0, 64);
+  const clip = Object.keys(ir.clips).sort()[0];
+  const pages = { grid: {}, timeline: { offset: 0, limit: 2048 } };
+  if (sources.length) pages.notes = { offset: 0, limit: 2048, sourceIds: sources };
+  if (!Object.keys(ir.assets).length) {
+    if (clip) pages.waveform = { kind: 'clip', sourceId: clip, bins: 64 };
+    else if (['signal', 'buffer', 'materialization'].includes(ir.standalone.sourceKind)) {
+      pages.waveform = { kind: 'graph', sourceId: 'main', bins: 64 };
+    }
+  }
+  for (const [type, extra] of Object.entries(pages)) {
+    const command = 'companion-' + type;
+    const args = [command, '--ir', path, '--options', '-'];
+    const page = JSON.stringify({ version: command + '-v1', projectHash, sampleRate: 44100,
+      startFrame: 322, endFrame: 264600, ...extra });
+    reference.verify(name + '/' + command, side => {
+      const root = join(scratch.path, 'editor-' + side, type);
+      mkdirSync(root, { recursive: true });
+      const result = invoke(side, [...args, '--artifact-root', root], page);
+      assert(!result.error, name + ' ' + command + ' ' + JSON.stringify(result.error));
+      assert.equal(result.projectHash, projectHash);
+      if (type !== 'waveform') {
+        assert.deepEqual(readdirSync(root), [], 'Metadata query published artifacts');
+        return result;
+      }
+      // A waveform may prepare a frozen source or adapted clip. It must
+      // never publish a master, analysis report or decoded-asset entry.
+      assert(readdirSync(root).every(file => file === 'cache'));
+      const entries = globSync('cache/*/*/*', { cwd: root });
+      for (const file of entries) {
+        assert(['materializations', 'clip-preparations', 'locks', 'quarantine'].includes(basename(file)), file);
+      }
+      const { identity, ...audio } = result;
+      assert.match(identity, /^sha256:[a-f0-9]{64}$/);
+      assert.match(audio.pcmHash, /^sha256:[a-f0-9]{64}$/);
+      assert.equal(audio.channels.length, 2);
+      for (const bins of audio.channels) assert.equal(bins.length, extra.bins);
+      return audio;
+    });
+  }
+  return Object.keys(pages).length;
+}
+
 const rejectedProjects = verifyErrors(invoke, scratch.path, sides);
-const totals = { rejectedProjects, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
+const totals = { rejectedProjects, editorPages: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
 for (const path of fixturePaths) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
   const name = basename(path, '.ir.json');
   const build = reference.verify(name + '/build', side => invoke(side, args));
   assert(!build.error, path);
+  if (full) totals.editorPages += companionPages(name, ir, path, build.projectHash);
   totals.projects++;
   if (totals.projects % 10 === 0) console.log(totals.projects + '/' + fixturePaths.length + ' projects');
   for (const [index,options] of profiles.entries()) {
@@ -159,9 +206,16 @@ for (const path of fixturePaths) {
           }
         }
         totals.verifiedHits++;
-        const live = reference.verify(key + '/live', side => livePackets(engines[side], roots[side],
-          path, ir.roots.master, opts, options, output.manifest.range.endFrame));
-        totals.livePackets += live.packets.length;
+        for (const sampleRate of full ? [48000, 44100, 96000] : [48000]) {
+          // The source length is rounded independently at each rate.
+          // Stay a few frames inside the shorter requests when rescaling.
+          const end = output.manifest.range.endFrame;
+          const frames = sampleRate === options.sampleRate ? end :
+            Math.max(1, Math.floor(end * sampleRate / options.sampleRate) - 3);
+          const live = reference.verify(key + '/live/' + sampleRate, side => livePackets(engines[side],
+            roots[side], path, ir.roots.master, opts, { ...options, sampleRate }, frames));
+          totals.livePackets += live.packets.length;
+        }
       }
     } catch (error) {
       console.error(path, options);
