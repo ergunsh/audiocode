@@ -11,12 +11,24 @@ priv fn live_band_count(p: J, perf: Performance) -> u64 {
     let count: u64 = 0
     for part in perf.parts {
         if part.notes.len() < 2 { continue }
+        // A chord or retrigger can have thousands of voices at the same
+        // pitch. Reserve the optional prefixes by distinct pitches in a
+        // bounded preview, never by voice count. Missing keys take the
+        // ordinary oscillator path, even if a control changes pitch later.
+        let pitches: Vec<f64> = []
+        for i in 0..std.num.min(64,part.notes.len()) {
+            let pitch = part.notes[i].pitch
+            let seen = false
+            for hz in pitches { if pitch == hz { seen = true; break } }
+            if !seen { pitches.push(pitch) }
+            if pitches.len() == 6 { break }
+        }
         let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
         for key in nodes.keys() {
             let node = nodes.field(key)
             let spec = node.field("parameters")
             if node.s("type") == "oscillator" && spec.field("antialias").flag() && spec.s("wave") != "sine" {
-                count += if spec.field("frequency").s("kind") == "control-v1" { 6 } else { 1 }
+                count += if spec.field("frequency").s("kind") == "control-v1" { pitches.len() } else { 1 }
                 if count >= 32 { return 32 }
             }
         }
