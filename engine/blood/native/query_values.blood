@@ -29,7 +29,7 @@ priv fn query_series(q: Query, record: Record) -> str needs { Libm } fails { Eng
     let last: f64 = 0.0
     for i in std.num.min(first,values.len())..values.len() {
         if i * hop + size > local_end { break }
-        let value = values.at(i).num()
+        let value = wire_positive(values.at(i))
         if value < 0.0 { fail corrupt("negative RMS sample") }
         selected.push(value)
         if last > 0.0 && value > 0.0 {

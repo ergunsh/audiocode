@@ -133,3 +133,48 @@ test "read parsed IR once and order members by key" {
     assert x.field("a").at(1).s("u") == "f"
     assert canonical(x) == r#"{"a":[1,{"u":"f"}],"z":true}"#
 }
+
+// SDK options, v21 seeks and persisted RMS queries use the same binary64
+// wire conversion. The reference reader rounds the decimal significand
+// before applying the scale. This matters at exact half-frame boundaries
+// and when two adjacent readings are divided for movement in dB.
+priv fn wire_positive(v: J) -> f64 {
+    if !v.number() || v.num() <= 0.0 { return v.num() }
+    let digits = v.node.raw_bytes()
+    let mantissa: u64 = 0
+    let scale: i64 = 0
+    let decimal = false
+    for i in 0..digits.len() {
+        let c = digits[i]
+        if c == '.' { decimal = true; continue }
+        if c == 'e' || c == 'E' {
+            let at = i+1
+            if at < digits.len() && digits[at] == '+' { at += 1 }
+            let exponent = std.num.parse_i64_bytes(digits[at..]) ?? 0
+            if exponent < -308 || exponent > 308 { return v.num() }
+            scale -= exponent
+            break
+        }
+        if c < '0' || c > '9' || mantissa > (std.u64.MAX-9)/10 { return v.num() }
+        mantissa = mantissa*10 + (c-'0').to_u64()
+        if decimal { scale += 1 }
+    }
+    if scale <= 0 || scale > 308 { return v.num() }
+    // Powers through 10^22 are exact. At larger exponents (e.g. low
+    // RMS readings), round the power once before doing the division.
+    if scale > 22 {
+        let factor = std.num.parse_f64("1e$scale") ?? 0.0
+        if factor == 0.0 { return v.num() }
+        return mantissa.to_f64()/factor
+    }
+    let divisor: f64 = 1.0
+    for i in 0..scale.to_u64() { divisor *= 10.0 }
+    mantissa.to_f64()/divisor
+}
+
+test "stored RMS readings use the protocol significand rounding" {
+    let v = std.json.Doc.parse("[0.11497393422938659,0.00015981627626163387,9.038058104561285e-05]")?
+    assert wire_positive(root(v).at(0)) == 0.1149739342293866
+    assert wire_positive(root(v).at(1)) == 0.0001598162762616339
+    assert wire_positive(root(v).at(2)) == 9.038058104561284e-05
+}

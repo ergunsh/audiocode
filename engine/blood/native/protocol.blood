@@ -88,8 +88,8 @@ pub fn Session.handle(mut s: Session, mut io: SessionInput, p: J, q: J) -> Packe
     match q.s("type") {
         "advance" => s.audio_packet(mut io,p,id,wire_index(q,"startFrame")?,wire_index(q,"endFrame")?)?,
         "normalize-range" => {
-            let a = wire_seconds(q.field("startSeconds"))
-            let b = wire_seconds(q.field("endSeconds"))
+            let a = wire_positive(q.field("startSeconds"))
+            let b = wire_positive(q.field("endSeconds"))
             if !q.field("startSeconds").number() || !q.field("endSeconds").number() || a < 0.0 || b <= a ||
                 !a.is_finite() || !b.is_finite() || b > 3601.0 { fail bad_range() }
             let start = round_even(a*s.request.hz()).to_u64()

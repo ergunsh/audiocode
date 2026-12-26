@@ -7,6 +7,7 @@ import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scratchDirectory } from '../verification/support/workspace.mjs';
 import { verifyErrors, verifyWireRecords } from './verify-blood-errors.mjs';
+import { verifyQueries } from './verify-analysis-queries.mjs';
 import { livePackets } from './verify-live-packets.mjs';
 import { renderReference } from './render-reference.mjs';
 import { enginePair, engineSnapshot, sha256, verifyArtifacts } from './engine-pair.mjs';
@@ -159,7 +160,7 @@ async function verifyTargets(name, ir, path) {
 
 const rejectedProjects = verifyErrors(invoke, scratch.path, sides);
 const wireRecords = full ? verifyWireRecords(invoke, scratch.path, reference, fixturePaths) : undefined;
-const totals = { rejectedProjects, wireRecords, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
+const totals = { rejectedProjects, wireRecords, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, queries: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
 for (const path of fixturePaths) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
@@ -212,6 +213,14 @@ for (const path of fixturePaths) {
       totals.renders++;
       estimate('warm');
       totals.warmEstimates++;
+      if (options.intent === 'analysis' && ir.standalone.sourceKind === 'arrangement') {
+        const input = join(workspace.path, 'query.json');
+        totals.queries += verifyQueries(key, results, reference, (side, command, options) => {
+          writeFileSync(input, JSON.stringify(options));
+          return invoke(side, [command, '--ir', path, '--render-hash', results[side].renderHash,
+            '--project-root', process.cwd(), '--artifact-root', roots[side], '--options', input]);
+        });
+      }
       if (options === instructions) {
         for (const [side, first] of Object.entries(results)) {
           const wavStat = lstatSync(first.path, { bigint: true });

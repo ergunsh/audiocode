@@ -127,8 +127,8 @@ priv fn range_bounds(p: J, range: J, rate: u64) -> RangeBounds fails { EngineErr
         let v = range.field(key)
         if !v.object() || v.len() != 2 || v.s("unit") != unit || !v.field("value").number() || v.value() < 0.0 { fail bad_range() }
     }
-    let start = wire_seconds(range.field("start").field("value"))
-    let end = wire_seconds(range.field("end").field("value"))
+    let start = wire_positive(range.field("start").field("value"))
+    let end = wire_positive(range.field("end").field("value"))
     if end <= start { fail bad_range() }
     if unit == "seconds" {
         return RangeBounds { a:start,b:end,start:time_frame(start,rate)?,end:time_frame(end,rate)? }
@@ -167,39 +167,10 @@ priv fn resolve_tail(mut r: Request, tail: J, automatic: u64) fails { EngineErro
     if r.stop() > r.rate * 3600 { fail limit("render including tail exceeds one hour") }
 }
 
-// The v21 wire protocol and offline SDK options decode a decimal significand
-// to binary64 *before* applying its power of ten. A one-ULP difference at this
-// step can move an exact half-sample to the other side of a seek boundary.
-priv fn wire_seconds(v: J) -> f64 {
-    if !v.number() || v.num() <= 0.0 { return v.num() }
-    let digits = v.node.raw_bytes()
-    let mantissa: u64 = 0
-    let scale: i64 = 0
-    let decimal = false
-    for i in 0..digits.len() {
-        let c = digits[i]
-        if c == '.' { decimal = true; continue }
-        if c == 'e' || c == 'E' {
-            let at = i+1
-            if at < digits.len() && digits[at] == '+' { at += 1 }
-            let exponent = std.num.parse_i64_bytes(digits[at..]) ?? 0
-            if exponent < -308 || exponent > 308 { return v.num() }
-            scale -= exponent
-            break
-        }
-        if c < '0' || c > '9' || mantissa > (std.u64.MAX-9)/10 { return v.num() }
-        mantissa = mantissa*10 + (c-'0').to_u64()
-        if decimal { scale += 1 }
-    }
-    if scale <= 0 || scale > 22 { return v.num() }
-    let divisor: f64 = 1.0
-    for i in 0..scale.to_u64() { divisor *= 10.0 }
-    mantissa.to_f64()/divisor
-}
 test "wire decimal precedes frame rounding at fractional seek boundaries" {
     let v = std.json.Doc.parse("[0.00019791666666666666,0.00003125]")?
-    assert round_even(wire_seconds(root(v).at(0))*48000.0) == 9.0
-    assert round_even(wire_seconds(root(v).at(1))*48000.0) == 2.0
+    assert round_even(wire_positive(root(v).at(0))*48000.0) == 9.0
+    assert round_even(wire_positive(root(v).at(1))*48000.0) == 2.0
 }
 
 test "musical range endpoints use exact half-even frame rounding" {
