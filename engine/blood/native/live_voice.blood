@@ -44,11 +44,9 @@ priv fn synth_block(mut synth: Synth, mut shape: Shaper, note: ScheduledNote, ra
     let hz = rate.to_f64()
     let wet = synth.saturation > 0.0
     if !wet {
-        for frame in first..end {
-            let value = synth.sample(frame,frame - note.start,hz)?
-            out.left[frame - first] = value
-            out.right[frame - first] = value
-        }
+        let n = end-first
+        synth.fill(first,note.start,hz,mut out.left[0..n])?
+        for j in 0..n { out.right[j] = out.left[j] }
         cursor = end
         return
     }
@@ -56,10 +54,12 @@ priv fn synth_block(mut synth: Synth, mut shape: Shaper, note: ScheduledNote, ra
     let stop = end + 800
     while cursor < stop {
         let count = std.num.min(stop - cursor,32)
+        let active = std.num.min(note.end.saturating_sub(cursor),count)
+        let inputs: [f32;32] = [0.0;32]
+        synth.fill(cursor,note.start,hz,mut inputs[0..active])?
         for i in 0..count {
-            let at = cursor + i
-            if at < note.end {
-                let x = synth.sample(at,at - note.start,hz)?.to_f64()
+            if i < active {
+                let x = inputs[i].to_f64()
                 shape.last = Pair { l:x,r:x }
             }
             shape.a[i] = shape.last

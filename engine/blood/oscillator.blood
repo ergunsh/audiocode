@@ -55,7 +55,23 @@ pub fn oscillator(wave: u32, antialias: u32, rate: f64, frequency: [f64], width:
     weights: [f64], mut state: [f64], mut left: [f32], mut right: [f32]) -> u32 needs { Libm } {
     if wave > 3 || rate <= 0.0 { return 0 }
     let phase = state[0]
-    for i in 0..left.len() {
+    let index: u64 = 0
+    if wave != 0 && antialias != 0 {
+        while index+4 <= left.len() {
+            let group = BandFrames {}
+            for j in 0u64..4 {
+                let step = std.num.clamp(frequency[index+j]/rate,0.0,0.49)
+                group.step[j] = step
+                group.phase[j] = phase
+                group.width[j] = width[index+j]
+                phase = (phase+step).fract()
+            }
+            let values = group.values(wave,weights)
+            for j in 0u64..4 { left[index+j] = values[j]; right[index+j] = values[j] }
+            index += 4
+        }
+    }
+    for i in index..left.len() {
         let increment = std.num.clamp(frequency[i] / rate, 0.0, 0.49)
         let sample: f32 = match wave {
             0 => Libm.sinf(std.f32.TAU * phase.to_f32()),
@@ -70,4 +86,93 @@ pub fn oscillator(wave: u32, antialias: u32, rate: f64, frequency: [f64], width:
     }
     state[0] = phase
     1
+}
+
+// Each lane owns an independent sample. The phase accumulator is advanced
+// serially by the caller and every lane visits the harmonics in scalar order.
+// A horizontal reduction or reciprocal multiply would change PCM bits.
+pub struct BandFrames {
+    phase: [f64;4] = [0.0,0.0,0.0,0.0],
+    step: [f64;4] = [0.0,0.0,0.0,0.0],
+    width: [f64;4] = [0.0,0.0,0.0,0.0],
+}
+pub fn BandFrames.values(g: BandFrames, wave: u32, weights: [f64]) -> [f32;4] needs { Libm } {
+    let square = wave == 2
+    let min_step = g.step[0]
+    let max_step = g.step[0]
+    let a: [f64;4] = [0.0,0.0,0.0,0.0]
+    let b = a
+    let wa = a
+    let wb = a
+    let offset = a
+    for j in 0u64..4 {
+        if square && (g.width[j] == 0.0 || g.width[j] == 1.0) {
+            let result: [f32;4] = [0.0,0.0,0.0,0.0]
+            for i in 0u64..4 { result[i] = partials(wave,g.phase[i],g.step[i],g.width[i],weights) }
+            return result
+        }
+        min_step = std.num.min(min_step,g.step[j])
+        max_step = std.num.max(max_step,g.step[j])
+        a[j] = Libm.sin(std.f64.TAU*g.phase[j])
+        b[j] = Libm.cos(std.f64.TAU*g.phase[j])
+        if square {
+            wa[j] = Libm.sin(std.f64.TAU*(g.phase[j]-g.width[j]))
+            wb[j] = Libm.cos(std.f64.TAU*(g.phase[j]-g.width[j]))
+            offset[j] = 2.0*g.width[j]-1.0
+        }
+    }
+    let count = if !weights.is_empty() { weights.len() } else if min_step == 0.0 { 4096 }
+        else { std.num.clamp((0.49/min_step).ceil(),1.0,4096.0).to_u64() }
+    let s = std.simd.f64x4.from_array(a)
+    let c = std.simd.f64x4.from_array(b)
+    let ws = std.simd.f64x4.from_array(wa)
+    let wc = std.simd.f64x4.from_array(wb)
+    let sin = s
+    let cos = c
+    let shifted_sin = ws
+    let shifted_cos = wc
+    let sum = std.simd.f64x4.from_array(offset)
+    let coefficient = std.simd.f64x4.splat(match wave {
+        1 => -2.0/std.f64.PI, 2 => 2.0/std.f64.PI, _ => -8.0/(std.f64.PI*std.f64.PI),
+    })
+    for k in 1..=count {
+        if wave != 3 || k%2 == 1 {
+            let h = k.to_f64()
+            let term = coefficient * (if square { sin-shifted_sin } else if wave == 1 { sin } else { cos }) /
+                std.simd.f64x4.splat(if wave == 3 { h*h } else { h })
+            if !weights.is_empty() { sum = sum + std.simd.f64x4.splat(weights[k-1])*term }
+            else if h*max_step <= 0.45 || k == 1 { sum = sum + term }
+            else if min_step == max_step { sum = sum + std.simd.f64x4.splat(harmonic_weight(k,min_step))*term }
+            else {
+                let w: [f64;4] = [0.0,0.0,0.0,0.0]
+                for j in 0u64..4 { w[j] = harmonic_weight(k,g.step[j]) }
+                sum = sum + std.simd.f64x4.from_array(w)*term
+            }
+        }
+        let next = sin*c+cos*s
+        cos = cos*c-sin*s
+        sin = next
+        if square {
+            let other = shifted_sin*wc+shifted_cos*ws
+            shifted_cos = shifted_cos*wc-shifted_sin*ws
+            shifted_sin = other
+        }
+    }
+    let v = std.simd.f64x4.to_array(sum)
+    [v[0].to_f32(),v[1].to_f32(),v[2].to_f32(),v[3].to_f32()]
+}
+
+test "parallel harmonics preserve scalar bits through the raised-cosine band" {
+    provide { Libm } {
+        for wave in 1u32..4 {
+            let g = BandFrames { phase:[0.011,0.2,0.47,0.927],width:[0.05,0.4,0.65,0.90] }
+            for step in [0.0f64,0.00431,0.23,0.489] {
+                for j in 0u64..4 { g.step[j] = std.num.min(0.49,step+j.to_f64()*0.00121) }
+                let x = g.values(wave,[])
+                for j in 0u64..4 {
+                    assert x[j].to_bits() == partials(wave,g.phase[j],g.step[j],g.width[j],[]).to_bits()
+                }
+            }
+        }
+    }
 }

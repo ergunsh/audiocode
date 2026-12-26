@@ -177,6 +177,11 @@ pub fn Partial.sample(mut p: Partial, frame: u64, age: u64, rate: f64, mut noise
         }
         p.phase = (p.phase + increment).fract()
     }
+    p.modulate(sample,frame,age,rate)?
+}
+
+pub fn Partial.modulate(mut p: Partial, sample: f32, frame: u64, age: u64, rate: f64)
+    -> f32 needs { Libm } fails { EngineError } {
     let control: f32 = 1.0
     let gain: f32 = 1.0
     for i in 0..p.controls.len() { control *= p.controls[i].sample(frame, rate)?.to_f32() }
@@ -188,6 +193,10 @@ pub fn Partial.sample(mut p: Partial, frame: u64, age: u64, rate: f64, mut noise
 pub fn Synth.sample(mut s: Synth, frame: u64, age: u64, rate: f64) -> f32 needs { Libm } fails { EngineError } {
     let value: f32 = 0.0
     for i in 0..s.parts.len() { value += s.parts[i].sample(frame, age, rate, mut s.noise)? }
+    s.tone(value,frame,rate)?
+}
+
+pub fn Synth.tone(mut s: Synth, value: f32, frame: u64, rate: f64) -> f32 needs { Libm } fails { EngineError } {
     if !s.filtered { return value }
     let hz = std.num.clamp(s.cutoff.sample(frame, rate)?.to_f32(), 1.0, rate.to_f32() * 0.45)
     let q = s.q.sample(frame, rate)?.to_f32()
@@ -213,4 +222,52 @@ pub fn Synth.end(s: Synth, start: u64, stop: u64, rate: f64) -> u64 needs { Libm
         if decay_level(mid, rate, duration) <= 0.0001 { hi = mid } else { lo = mid + 1 }
     }
     start + lo
+}
+
+pub fn Partial.bands(mut p: Partial, frame: u64, age: u64, rate: f64) -> [f32;4] needs { Libm } fails { EngineError } {
+    let group = BandFrames {}
+    for j in 0u64..4 {
+        let frequency = p.frequency.sample(frame+j,rate)?.to_f32() * p.pitch.at(age+j,rate)
+        let step = std.num.clamp(frequency.to_f64()/rate,0.0,0.49)
+        let width = p.width.sample(frame+j,rate)?
+        if width < 0.0 || width > 1.0 { fail control_error("square width must stay normalized") }
+        group.step[j] = step
+        group.phase[j] = p.band_phase
+        group.width[j] = width
+        p.band_phase = (p.band_phase+step).fract()
+        p.phase = (p.phase+std.num.min(frequency/rate.to_f32(),0.49)).fract()
+    }
+    let raw = group.values(p.wave,p.weights)
+    for j in 0u64..4 { raw[j] = p.modulate(raw[j],frame+j,age+j,rate)? }
+    raw
+}
+
+pub fn Synth.fill(mut s: Synth, first: u64, start: u64, rate: f64, mut out: [f32]) needs { Libm } fails { EngineError } {
+    let band = false
+    let noises: u64 = 0
+    for part in s.parts {
+        if part.wave == 4 { noises += 1 }
+        else if part.antialias && part.wave >= 1 && part.wave <= 3 { band = true }
+    }
+    let i: u64 = 0
+    // More than one noise layer must consume the shared PRNG frame by frame.
+    if band && noises <= 1 {
+        while i+4 <= out.len() {
+            let sum: [f32;4] = [0.0,0.0,0.0,0.0]
+            let frame = first+i
+            let age = frame-start
+            for k in 0..s.parts.len() {
+                let wave = s.parts[k].wave
+                if s.parts[k].antialias && wave >= 1 && wave <= 3 {
+                    let values = s.parts[k].bands(frame,age,rate)?
+                    for j in 0u64..4 { sum[j] += values[j] }
+                } else {
+                    for j in 0u64..4 { sum[j] += s.parts[k].sample(frame+j,age+j,rate,mut s.noise)? }
+                }
+            }
+            for j in 0u64..4 { out[i+j] = s.tone(sum[j],frame+j,rate)? }
+            i += 4
+        }
+    }
+    for j in i..out.len() { out[j] = s.sample(first+j,first+j-start,rate)? }
 }

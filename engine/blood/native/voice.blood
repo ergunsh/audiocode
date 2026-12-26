@@ -15,14 +15,11 @@ priv fn synth_note(mut synth: Synth, note: ScheduledNote, env: Envelope, rate: u
     let wet = synth.saturation > 0.0 && !detector
     let extra: u64 = if wet { 800 } else { 0 }
     let input = Vec.filled<f32>(count + extra, 0.0)
-    for i in 0..count {
-        let frame = note.start + i
-        let v = synth.sample(frame, i, hz)?
-        if detector && synth.saturation > 0.0 {
-            let k = synth.saturation * 12.0
-            v = Libm.tanhf(v * k) / Libm.tanhf(k)
-        }
-        input[i] = v
+    synth.fill(note.start,note.start,hz,mut input[0..count])?
+    if detector && synth.saturation > 0.0 {
+        let k = synth.saturation * 12.0
+        let denominator = Libm.tanhf(k)
+        for i in 0..count { input[i] = Libm.tanhf(input[i] * k) / denominator }
     }
     if wet {
         let curve = saturation_curve(.Soft, synth.saturation.to_f64())
