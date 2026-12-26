@@ -165,7 +165,7 @@ const wireRecords = full ? verifyWireRecords(invoke, scratch.path, reference, fi
 const { imports, guests, instruments } = full ? await extraProjects(scratch.path, values.installed) :
   { imports: new Map(), guests: [], instruments: [] };
 const projects = [...fixturePaths, ...imports.keys(), ...guests, ...instruments];
-const totals = { rejectedProjects, wireRecords, importedProjects: imports.size, guestProjects: guests.length, instrumentProjects: instruments.length, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, queries: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
+const totals = { rejectedProjects, wireRecords, importedProjects: imports.size, guestProjects: guests.length, instrumentProjects: instruments.length, editorPages: 0, targetRenders: 0, targetErrors: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, queries: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0, continuousPackets: 0, continuousFrames: 0 };
 for (const path of projects) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
@@ -274,6 +274,16 @@ for (const path of projects) {
           const live = reference.verify(key + '/live/' + sampleRate, side => livePackets(engines[side],
             roots[side], path, ir.roots.master, opts, { ...options, sampleRate }, frames));
           totals.livePackets += live.packets.length;
+          if (full) {
+            const stream = reference.verify(key + '/continuous/' + sampleRate, side => livePackets(engines[side],
+              roots[side], path, ir.roots.master, opts, { ...options, sampleRate }, live.durationFrames, true));
+            assert.equal(stream.projectHash, live.projectHash);
+            if (stream.packets[0][1] === live.packets[0][1]) {
+              assert.deepEqual(stream.packets[0], live.packets[0], 'First packet changed between live sessions');
+            }
+            totals.continuousPackets += stream.packets.length;
+            totals.continuousFrames += stream.durationFrames;
+          }
         }
       }
     } catch (error) {
