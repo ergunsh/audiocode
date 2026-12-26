@@ -2,13 +2,13 @@ import {overview, playbackCounts} from './overview.mjs';
 
 // Embed the summaries alone so a shared report is offline and small even for
 // long runs. Keep executable paths, flags and input data in the JSON record.
-export function dashboard(reports) {
+function views(reports) {
   const data = reports.map(({metadata: m, cases, totals = []}) => ({
     target: m.audit === false ? m.suite + m.sampleRate : null,
     quality: playbackCounts({metadata: m, cases}),
     label: m.suite === 'package' ? `Installed package v${m.version} · ${m.sampleRate / 1000} kHz · ${m.pairs} pairs · ${m.date.slice(11, 16)} UTC` :
       `${m.suite ?? 'pipeline'} · ${m.sampleRate / 1000} kHz · Blood CPU ${m.bloodCpu ?? 'default'} · ${m.audit ? "profiled" : "production"} · ${m.pairs} pairs · ${m.date.slice(11, 16)} UTC`,
-    detail: `${m.date.slice(0, 10)} · ${m.cpu} · ${m.platform} ${m.arch} · ${m.parallelism} CPUs · ${m.rustc} · ${m.bloodc} · ${m.revision.slice(0, 8)}${m.dirty ? ' + edits' : ''}`,
+    detail: `${m.date.slice(0, 10)} · ${m.cpu} · ${m.platform} ${m.arch} · ${m.parallelism} CPU${m.parallelism === 1 ? '' : 's'} · ${m.rustc} · ${m.bloodc} · ${m.revision.slice(0, 8)}${m.dirty ? ' + edits' : ''}`,
     rows: cases.map(({name, summary}) => ({name, summary})),
     totals: totals.map(({hit, cases, summary}) => ({summary, label: cases.length + ' ' +
       (hit ? 'cache hits' : ['live', 'companion'].includes(m.suite) ? 'sessions' : m.suite === 'web' ? 'scores' : 'cold requests')})),
@@ -44,6 +44,17 @@ export function dashboard(reports) {
       });
     }
   }
+  return data;
+}
+
+export function dashboard(reports) {
+  return comparisonDashboard([{label: '', reports}]);
+}
+
+// Keep the comparison family and the row-to-detail links local to each
+// experiment. A pinned-CPU control can contain the very same job names.
+export function comparisonDashboard(sets) {
+  const groups = sets.map(({label, reports}) => ({label, data: views(reports)}));
   return `<!DOCTYPE html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AudioCode · Rust vs Blood</title>
@@ -53,6 +64,10 @@ body{margin:0 auto;max-width:1180px;padding:4vw 24px;color:#162d38;background:#f
 header{color:#48616b;letter-spacing:2px;font-size:12px;font-weight:700}
 h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.04em;margin:8px 0;line-height:1.15}
 p,footer{margin:10px 0 20px;color:#495f66}
+#sets{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 18px}
+#sets:empty{display:none}
+#sets button{font-size:13px;font-weight:600;background:white;border:1px solid #bac9c8;border-radius:20px;padding:7px 14px}
+#sets button[aria-pressed=true]{color:white;background:#075e57;border-color:#075e57}
 nav{display:flex;flex-wrap:wrap;gap:14px;align-items:end}
 label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:13px;font-weight:600;max-width:100%}
 select{min-width:0;max-width:100%;text-overflow:ellipsis;padding:10px 30px 10px 12px;font:inherit;background:white;color:inherit;border:1px solid #bac9c8;border-radius:6px}
@@ -112,6 +127,7 @@ td button::after{content:"";display:inline-block;width:6px;height:6px;border:sol
 <header>AUDIOCODE / RENDER BENCHMARKS</header>
 <h1>Rust vs Blood</h1>
 <p>Negative changes favor Blood. Each dot shows the median paired change. Lines show confidence intervals of at least 95%.</p>
+<div id="sets" role="group" aria-label="Experiment"></div>
 <nav><button id="back" type="button" hidden>← Overview</button><label>Run<select id="runs"></select></label><label>Metric<select id="metrics"></select></label></nav>
 <p id="context"></p><div id="totals"></div>
 <p id="counts" aria-live="polite"></p>
@@ -121,14 +137,31 @@ td button::after{content:"";display:inline-block;width:6px;height:6px;border:sol
 <div id="quality"></div>
 <p>Rust and Blood columns show separate medians. A change counts as lower or higher only when the entire interval clears the shaded ±5% band. Intervals are pointwise except in the adjusted production view. One pass sums times within each round before taking medians. Only runs that passed output verification are included.</p>
 <footer></footer>
-<script>(${mount.toString()})(${JSON.stringify(data).replaceAll('<', '\\u003c')})</script></html>`;
+<script>(${mount.toString()})(${JSON.stringify(groups).replaceAll('<', '\\u003c')})</script></html>`;
 }
 
-function mount(data) {
+function mount(groups) {
   const find = selector => document.querySelector(selector);
   const runs = find('#runs');
   const metrics = find('#metrics');
-  data.forEach((item, index) => runs.add(new Option(item.label, index)));
+  const sets = find('#sets');
+  let data;
+  function show(index) {
+    for (const [i, button] of [...sets.children].entries()) button.setAttribute('aria-pressed', String(index === i));
+    data = groups[index].data;
+    runs.replaceChildren();
+    data.forEach((item, i) => runs.add(new Option(item.label, i)));
+    metrics.replaceChildren();
+    selectRun();
+  }
+  if (groups.length > 1) {
+    for (const [i, group] of groups.entries()) {
+      const button = sets.appendChild(document.createElement('button'));
+      button.type = 'button';
+      button.textContent = group.label;
+      button.onclick = () => show(i);
+    }
+  }
   const names = {
     elapsedMs: 'Elapsed time', firstAudioMs: 'Startup to first audio', packetMedianMs: 'Median packet', packetP95Ms: '95th percentile packet',
     packetTotalMs: '20 steady packets', editToAudioMs: 'Save to first revised packet', seekToAudioMs: 'Seek to first packet', openMs: 'Session open',
@@ -251,5 +284,5 @@ function mount(data) {
   find('#back').onclick = () => navigate(0);
   runs.onchange = selectRun;
   metrics.onchange = draw;
-  selectRun();
+  show(0);
 }

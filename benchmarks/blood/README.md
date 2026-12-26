@@ -68,10 +68,15 @@ An individual run prints the path to a new
 `.audio/benchmarks/blood/run-*/` directory containing `results.json`, a
 Markdown report and a self-contained HTML report. The JSON retains each
 observation, which backend ran first, input and binary hashes, settings,
-versions, revision and host information. Combine selected runs offline.
+versions, revision and host information. Combine saved results offline.
+The command accepts results files, individual run directories and full matrix
+directories. It verifies each matrix, keeps its statistics independent and
+adds an experiment selector when comparing multiple matrices or a package.
+The HTML contains summary statistics. Keep the JSON files for later checks.
 
 ```sh
 node benchmarks/blood/combine.mjs path/to/48k/results.json path/to/96k/results.json > comparison.html
+node benchmarks/blood/combine.mjs path/to/matrix path/to/single-cpu path/to/package > experiments.html
 ```
 
 To control for parallelism on Linux, also try a native matrix pinned

@@ -195,3 +195,48 @@ test('A measured render must come from the selected build and match both stored 
   writeFileSync(join(samples, 'native.pcm'), pcm.fill(1));
   assert.throws(verify, /Native PCM digest/);
 });
+
+test('Loading saved matrices verifies every digest and keeps the single-CPU control independent', async () => {
+  const {readMatrix} = await import('../benchmarks/blood/matrix-io.mjs');
+  const {comparisonDashboard} = await import('../benchmarks/blood/dashboard.mjs');
+  const {workloadTotals} = await import('../benchmarks/blood/stats.mjs');
+  const {scratchDirectory} = await import('./support/workspace.mjs');
+  const {appendFileSync, mkdirSync, writeFileSync} = await import('node:fs');
+  const {join} = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  await using scratch = await scratchDirectory(join(tmpdir(), 'audiocode-matrix-'));
+  const save = (dir, stem, v) => writeFileSync(join(dir, stem + '.json'), JSON.stringify(v));
+  function capture(cpus, speed) {
+    const dir = join(scratch.path, String(cpus));
+    mkdirSync(dir);
+    save(dir, 'plan', {pairs: 20, rates: [48000], web: false});
+    const {index, summary} = readMatrix(dir, {run(id, job, output) {
+      mkdirSync(output);
+      const metadata = {...job, comparison: 'standalone', revision: '01234567', parallelism: cpus, date: '2026-01-01T10:00:00Z'};
+      const timing = ms => job.suite !== 'live' ? {elapsedMs: ms} : {
+        elapsedMs: ms, packetTimesMs: Array(20).fill(1), packetMedianMs: 1, packetP95Ms: 1, packetTotalMs: 20,
+      };
+      const cases = Array.from({length: 2}, (_, i) => {
+        const samples = Array.from({length: job.pairs}, (_, n) => ({
+          first: n % 2 ? 'rust' : 'blood', rust: timing(100), blood: timing(speed),
+        }));
+        const summary = Object.fromEntries(Object.keys(timing(1)).filter(k => k !== 'packetTimesMs')
+          .map(k => [k, compare(samples, k)]));
+        return {name: id.split('-')[0] + i, signature: {frames: 1024}, samples, summary};
+      });
+      save(output, 'results', {metadata, cases, totals: workloadTotals(cases)});
+    }});
+    save(dir, 'matrix', index);
+    save(dir, 'overview', summary);
+    return readMatrix(dir);
+  }
+  const main = capture(4, 80);
+  const control = capture(1, 110);
+  assert.equal(main.summary.counts.lower, 4);
+  assert.equal(control.summary.counts.higher, 4);
+  const page = comparisonDashboard([{label: 'Main', reports: main.reports}, {label: 'Control', reports: control.reports}]);
+  assert.equal((page.match(/All production workloads/g) ?? []).length, 2);
+  assert.equal((page.match(/each of the 4 production workloads/g) ?? []).length, 2);
+  appendFileSync(join(scratch.path, '1', control.index[0].id, 'results.json'), '\n');
+  assert.throws(() => readMatrix(join(scratch.path, '1')), /recorded digests/);
+});
