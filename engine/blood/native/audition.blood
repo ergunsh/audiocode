@@ -1,0 +1,103 @@
+namespace audiocode
+
+// Audition uses the saved WAV, including its quantization. It has no project,
+// render or cache dependency, and never overwrites an existing comparison.
+priv fn audition_error(text: str) -> EngineError { error("INVALID_AUDITION",text) }
+priv fn saved_take(v: J, frames: u64) -> Pcm needs { std.sys.Fs } fails { EngineError } {
+    let bytes = read_file(v.s("path"))?
+    let message = "The saved audio does not match its render."
+    if digest(bytes) != v.s("hash") { fail audition_error(message) }
+    let audio = decode_wav(bytes)?
+    if audio.rate != 48000 || audio.channels != 2 || audio.frames() != frames { fail audition_error(message) }
+    audio
+}
+
+priv fn audition_reference(v: J, frames: u64) -> Pcm needs { std.sys.Fs, Libm } fails { EngineError } {
+    let data = read_file(v.s("path"))?
+    let info = wav_info(data)?
+    let start = v.field("start").uint()
+    let short = "Reference ends before the passage. Choose an earlier offset or fewer bars."
+    let f = playback_rate(info.rate,48000,1.0,1.0)?
+    if start.saturating_add(frames) > f.extent(info.frames)? { fail audition_error(short) }
+    // Trim on whole seconds. A guard second on either side keeps the
+    // resampling footprint and fractional phase identical to full conversion.
+    let first = if info.rate < 8000 { 0u64 } else { (start / 48000).saturating_sub(1) }
+    let end = if info.rate < 8000 { info.frames }
+        else { std.num.min(info.frames,((start + frames + 47999) / 48000 + 1) * info.rate) }
+    let src = decode_frames(data,info,first * info.rate,end)?
+    let converted = convert_region(src,48000,Region { end:src.frames() },f,sinc_table(f,true)?,start - first * 48000,frames)?
+    converted.channels = 2
+    converted
+}
+
+priv fn audition_low(audio: Pcm) -> str needs { Libm } fails { EngineError } {
+    let copy = audio.excerpt(0,audio.frames())
+    fixed_band(mut copy,eq_fixed(.Low,120.0,0.0,0.7071067811865476,48000.0))
+    let doc = parse_bytes(envelope_metrics(copy))?
+    root(doc).field("rms").raw()
+}
+
+priv fn audition_gain(mut audio: Pcm, db: f64) needs { Libm } fails { EngineError } {
+    let gain = Libm.powf(10.0,db.to_f32() / 20.0)
+    clip_fade(mut audio,144,576)
+    for i in 0..audio.frames() {
+        audio.left[i] *= gain
+        audio.right[i] *= gain
+        if !audio.left[i].is_finite() || !audio.right[i].is_finite() || audio.left[i].abs() >= 1.0 || audio.right[i].abs() >= 1.0 {
+            fail audition_error("The comparison clipped.")
+        }
+    }
+}
+
+priv fn write_new(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path,.CreateNew)?
+    errdefer { std.sys.Fs.remove(path) catch { _ => {} } }
+    {
+        errdefer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file,data)?
+    }
+    std.sys.Fs.close(move file)?
+}
+
+priv fn audition(c: Command) -> str needs { std.sys.Fs, Libm } fails { EngineError } {
+    let options = parse_bytes(c.arg("--options")?)?
+    let q = root(options)
+    let path = c.arg("--output")?
+    let frames = q.field("frames").uint()
+    let first = q.field("first")
+    let after = q.field("after")
+    let inspect = q.field("inspect").flag()
+    if !first.empty() && (frames < 576 || frames > 16777216) { fail audition_error("Choose an audible passage up to 128 MiB of stereo PCM.") }
+    let audio = saved_take(after,frames)?
+    let fields: Vec<(str,str)> = []
+    if inspect { fields.push(("rms",audition_low(audio)?)) }
+    if first.empty() { return object(fields) }
+    let saved = first.field("saved")
+    let level = saved.f("level")
+    let peak = saved.f("peak")
+    let before = if !saved.empty() {
+        saved_take(saved,frames)?
+    } else {
+        let reference = audition_reference(first.field("reference"),frames)?
+        let metrics = measure(reference,peak_levels(reference)?,true)
+        let doc = parse_bytes(metrics)?
+        let loudness = root(doc).field("loudness").field("integrated").field("value")
+        let maximum = root(doc).field("peak").field("truePeak").field("value")
+        if loudness.empty() || maximum.empty() { fail audition_error("Choose a longer, audible passage for comparison.") }
+        level = loudness.value()
+        peak = maximum.value()
+        fields.push(("measurements",metrics))
+        reference
+    }
+    if inspect { fields.push(("priorRms",audition_low(before)?)) }
+    let target = std.num.min(-18.0,std.num.min(level - peak - 2.0,after.f("level") - after.f("peak") - 2.0))
+    audition_gain(mut before,target - level)?
+    audition_gain(mut audio,target - after.f("level"))?
+    let result = silence(48000,frames * 2 + 12000)
+    result.copy_from(0,before,0,frames)
+    result.copy_from(frames + 12000,audio,0,frames)
+    let bytes = result.wav("wav-pcm24")?
+    write_new(path,bytes) catch { _ => fail error("IO_ERROR","cannot create comparison file") }
+    fields.push(("comparison",object([("hash",quote(digest(bytes))),("targetLufs",num(target)),("secondAt",num(frames.to_f64() / 48000.0 + 0.25))])))
+    object(fields)
+}

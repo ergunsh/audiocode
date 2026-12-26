@@ -134,7 +134,11 @@ priv fn load_tap(t: Tap, reference: J, dir: str) -> str needs { std.sys.Fs } fai
     body
 }
 
-priv fn save_tap(t: Tap, c: Capture, mut cache: Cache) -> (str,str) needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+priv fn save_tap(t: Tap, c: Capture, mut cache: Cache) -> (str,str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let lock = std.os.lock_file_blocking("${cache.dir}/locks/analysis-taps-${hex_hash(t.hash)}.lock") catch {
+        _ => fail error("IO_ERROR","cannot lock analysis tap")
+    }
+    defer std.os.close_quiet(move lock)
     let text = t.report(c)
     let hash = digest(text)
     let dir = tap_dir(cache,t.hash)
@@ -159,7 +163,7 @@ priv fn save_tap(t: Tap, c: Capture, mut cache: Cache) -> (str,str) needs { std.
 }
 
 priv fn finish_taps(r: Request, mut result: ResultAudio, mut captured: Vec<Capture>, mut cache: Cache)
-    needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
     if !r.analysis() { return }
     captured.push(Capture { measurements:result.measurements.clone(),spectra:empty_grid(),direct:false })
     check(captured.len() == r.addresses.len(),"incomplete analysis route")?
@@ -176,7 +180,7 @@ priv fn finish_taps(r: Request, mut result: ResultAudio, mut captured: Vec<Captu
 }
 
 priv fn restore_taps(r: Request, mut result: ResultAudio, mut cache: Cache) -> bool
-    needs { std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
     if !r.analysis() { return true }
     let doc = parse_bytes(result.tap_refs)?
     let refs = root(doc)

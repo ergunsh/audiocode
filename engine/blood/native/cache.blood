@@ -13,7 +13,7 @@ priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { EngineError } {
 }
 
 pub struct Cache {
-    root: str, dir: str, profile: str, profile_hash: str, readonly: bool,
+    root: str, dir: str, profile: str, profile_hash: str, readonly: bool, budget: u64 = 536870912,
     hits: Vec<str> = [], misses: Vec<str> = [], warnings: Vec<str> = [],
 }
 priv fn cache_at(artifact_root: str, profile: str, readonly: bool) -> Cache {

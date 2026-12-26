@@ -1,0 +1,163 @@
+namespace audiocode
+
+// Discover only committed objects whose profile, directory, lock and exact
+// set of payload names fit the cache protocol. Leave unrelated files alone.
+pub struct CacheEntry { path: str, lock: str, kind: str, stamp: std.sys.Stat, size: u64 }
+pub struct Inventory {
+    entries: Vec<CacheEntry> = [], render_bytes: u64 = 0, bytes: u64 = 0,
+    selected: u64 = 0, freed: u64 = 0, busy: u64 = 0,
+}
+priv fn render_budget() -> u64 needs { std.sys.Env } fails { EngineError } {
+    let bad = error("INVALID_CACHE_LIMIT","AUDIOCODE_RENDER_CACHE_MIB must be a nonnegative whole number of MiB")
+    if std.sys.Env.var("AUDIOCODE_RENDER_CACHE_MIB") is .Some(v) {
+        let n = std.num.parse_u64(v) catch { _ => fail bad }
+        if n > std.u64.MAX / 1048576 { fail bad }
+        return n * 1048576
+    }
+    536870912
+}
+priv fn schema_directory(name: str) -> bool {
+    let suffix = std.text.strip_prefix(name,"schema-") ?? ""
+    if suffix == "" { return false }
+    let bytes: [u8] = suffix
+    let digit = false
+    for b in bytes {
+        if b >= '0' && b <= '9' { digit = true }
+        else if b == '_' && digit { digit = false }
+        else { return false }
+    }
+    digit
+}
+priv fn real_directory(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return false }
+    st.kind is .Dir
+}
+priv fn directories(parent: str) -> Vec<str> needs { std.sys.Fs } fails { EngineError } {
+    if !real_directory(parent) { return [] }
+    let list = std.sys.Fs.list(parent) catch { _ => fail error("IO_ERROR","cannot list cache directory") }
+    let dirs: Vec<str> = []
+    for entry in list { if entry.kind is .Dir { dirs.push(entry.name.clone()) } }
+    dirs
+}
+priv fn recognized(kind: str, files: [str]) -> bool {
+    if kind == "analysis-taps" {
+        return files.len() == 3 && files[0] == "contributor-spectrum.f64le" && files[1] == "phase-spectrum.f64le" && files[2] == "report.json"
+    }
+    if kind == "source-queries" { return files.len() == 1 && files[0] == "report.json" }
+    if kind == "states" { return files.len() == 2 && files[0] == "manifest.json" && files[1] == "state.json" }
+    if kind == "renders" && files.len() == 3 {
+        return files[0] == "audio.wav" && files[1] == "manifest.json" && files[2] == "native.pcm"
+    }
+    files.len() == 2 && files[0] == "manifest.json" && files[1] == "native.pcm"
+}
+priv fn disk_entry(path: str, lock: str, kind: str) -> Option<CacheEntry> needs { std.sys.Fs } {
+    let guard = std.sys.Fs.stat(lock) catch { _ => return .None }
+    let stamp = std.sys.Fs.stat(path) catch { _ => return .None }
+    if !(guard.kind is .File) || !(stamp.kind is .Dir) { return .None }
+    let list = std.sys.Fs.list_lossless(path) catch { _ => return .None }
+    if list.invalid.len() != 0 || list.entries.len() > 3 { return .None }
+    let files: Vec<str> = []
+    let size: u64 = 0
+    for entry in list.entries {
+        if !(entry.kind is .File) { return .None }
+        let st = std.sys.Fs.stat("$path/${entry.name}") catch { _ => return .None }
+        if !(st.kind is .File) { return .None }
+        size = size.saturating_add(st.len)
+        files.push(entry.name.clone())
+    }
+    files.sort()
+    if !recognized(kind,files) { return .None }
+    .Some(CacheEntry { path:path.clone(),lock:lock.clone(),kind:kind.clone(),stamp,size })
+}
+
+priv fn inventory(root_dir: str, renders_only: bool) -> Inventory needs { std.sys.Fs } fails { EngineError } {
+    let path = "$root_dir/cache"
+    for dir in [root_dir.clone(),path.clone()] {
+        let result = try { std.sys.Fs.stat(dir)? }
+        if result is .Ok(st) && !(st.kind is .Dir) {
+            fail error("INVALID_CAPABILITY_ROOT","cache root must be a real directory")
+        }
+    }
+    let out = Inventory {}
+    for schema in directories(path)? {
+        if !schema_directory(schema) { continue }
+        for profile in directories("$path/$schema")? {
+            let hash = std.text.strip_prefix(profile,"profile-") ?? ""
+            let base = "$path/$schema/$profile"
+            if !valid_hash("sha256:$hash") || !real_directory("$base/locks") { continue }
+            for kind in ["renders","assets","materializations","states","analysis-taps","dependencies","source-queries","clip-preparations"] {
+                if renders_only && kind != "renders" { continue }
+                let parent = "$base/$kind"
+                for id in directories(parent)? {
+                    if !valid_hash("sha256:$id") { continue }
+                    if disk_entry("$parent/$id","$base/locks/$kind-$id.lock",kind) is .Some(entry) {
+                        out.bytes = out.bytes.saturating_add(entry.size)
+                        if kind == "renders" { out.render_bytes = out.render_bytes.saturating_add(entry.size) }
+                        out.entries.push(entry)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+priv fn evict(entry: CacheEntry, dry: bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let lock = std.os.lock_file(entry.lock) catch { _ => return false }
+    defer std.os.close_quiet(move lock)
+    if disk_entry(entry.path,entry.lock,entry.kind) is .Some(current) {
+        if current.stamp != entry.stamp || current.size != entry.size { return false }
+        if dry { return true }
+        let retired = "${entry.path}.tmp-evict-${std.sys.Clock.now()}"
+        if exists(retired) { return false }
+        std.sys.Fs.rename(entry.path,retired) catch { _ => return false }
+        std.sys.Fs.remove_tree(retired) catch { _ => fail error("IO_ERROR","cannot remove retired cache object") }
+        return true
+    }
+    false
+}
+pub fn Inventory.trim(mut index: Inventory, budget: u64, dry: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    if index.bytes <= budget { return }
+    index.entries.sort_by(|a: CacheEntry, b: CacheEntry| -> std.Ordering {
+        a.stamp.modified.ns.cmp(b.stamp.modified.ns).then(a.path.cmp(b.path))
+    })
+    for entry in index.entries {
+        if index.bytes.saturating_sub(index.freed) <= budget { break }
+        if evict(entry,dry)? {
+            index.freed = index.freed.saturating_add(entry.size)
+            index.selected += 1
+        } else { index.busy += 1 }
+    }
+}
+priv fn cache_command(c: Command) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let path = c.dir("--artifact-root")?
+    let action = c.arg("--action")?
+    let budget = render_budget()?
+    let index = inventory(path,false)?
+    if action == "clean" || action == "dry-run" { index.trim(0,action == "dry-run")? }
+    else if action != "inspect" { fail error("INVALID_COMMAND","unknown cache action") }
+    let removed = if action == "clean" { index.freed } else { 0u64 }
+    object([("ok","true"),("action",quote(action)),("directory",quote("$path/cache")),("renderLimitBytes","$budget"),
+        ("renderBytes","${index.render_bytes}"),("bytesBefore","${index.bytes}"),("objectsBefore","${index.entries.len()}"),
+        ("selectedObjects","${index.selected}"),("selectedBytes","${index.freed}"),("skippedBusy","${index.busy}"),
+        ("removedBytes","$removed"),("bytesAfter","${index.bytes-removed}")])
+}
+
+priv fn maintain_cache(root_dir: str, budget: u64) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
+    let objects = inventory(root_dir,true)?
+    objects.trim(budget,false)?
+}
+priv fn maintenance_warning(result: str, e: EngineError) -> str fails { EngineError } {
+    let doc = parse_bytes(result)?
+    let output = root(doc)
+    let fields: Vec<(str,str)> = []
+    for key in output.keys() {
+        if key == "diagnostics" { continue }
+        fields.push((key.clone(),output.field(key).raw()))
+    }
+    let warnings: Vec<str> = []
+    for item in output.field("diagnostics").items() { warnings.push(item.raw()) }
+    warnings.push(object([("severity",quote("warning")),("code",quote("CACHE_MAINTENANCE")),("message",quote(e.message))]))
+    fields.push(("diagnostics",array(warnings)))
+    object(fields)
+}

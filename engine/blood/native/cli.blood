@@ -64,6 +64,8 @@ pub fn Command.dir(c: Command, key: str) -> str fails { EngineError } {
 
 priv fn run(c: Command) -> str needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let started = std.sys.Clock.now()
+    if c.cmd == "audition" { return audition(c)? }
+    if c.cmd == "cache" { return cache_command(c)? }
     if c.cmd == "import" { return import_sample(c)? }
     if c.cmd.starts_with("companion-") || c.cmd == "build" || c.cmd == "render" || c.cmd == "estimate" || c.cmd == "dev-prepare" || query_method(c.cmd) != "" || c.cmd == "source-info" || c.cmd == "source-slices" {
         let doc = read_doc(c.arg("--ir")?)?
