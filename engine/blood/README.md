@@ -4,7 +4,10 @@ AudioCode has two independent engine implementations. **Rust remains the default
 Select Blood at build time and at runtime with `AUDIOCODE_BACKEND=blood`.
 The SDK, score syntax, project files and native process protocols are shared.
 A missing Blood executable produces an error. An explicit `AUDIOCODE_ENGINE`
-path overrides selection, so unset it when comparing backends.
+path overrides runtime selection, so unset it when comparing backends.
+Both SDK and native code are still under test. Blood is
+[pre-alpha](https://github.com/anomalyco/blood#readme). Keep Rust available
+for release qualification and rollback.
 
 ## Try it locally
 
@@ -46,6 +49,13 @@ that includes its build digest. Expect different render IDs and a cold first
 render after switching. Project identity, PCM and encoded audio are compared
 separately. No shared cache hit can establish equivalence.
 
+Named graph outputs and buses now include their selector in the render
+key on both engines. Previously, a request for a different target with an
+identical root could invalidate the first target's manifest. Older objects
+can be regenerated on the next request. The master key keeps its original
+request format. Rust tail estimation also follows aliases into the frozen
+source graph, matching the samples used during rendering.
+
 ## Builds and hosts
 
 * Use Clang 16+ on glibc Linux x64 or arm64, or Xcode Command Line Tools on
@@ -62,8 +72,11 @@ separately. No shared cache hit can establish equivalence.
   environment variable later does not change a deployed bundle.
 * The manual [native host workflow](../../.github/workflows/native-hosts.yml)
   has an optional Blood input. It stages both binaries, tests the installed
-  archive, and retains host-specific reference checks. Publishing and the
-  default workflow remain unchanged. Review those host results before release.
+  archive and retains host-specific reference checks. The
+  [verification workflow](../../.github/workflows/verification.yml) also
+  accepts a Blood input for running both full suites and the parity gate on
+  Linux. Both workflows follow the SDK default. Neither publishes a package.
+  Review the installed host results before release.
 
 ## What runs where
 
@@ -110,15 +123,19 @@ AUDIOCODE_BACKEND=blood npm run test:web
 compares valid and invalid builds, estimates, uncached native samples, WAV
 files, measurements, cache repair and live packets. The `--full` gate adds
 44.1 kHz rendering, a 96 kHz range, final export and analysis with independently
-hashed tap payloads. It also tests buses, aliases and individual source
+hashed tap payloads. It checks all six [analysis queries](../../scripts/verify-analysis-queries.mjs),
+including the inputs and the stored report for each query. It also tests buses, aliases and individual source
 nodes, including invalid arrangement outputs. Editor pages, continuous
 playback and seeks are checked separately, with playback at all three
 sample rates. The [wire tests](../../scripts/verify-blood-errors.mjs)
 vary required and optional fields, types, nulls and unknown keys in actual
 project records. They check the result or error code, including legal
 omissions. Some IR fixtures intentionally omit sample assets. The gate
-requires matching refusals for these, and the SDK integration suite imports
-actual WAVs.
+requires matching refusals for these. It then
+[imports test WAVs](../../scripts/verify-native-projects.mjs) in four
+encodings, recompiles all eight scores with their real sample identities
+and runs them again. Two additional projects exercise the compiled
+Glasshouse and Double Take effects with time-varying parameters.
 
 Use the SDK's named tags for EQ bands and ducking sources. Both engines
 also decode integer variant indices for these two nested record types.
@@ -139,18 +156,24 @@ for full CLI, playback, native and browser timings.
    script builds a disposable checkout without Rust engine sources or
    prebuilt binaries. It blocks Cargo, rustc and rustup, builds and installs
    the opt-in package offline, changes only the disposable default, and
-   repeats with no backend environment override. Omit `--web` for native-only
-   environments. Omit `--replay` if you have no saved reference.
+   repeats with no backend environment override. With `--full --web` it runs
+   the Chromium studio and Companion panel tests. Omit `--web` for
+   native-only environments. Omit `--replay` if you have no saved reference.
 3. **Flip one setting.** Change `defaultBackend` in
    [engine-backend.ts](../../packages/sdk/src/engine-backend.ts) to `"blood"`.
-   Rebuild the SDK, both native hosts and web studio. Stage Blood on all
-   release hosts. Keep `AUDIOCODE_BACKEND=rust` available for rollback while
-   checking real projects and device playback.
+   Rebuild the SDK, both native binaries and the web studio. The
+   [release plan](../../scripts/engine-ci.mjs) stages both backends while
+   `engine/Cargo.toml` exists. Keep `AUDIOCODE_BACKEND=rust` available for
+   rollback while checking real projects and device playback.
 4. **Remove the reference implementation after acceptance.** Keep
    `engine/blood`, `engine/native`, `engine/tests/fixtures` and the Blood
    notices. Remove `engine/src`, `engine/crates`, Cargo files, Rust-only
    tests, build branches, Rust package entries and the legacy web ABI.
+   Package from a clean checkout so no stale `audio-engine` is included.
+   With Blood as the default and no Cargo manifest, CI skips the Rust toolchain.
+   The Apple silicon runner builds both Mac slices and both are tested on
+   their respective hosts.
    Retire the paired benchmark and comparison modes when a live reference is
    no longer required. Keep `npm run test:parity -- --replay reference.json`
-   and the regular suites. Remove the Rust toolchain from engine CI. Retain
-   the separate Rust guest authoring step if users still build `.rs` effects.
+   and the regular suites. Retain the separate Rust guest authoring step
+   if users still build `.rs` effects.
