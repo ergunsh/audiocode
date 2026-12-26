@@ -483,7 +483,14 @@ test("instrument materialization matches one direct voice and binds note, veloci
   const frozen = freeze(voice, {
     note: hz(220), velocity: norm(0.65), duration: ms(80), tail: ms(40),
   }).id("frozen-note");
-  const materialized = await render(standalone(frozen, { executionContext: context }), "master", { seed: 17 });
+  const projectWithFrozenVoice = standalone(frozen, { executionContext: context });
+  const materialized = await render(projectWithFrozenVoice, "master", { seed: 17 });
+  // The instrument's own graph precedes the source graph in canonical IR.
+  // Both estimate and render must resolve the alias against the main input.
+  const projected = await estimate(projectWithFrozenVoice, "frozen-note", { seed: 17, tail: "auto" });
+  assert.equal(projected.audioSecondsToProcess, 0.12);
+  const byName = await render(projectWithFrozenVoice, "frozen-note", { seed: 17, tail: "auto" });
+  assert.equal(byName.nativePcmHash, materialized.nativePcmHash);
   const direct = await render(standalone(
     note("A3", { duration: beats(1), velocity: norm(0.65) }).sound(voice).id("direct-note"),
     { tempo: bpm(750), executionContext: context },

@@ -6570,6 +6570,18 @@ pub(crate) fn graph_tail_frames(
     Ok(tails[plan.root_index])
 }
 
+// A frozen instrument can sort before the source graph. Look up named
+// nodes in the same graph for planning, tail inspection and rendering.
+fn render_source_graph(project: &ProjectIr) -> Result<&crate::ir::types::GraphIr> {
+    let master = &project.masters[&project.roots.master];
+    let bus = &project.buses[&master.input];
+    match bus.inputs.first() {
+        Some(BusInputIr::Graph { graph, .. }) => project.dsp_graphs.get(graph),
+        _ => project.dsp_graphs.values().next(),
+    }
+    .ok_or_else(|| EngineError::new("INVALID_IR", "render source graph is missing"))
+}
+
 fn target_tail_frames(
     project: &ProjectIr,
     target: &str,
@@ -6577,11 +6589,7 @@ fn target_tail_frames(
     object_cache: &mut CacheContext<'_>,
 ) -> Result<usize> {
     if target != project.roots.master && !project.buses.contains_key(target) {
-        let graph = project
-            .dsp_graphs
-            .values()
-            .next()
-            .ok_or_else(|| EngineError::new("INVALID_IR", "render source graph is missing"))?;
+        let graph = render_source_graph(project)?;
         let root = resolve_target(project, graph, target)?;
         return graph_tail_frames(project, graph, &root, sample_rate, object_cache);
     }
@@ -6839,11 +6847,7 @@ fn target_tail_frames_read_only(
     cache: &mut EstimateCacheKeys,
 ) -> Result<usize> {
     if target != project.roots.master && !project.buses.contains_key(target) {
-        let graph = project
-            .dsp_graphs
-            .values()
-            .next()
-            .ok_or_else(|| EngineError::new("INVALID_IR", "render source graph is missing"))?;
+        let graph = render_source_graph(project)?;
         let root = resolve_target(project, graph, target)?;
         return graph_tail_frames_read_only(
             artifact_root,
@@ -8866,11 +8870,7 @@ pub(crate) fn estimate_plan(
         .buses
         .get(&master.input)
         .ok_or_else(|| EngineError::new("INVALID_IR", "master input bus is missing"))?;
-    let graph = match bus.inputs.first() {
-        Some(BusInputIr::Graph { graph, .. }) => project.dsp_graphs.get(graph),
-        _ => project.dsp_graphs.values().next(),
-    }
-    .ok_or_else(|| EngineError::new("INVALID_IR", "render source graph is missing"))?;
+    let graph = render_source_graph(project)?;
     let root_id = resolve_target(project, graph, target)?;
     let plan = compile_plan(graph, &root_id)?;
     let timeline_source = matches!(
@@ -9189,11 +9189,7 @@ pub(crate) fn render(
         .buses
         .get(&master.input)
         .ok_or_else(|| EngineError::new("INVALID_IR", "master input bus is missing"))?;
-    let graph = match bus.inputs.first() {
-        Some(BusInputIr::Graph { graph, .. }) => project.dsp_graphs.get(graph),
-        _ => project.dsp_graphs.values().next(),
-    }
-    .ok_or_else(|| EngineError::new("INVALID_IR", "render source graph is missing"))?;
+    let graph = render_source_graph(project)?;
     let root_id = resolve_target(project, graph, target)?;
     let plan = compile_plan(graph, &root_id)?;
     let timeline_source = matches!(
