@@ -48,6 +48,7 @@
     "test:sdk": "node scripts/verify.mjs sdk",
     "test:engine": "node scripts/engine.mjs test",
     "test:engine:blood": "node scripts/engine.mjs test --backend=blood",
+    "test:standalone": "node verification/check-standalone.mjs",
     "test:parity": "node scripts/verify-blood.mjs",
     "bench:blood": "npm run build:sdk && node benchmarks/blood/run.mjs",
     "test:stretch": "cargo test --manifest-path engine/crates/stretch/Cargo.toml --offline",

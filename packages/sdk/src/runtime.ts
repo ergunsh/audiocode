@@ -464,7 +464,7 @@ export function manageCache(root: string, action: "inspect" | "dry-run" | "clean
 export async function build(project: AudioProject): Promise<BuildResult> {
   const artifact = await materializeIr(project);
   const result = await invoke(["build", "--ir", artifact.irPath]) as BuildResult;
-  if (result.projectHash !== artifact.projectHash) throw new AudioCodeError("CANONICALIZATION_MISMATCH", "TypeScript and Rust canonical project hashes differ", { typescript: artifact.projectHash, rust: result.projectHash });
+  if (result.projectHash !== artifact.projectHash) throw new AudioCodeError("CANONICALIZATION_MISMATCH", "TypeScript and native engine canonical project hashes differ", { typescript: artifact.projectHash, native: result.projectHash });
   return result;
 }
 
@@ -690,9 +690,9 @@ async function prepareMaterialized(artifact: Omit<Materialized,"ir" | "canonical
   // build summary plus full read-only estimate, without duplicate IR validation.
   const {build:buildResult,plan}=await preparedNativeBuild(prepared);
   if (buildResult.projectHash !== artifact.projectHash) {
-    throw new AudioCodeError("CANONICALIZATION_MISMATCH", "TypeScript and Rust canonical project hashes differ", {
+    throw new AudioCodeError("CANONICALIZATION_MISMATCH", "TypeScript and native engine canonical project hashes differ", {
       typescript: artifact.projectHash,
-      rust: buildResult.projectHash,
+      native: buildResult.projectHash,
     });
   }
   if (!buildResult.ok) throw new AudioCodeError("BUILD_FAILED", "project build failed", { diagnostics: buildResult.diagnostics });

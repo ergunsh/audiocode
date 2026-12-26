@@ -2,7 +2,7 @@ import capabilities from "./voice-capabilities.json" with { type: "json" };
 import type { LoweredGraph } from "./graph.js";
 import { AudioCodeError } from "./units.js";
 
-/** Code-owned node admission; Rust consumes the same manifest independently. */
+/** The engine independently validates these voice node capabilities. */
 export function validateVoiceCapabilities(graph: LoweredGraph): void {
   const nodes: Readonly<Record<string, { minInputs: number; maxInputs: number | null; parameters: readonly string[] }>> = capabilities.nodes;
   for (const node of Object.values(graph.nodes)) {

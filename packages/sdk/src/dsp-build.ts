@@ -57,7 +57,7 @@ pub extern "C" fn ${entry}(left: f32, right: f32, rate: f32, frame: u64, ${args}
     const bytes = await readFile(wasm);
     if (bytes.length > 65536) throw new AudioCodeError("RESOURCE_LIMIT", "DSP module exceeds 64 KiB");
     // Reject unresolved externs before replacing a working module. Inspect
-    // the declarations only. Rust independently admits the full guest ABI.
+    // the declarations only. The engine independently admits the full guest ABI.
     let module: WebAssembly.Module;
     try { module = new WebAssembly.Module(new Uint8Array(bytes)); }
     catch { throw new AudioCodeError("DSP_BUILD_FAILED", "Unsupported WebAssembly from rustc"); }

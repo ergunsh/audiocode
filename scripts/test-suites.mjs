@@ -3,7 +3,7 @@ import {globSync} from 'node:fs';
 // Classify by build inputs. A new suite must either enter the default run or
 // have an explicit home in test:full. A compiled orphan must never select it.
 export const suites = {
-  sdk: ['arrangement', 'canonical', 'effect-control', 'harmony', 'milestone3',
+  sdk: ['arrangement', 'canonical', 'effect-control', 'engine-backend', 'harmony', 'milestone3',
     'mininotation', 'pattern', 'pattern-control', 'pattern-property',
     'sample-player', 'sdk', 'stochastic-control'],
   scheduler: ['dev-player', 'dev-watch', 'dev-attachment', 'companion-parts'],

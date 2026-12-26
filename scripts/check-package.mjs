@@ -19,9 +19,13 @@ const targets = process.argv.includes('--all')
   ? ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']
   : [`${process.platform}-${process.arch}`];
 const engines = [];
-for (const target of targets) {
+const checks = targets.map(target => [target, engineBackend()]);
+if (process.argv.includes('--with-blood')) {
+  for (const target of targets) if (target !== 'darwin-x64') checks.push([target, 'blood']);
+}
+for (const [target, backend] of checks) {
   const [platform, arch] = target.split('-');
-  const engine = process.argv.includes('--all') ? `native/${target}/${hostEngineFile(engineBackend())}` : packagedEnginePath('.');
+  const engine = process.argv.includes('--all') ? `native/${target}/${hostEngineFile(backend)}` : packagedEnginePath('.', backend);
   await access(engine, constants.X_OK);
   const header = await readFile(engine);
   if (platform === 'darwin') {
@@ -60,6 +64,9 @@ try {
 } finally { await rm(cache, { recursive: true, force: true }); }
 const files = new Set(packed.files.map(file => file.path));
 for (const name of ['LICENSE', ...engines.map(path => path.replace(process.cwd() + '/', '')), 'dist/cli.js', 'dist/dev/companion/index.html', 'dist/THIRD_PARTY_NOTICES.txt', 'consumer/README.md']) assert(files.has(name), `tarball omits ${name}`);
+if ([...files].some(file => file.endsWith('/audio-engine-blood') || file === 'engine/target/blood/release/audio-engine')) {
+  assert(notices.includes('## Blood 0.0.23'), 'Bundling Blood requires current notices. Run npm run build:sdk.');
+}
 // The CLI overview omits multi-file examples. Check the full installed inventory.
 const { families } = JSON.parse(await readFile('dist/agent-docs/index.json', 'utf8'));
 for (const id of ['dsp', 'panels']) {
