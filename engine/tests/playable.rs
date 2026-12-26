@@ -250,10 +250,10 @@ fn legacy_tone_fixture_pcm_and_encoding_hashes_do_not_regress() {
     )
     .unwrap();
     // Native trigonometric rounding varies between libc implementations.
-    // Keep an exact pair for the Linux x86_64 glibc reference as well.
+    // Keep an exact pair for the Linux glibc reference on both supported CPUs.
     let (native, encoded) = if cfg!(all(
         target_os = "linux",
-        target_arch = "x86_64",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
         target_env = "gnu"
     )) {
         (

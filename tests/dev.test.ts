@@ -615,10 +615,13 @@ test("reachable voice pools preserve declared polyphony and nonlinear release PC
   const ir = JSON.parse(await readFile(prepared.irPath, "utf8")) as {instruments: Record<string, {maxVoices: number}>};
   assert.equal(ir.instruments["reachable-voice"]!.maxVoices, 1024);
   const reference = await readFile((await render(song, "master", {range: sec(0, 1.02)})).path);
-  const pin = JSON.parse(await readFile(resolve("benchmarks/responsive-audition/voice-capacity-pcm.json"), "utf8")) as {frames: number; pcmHash: string; linuxX64Gnu: {pcmHash: string}};
+  const pin = JSON.parse(await readFile(resolve("benchmarks/responsive-audition/voice-capacity-pcm.json"), "utf8")) as {
+    frames: number; pcmHash: string; linuxX64Gnu: {pcmHash: string}; linuxArm64Gnu: {pcmHash: string};
+  };
   // The host libm affects oscillator rounding. Both backends must match the independent host pin.
-  const expected = process.platform === "linux" && process.arch === "x64" && "glibcVersionRuntime" in (process.report.getReport() as {header: object}).header
-    ? pin.linuxX64Gnu.pcmHash : pin.pcmHash;
+  const linuxGnu = process.platform === "linux" && "glibcVersionRuntime" in (process.report.getReport() as {header: object}).header;
+  const expected = linuxGnu && process.arch === "x64" ? pin.linuxX64Gnu.pcmHash
+    : linuxGnu && process.arch === "arm64" ? pin.linuxArm64Gnu.pcmHash : pin.pcmHash;
   assert.equal((reference.length - 44) / 8, pin.frames);
   assert.equal(`sha256:${createHash("sha256").update(reference.subarray(44)).digest("hex")}`, expected, "ordinary PCM preserves the independently captured full-pool result");
   const session = await NativeDevSession.open(prepared, 48000, "interactive");
