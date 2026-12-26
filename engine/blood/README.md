@@ -81,8 +81,11 @@ source graph, matching the samples used during rendering.
   The selected Wasm module goes into the static build. Changing a server
   environment variable later does not change a deployed bundle.
 * The manual [native host workflow](../../.github/workflows/native-hosts.yml)
-  has an optional Blood input. It stages both binaries, tests the installed
-  archive and retains host-specific reference checks. The
+  has an optional Blood input. It stages both binaries and retains
+  host-specific reference checks. The [archive test](../../scripts/verify-host-archive.mjs)
+  switches an installed starter project between the two engines in place.
+  It requires separate cache entries, identical WAVs and measurements,
+  and a verified hit from each original executable after switching back. The
   [verification workflow](../../.github/workflows/verification.yml) also
   accepts a Blood input for running both full suites on Linux and saving
   the native and WebAssembly references. Both workflows follow the SDK default. Neither publishes a package.
