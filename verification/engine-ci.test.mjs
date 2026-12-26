@@ -16,7 +16,13 @@ test('Linux release requests full LTO with a portable CPU and accepts compiler o
   assert.deepEqual(bloodNativeOptions({BLOOD_CPU: 'native', BLOOD_LTO: 'off'}, 'linux'), {
     BLOOD_CPU: 'native', BLOOD_NO_RELR: '1', BLOOD_LTO: 'off',
   });
-  assert.deepEqual(bloodNativeOptions({}, 'darwin'), {BLOOD_CPU: 'generic'});
+});
+
+test('the Intel Mac slice requests full LTO even on an Apple silicon builder', () => {
+  assert.deepEqual(bloodNativeOptions({}, 'darwin', 'arm64'), {BLOOD_CPU: 'generic'});
+  assert.deepEqual(bloodNativeOptions({}, 'darwin', 'x64'), {
+    BLOOD_CPU: 'generic', BLOOD_LTO: 'full',
+  });
 });
 
 test('release follows opt-in, rollback and removal of the Rust engine', async () => {

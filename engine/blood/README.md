@@ -70,8 +70,12 @@ source graph, matching the samples used during rendering.
 * Blood distributes no compiler for Intel Macs. On Apple silicon,
   `npm run build:engine:blood -- --target=macos-x64` cross-builds
   `engine/target/blood/macos-x64/release/audio-engine` with the macOS SDK.
-  Build the two Mac slices sequentially because they share the host adapter
-  archive. Validate the Intel executable on its destination host.
+  Keep full link-time optimization enabled for the Intel slice. Blood
+  0.0.23 emits references to diagnostic names in other modules that the
+  Intel Mac assembler cannot resolve independently. The build requests full
+  LTO by default on this target. Build the two Mac slices sequentially
+  because they share the host adapter archive. Test the Intel executable
+  on its destination host.
 * For the web studio, add LLVM's `wasm-ld` on PATH, or set
   `AUDIOCODE_WASM_LD` to its path. Run `AUDIOCODE_BACKEND=blood npm run build:web`.
   The selected Wasm module goes into the static build. Changing a server
@@ -149,7 +153,10 @@ Glasshouse and Double Take effects with time-varying parameters. A
 percussion score checks decay on gated instruments and metallic noise
 inside a filtered, multi-source voice graph. Two more scores cover overlapping
 choke ramps, the last frame of a sample release and the gate and envelope
-controls inside a voice graph.
+controls inside a voice graph. A sparse arrangement repeats a pitch with
+different lengths across a section overlap and fade. This exercises the
+[shared oscillator prefixes](native/band_cache.blood) and checks that
+[placement buffers](native/voice.blood) preserve absolute frame positions.
 
 The [Wasm gate](../../scripts/verify-blood-web.mjs) builds both engines
 and loads them through the studio adapter in Node. It compares raw f32

@@ -72,7 +72,8 @@ if (backend === 'rust') {
   run('cargo', [action, ...(action === 'build' ? ['--release'] : action === 'check' ? ['--all-targets'] : []),
     '--manifest-path', manifest, '--offline', ...args]);
 } else {
-  const env = { ...process.env, ...bloodNativeOptions() };
+  const arch = intelMac ? 'x64' : process.arch;
+  const env = { ...process.env, ...bloodNativeOptions(process.env, process.platform, arch) };
   const options = { cwd, env };
   if (action !== 'check') buildHost();
   if (action === 'build') {
