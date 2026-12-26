@@ -16,7 +16,11 @@ Use Node.js 24+, npm, a C++14 compiler, `ar`, and the pinned
 Follow the [upstream installation instructions](https://github.com/anomalyco/blood#get-started)
 with `--version 0.0.23`. Check `blood --version` from this directory. The native
 build defaults to `BLOOD_CPU=generic` for portable binaries. To choose a
-specific Clang, set `BLOOD_CC` to its path. Run these commands at the repo root.
+specific Clang, set `BLOOD_CC` to its path. Linux native releases request full
+link-time optimization. Install matching Clang and LLD versions (e.g. 19)
+and put their bin directory on PATH. The compiler can skip LTO without
+`ld.lld`. For faster local builds, set `BLOOD_LTO=off`. Run these commands at
+the repo root.
 
 ```sh
 npm ci

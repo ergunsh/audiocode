@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { engineBackend, localEngineFile } from '../packages/sdk/src/engine-backend.ts';
+import { bloodNativeOptions } from './blood-native.mjs';
 
 const [task, ...args] = process.argv.slice(2);
 const stretch = task === 'test-stretch';
@@ -71,10 +72,7 @@ if (backend === 'rust') {
   run('cargo', [action, ...(action === 'build' ? ['--release'] : action === 'check' ? ['--all-targets'] : []),
     '--manifest-path', manifest, '--offline', ...args]);
 } else {
-  const env = { ...process.env, BLOOD_CPU: process.env.BLOOD_CPU || 'generic' };
-  // On glibc >= 2.36 the compiler otherwise packs ELF relocations. Those
-  // binaries cannot load on our 2.35 baseline, even with no newer imports.
-  if (process.platform === 'linux') env.BLOOD_NO_RELR = '1';
+  const env = { ...process.env, ...bloodNativeOptions() };
   const options = { cwd, env };
   if (action !== 'check') buildHost();
   if (action === 'build') {

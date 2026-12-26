@@ -7,6 +7,7 @@ import {parseArgs} from 'node:util';
 import {hash} from '../../scripts/production-capture.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
 import {enginePair, sha256} from '../../scripts/engine-pair.mjs';
+import {bloodNativeOptions} from '../../scripts/blood-native.mjs';
 import {projectFiles, copyProject, projects, liveProjects, cliRequest} from './projects.mjs';
 import {checkRender, compare, workloadTotals} from './stats.mjs';
 import {checkArtifacts} from './artifacts.mjs';
@@ -56,6 +57,7 @@ const cpuList = (() => {
   try { return /^Cpus_allowed_list:\s*(.+)$/m.exec(readFileSync('/proc/self/status', 'utf8'))?.[1] ?? null; }
   catch { return null; }
 })();
+const nativeOptions = packaged || suite === 'web' ? null : {...process.env, ...bloodNativeOptions()};
 const metadata = {
   comparison: 'standalone', entry: entries[suite],
   date: new Date().toISOString(), revision: command('git', 'rev-parse', 'HEAD'),
@@ -71,7 +73,9 @@ const metadata = {
   cxx: packaged ? null : command(process.env.CXX || 'c++', '--version').split('\n')[0],
   bloodCc: packaged ? null : process.env.BLOOD_CC || null,
   rustFlags: packaged ? null : process.env.RUSTFLAGS ?? null,
-  bloodCpu: packaged ? 'packaged' : suite === 'web' ? 'wasm32' : process.env.BLOOD_CPU || 'generic',
+  bloodCpu: packaged ? 'packaged' : suite === 'web' ? 'wasm32' : nativeOptions.BLOOD_CPU,
+  bloodLtoRequested: nativeOptions?.BLOOD_LTO ?? null,
+  bloodNoLto: nativeOptions?.BLOOD_NO_LTO ?? null,
 };
 // Rotate workload order and balance AB/BA within every case. Warm-ups use
 // independent roots too. Only the explicit hit requests reuse artifacts.

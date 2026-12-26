@@ -42,14 +42,6 @@ jobs:
           npm run test:full
           npm run test:parity -- --record "$RUNNER_TEMP/native-reference.json"
           rustup target add wasm32-unknown-unknown
-          if ! command -v wasm-ld; then
-            export AUDIOCODE_WASM_LD="$(dirname "$(realpath "$BLOOD_CC")")/wasm-ld"
-            if [[ ! -x "$AUDIOCODE_WASM_LD" ]]; then
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends lld
-              unset AUDIOCODE_WASM_LD
-            fi
-          fi
           npm run test:parity:web -- --record "$RUNNER_TEMP/web-reference.json"
       - if: github.event_name == 'workflow_dispatch' && steps.engines.outputs.paired == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

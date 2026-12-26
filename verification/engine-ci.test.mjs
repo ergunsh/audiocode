@@ -6,7 +6,18 @@ import { copyFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { bloodNativeOptions } from '../scripts/blood-native.mjs';
 import { scratchDirectory } from './support/workspace.mjs';
+
+test('Linux release requests full LTO with a portable CPU and accepts compiler overrides', () => {
+  assert.deepEqual(bloodNativeOptions({}, 'linux'), {
+    BLOOD_CPU: 'generic', BLOOD_NO_RELR: '1', BLOOD_LTO: 'full',
+  });
+  assert.deepEqual(bloodNativeOptions({BLOOD_CPU: 'native', BLOOD_LTO: 'off'}, 'linux'), {
+    BLOOD_CPU: 'native', BLOOD_NO_RELR: '1', BLOOD_LTO: 'off',
+  });
+  assert.deepEqual(bloodNativeOptions({}, 'darwin'), {BLOOD_CPU: 'generic'});
+});
 
 test('release follows opt-in, rollback and removal of the Rust engine', async () => {
   await using copy = await scratchDirectory(join(tmpdir(), 'audiocode-release-'));

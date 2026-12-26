@@ -9,8 +9,16 @@ echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 if [[ "$RUNNER_OS" == Linux ]]; then
   if ! cc=$(command -v clang-19 || command -v clang-18 || command -v clang-17 || command -v clang-16); then
     sudo apt-get update
-    sudo apt-get install -y --no-install-recommends clang-16
+    sudo apt-get install -y --no-install-recommends clang-16 lld-16
     cc=$(command -v clang-16)
   fi
+  tools=$(dirname "$(realpath "$cc")")
+  if [[ ! -x "$tools/ld.lld" || ! -x "$tools/wasm-ld" ]]; then
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends "lld-${cc##*-}"
+  fi
+  test -x "$tools/ld.lld"
+  test -x "$tools/wasm-ld"
+  echo "$tools" >> "$GITHUB_PATH"
   echo "BLOOD_CC=$cc" >> "$GITHUB_ENV"
 fi
