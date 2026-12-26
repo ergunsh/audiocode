@@ -1,0 +1,105 @@
+namespace audiocode
+
+// Single-threaded browser adapter. JS copies each borrowed slice during the
+// call, so the module never returns a pointer to freed or stale guest memory.
+pub extern service WebOutput {
+    fn bytes(kind: u32, data: [u8]) = "ac_web_bytes"
+    fn audio(key: [u8], left: [f32], right: [f32]) = "ac_web_audio"
+}
+
+@export("ac_web_hash")
+pub fn web_hash(data: [u8]) -> u32 needs { WebOutput } {
+    if data.len() > 8388608 { return 0 }
+    let hash = std.crypto.sha256(data)
+    WebOutput.bytes(2,hash)
+    1
+}
+priv fn web_limit() -> EngineError { limit("Browser render exceeds 60 seconds or the in-memory track budget") }
+
+priv fn web_page(p: J, hash: str, kind: str, frames: u64, offset: u64, ids: str) -> str needs { Libm } fails { EngineError } {
+    let fields: Vec<(str,str)> = [("version",quote("$kind-v1")),("projectHash",quote(hash)),("sampleRate","48000"),
+        ("startFrame","0"),("endFrame","$frames")]
+    if kind != "companion-grid" {
+        fields.push(("offset","$offset"))
+        fields.push(("limit",if kind == "companion-notes" { "2048" } else { "512" }))
+    }
+    if kind == "companion-notes" { fields.push(("sourceIds",ids.clone())) }
+    let doc = parse_bytes(object(fields))?
+    metadata_page(p,root(doc),hash,kind)?
+}
+priv fn web_notes(p: J, hash: str, frames: u64) -> str needs { Libm } fails { EngineError } {
+    let names: Vec<str> = []
+    for id in p.field("patterns").keys() { names.push(quote(id)) }
+    if names.is_empty() { return "[]" }
+    let ids = array(names)
+    let pages: Vec<str> = []
+    let offset: u64 = 0
+    loop {
+        let page = web_page(p,hash,"companion-notes",frames,offset,ids)?
+        let doc = std.json.Doc.new()
+        doc.parse_bytes_into(page) catch { _ => fail invalid("invalid note page") }
+        let next = root(doc).field("nextOffset").uint()
+        pages.push(page)
+        if next == 0 { break }
+        if next <= offset || next >= 16384 { fail web_limit() }
+        offset = next
+    }
+    array(pages)
+}
+priv fn web_track(key: str, pcm: Pcm, start: u64, frames: u64) needs { WebOutput } fails { EngineError } {
+    let end = start+frames
+    if end > pcm.frames() { fail invalid("inconsistent browser output extent") }
+    for i in start..end {
+        if !pcm.left[i].is_finite() || !pcm.right[i].is_finite() { fail error("INVALID_AUDIO","non-finite browser output") }
+    }
+    WebOutput.audio(key,pcm.left[start..end],pcm.right[start..end])
+}
+
+priv fn web_process(bytes: [u8]) -> str needs { WebOutput, Libm } fails { EngineError } {
+    if bytes.len() > 8388608 { fail web_limit() }
+    let doc = parse_bytes(bytes)?
+    let p = root(doc)
+    validate_project(p)?
+    if p.field("assets").len() != 0 || p.field("materializations").len() != 0 || p.field("clips").len() != 0 ||
+        (!timeline(p) && source_kind(p) != "signal") {
+        fail error("UNSUPPORTED_WEB_SOURCE","Use the native package for samples, frozen sources and audio clips")
+    }
+    let hash = digest(canonical(p))
+    let opts = parse_bytes(r#"{"range":"all","quality":"preview","intent":"preview","sampleRate":48000,"seed":0,"encoding":"wav-pcm24","tail":"auto"}"#)?
+    let r = request(p,root(opts),master_id(p),hash)?
+    let bank = Bank {}
+    let duration = project_duration(p,48000.0,0)?
+    if duration > 60.0 || duration <= 0.0 || p.field("patterns").len() > 64 { fail web_limit() }
+    resolve_range(mut r,p,root(opts).field("range"),duration)?
+    let source = prepare_render(p,mut r,bank)?
+    let frames = r.frames+source.mix.result.tail
+    let end = frames+r.latency
+    if end > 2880000 || end*(p.field("patterns").len()+p.field("buses").len()) > 34560000 { fail web_limit() }
+    r.tail = source.mix.result.tail
+    let tracks = render_tracks(p,r,bank,mut source,end)?
+    if source_kind(p) == "playable" {
+        for id in p.field("patterns").keys() {
+            if tracks.slots.lookup("pattern:$id") is .Some(i) { web_track("track:$id",tracks.samples[i],r.latency,frames)? }
+        }
+    } else if source_kind(p) == "signal" {
+        let i = tracks.find("sum")?
+        web_track("signal",tracks.samples[i],source.graph.latency,frames)?
+    }
+    let ignored: Vec<Capture> = []
+    let mix = mix_tracks(p,r,source.mix,source.clock,mut tracks,end,mut ignored)?
+    let audio = if r.latency == 0 { move mix } else { mix.excerpt(r.latency,frames) }
+    let levels = peak_levels(audio)?
+    let diagnostics = validate_ceiling(p,levels,"preview")?
+    if diagnostics.is_empty() { WebOutput.bytes(1,audio.wav("wav-pcm24")?) }
+    web_track("master",audio,0,frames)?
+    let peak = object([("sample",level_metric(levels.peak,"dbfs")),("truePeak",level_metric(levels.true_peak,"dbtp"))])
+    object([("projectHash",quote(hash)),("pcmHash",quote(digest(audio.planar()))),("frames","$frames"),("sampleRate","48000"),
+        ("peak",peak),("diagnostics",array(diagnostics)),("grid",web_page(p,hash,"companion-grid",frames,0,"[]")?),
+        ("timeline",web_page(p,hash,"companion-timeline",frames,0,"[]")?),("notes",web_notes(p,hash,frames)?)])
+}
+@export("ac_web_render")
+pub fn web_render(data: [u8]) -> u32 needs { WebOutput, Libm } {
+    let json = web_process(data) catch { e => failure(e) }
+    WebOutput.bytes(0,json)
+    1
+}

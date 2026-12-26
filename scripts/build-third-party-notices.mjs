@@ -3,6 +3,8 @@ import { readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { existsSync, globSync } from 'node:fs';
+import { engineBackend } from '../packages/sdk/src/engine-backend.ts';
 
 // Include the complete production dependency closure, including dependencies
 // whose code is bundled into the companion and whose package is not shipped.
@@ -55,24 +57,39 @@ for (const manifest of [viteManifest, rolldownManifest]) {
   const { name, version } = JSON.parse(await readFile(manifest, 'utf8'));
   await notices(dirname(manifest), `${name}@${version} (browser helpers)`);
 }
-// Cargo's locked offline graph also includes build/proc-macro dependencies.
-// Including their notices is conservative and avoids guessing linker reachability.
-const cargo = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'engine/Cargo.toml'], { encoding: 'utf8' }));
-for (const pkg of cargo.packages.filter(pkg => pkg.source).sort((a, b) => a.id.localeCompare(b.id))) {
-  // These crates omit their workspace notices from the published archive.
-  // Pinned upstream revisions from .cargo_vcs_info.json:
-  // wasmi 852223aee0503646a45a89866de6f348e02d15a4
-  // wasm-tools e66235859a6ec0502bf6f9dcc358953eda4cafcc
-  if (/^wasmi(_core|_collections|_ir)?$/.test(pkg.name) || pkg.name === 'wasmparser') {
-    const parser = pkg.name === 'wasmparser';
-    assert.equal(pkg.version, parser ? '0.228.0' : '0.47.2', 'review the pinned workspace notice');
-    const file = parser ? 'wasmparser-LICENSE-MIT' : 'wasmi-LICENSE-MIT';
-    const license = await readFile('third-party/' + file, 'utf8');
-    assert(license.includes('Permission is hereby granted'));
-    sections.push("## " + pkg.name + "@" + pkg.version + " (Rust) — " + file + "\n\n" + license);
-    continue;
+// A native tarball may contain both engines. Blood-only builds have no
+// dependency on Cargo or its local cache.
+const web = process.argv.includes('--web');
+const hasNative = name => !web && globSync('native/*/' + name).length > 0;
+const rust = engineBackend() === 'rust' || hasNative('audio-engine') ||
+  (!web && existsSync('engine/target/release/audio-engine'));
+const blood = engineBackend() === 'blood' || hasNative('audio-engine-blood') ||
+  (!web && existsSync('engine/target/blood/release/audio-engine'));
+if (blood) {
+  for (const file of ['LICENSE', 'UNICODE-LICENSE.txt', 'THIRD-PARTY-NOTICES.md']) {
+    sections.push('## Blood 0.0.23 — ' + file + '\n\n' + await readFile('third-party/blood/' + file, 'utf8'));
   }
-  await notices(dirname(pkg.manifest_path), `${pkg.name}@${pkg.version} (Rust)`);
+}
+if (rust) {
+  // Cargo's locked offline graph also includes build/proc-macro dependencies.
+  // Including their notices is conservative and avoids guessing linker reachability.
+  const cargo = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'engine/Cargo.toml'], { encoding: 'utf8' }));
+  for (const pkg of cargo.packages.filter(pkg => pkg.source).sort((a, b) => a.id.localeCompare(b.id))) {
+    // These crates omit their workspace notices from the published archive.
+    // Pinned upstream revisions from .cargo_vcs_info.json:
+    // wasmi 852223aee0503646a45a89866de6f348e02d15a4
+    // wasm-tools e66235859a6ec0502bf6f9dcc358953eda4cafcc
+    if (/^wasmi(_core|_collections|_ir)?$/.test(pkg.name) || pkg.name === 'wasmparser') {
+      const parser = pkg.name === 'wasmparser';
+      assert.equal(pkg.version, parser ? '0.228.0' : '0.47.2', 'review the pinned workspace notice');
+      const file = parser ? 'wasmparser-LICENSE-MIT' : 'wasmi-LICENSE-MIT';
+      const license = await readFile('third-party/' + file, 'utf8');
+      assert(license.includes('Permission is hereby granted'));
+      sections.push("## " + pkg.name + "@" + pkg.version + " (Rust) — " + file + "\n\n" + license);
+      continue;
+    }
+    await notices(dirname(pkg.manifest_path), `${pkg.name}@${pkg.version} (Rust)`);
+  }
 }
 for (const [label, file] of [
   ['shadcn/ui (adapted companion components)', 'third-party/shadcn-ui-LICENSE'],
@@ -80,5 +97,5 @@ for (const [label, file] of [
   ['Signalsmith Stretch', 'engine/crates/stretch/native/vendor/LICENSE-stretch.txt'],
   ['Signalsmith Linear', 'engine/crates/stretch/native/vendor/signalsmith-linear/LICENSE.txt'],
 ]) sections.push(`## ${label}\n\n${await readFile(file, 'utf8')}`);
-await writeFile(process.argv.includes('--web') ? 'web/dist/THIRD_PARTY_NOTICES.txt' : 'dist/THIRD_PARTY_NOTICES.txt', 'AudioCode bundled third-party notices\n\nDependency licenses apply to their respective components.\n\n' + sections.join('\n\n---\n\n') + '\n');
+await writeFile(web ? 'web/dist/THIRD_PARTY_NOTICES.txt' : 'dist/THIRD_PARTY_NOTICES.txt', 'AudioCode bundled third-party notices\n\nDependency licenses apply to their respective components.\n\n' + sections.join('\n\n---\n\n') + '\n');
 console.log(JSON.stringify({ ok: true, notices: sections.length }));

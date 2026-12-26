@@ -131,7 +131,7 @@ priv fn note_page(p: J, q: J, c: MusicalClock, v: Viewport, mut page: Page) need
         for note in part.notes {
             if !page.include(v,note.start,std.num.min(cut,note.off))? { continue }
             page.rows.push(object([("sourceId",quote(part.id)),("occurrenceId",quote(note.id)),("instrumentId",quote(part.instrument)),
-                ("midi",num(note.midi)),("frequencyHz",std.json.encode(note.pitch.to_f32())),("velocity",std.json.encode(note.velocity)),
+                ("midi",num(note.midi)),("frequencyHz",num(note.pitch.to_f32().to_f64())),("velocity",num(note.velocity.to_f64())),
                 ("onsetFrame","${note.start}"),("gateEndFrame","${note.off}"),("sectionCutFrame",if cut == std.u64.MAX { "null" } else { "$cut" }),
                 ("onsetBeats",note.onset.coordinate()),("gateEndBeats",note.gate_end.coordinate()),("onsetBars",c.exact_bar(note.onset)?.coordinate())]))
         }

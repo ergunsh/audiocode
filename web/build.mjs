@@ -1,16 +1,28 @@
 import { execFileSync } from 'node:child_process';
-import { copyFile, readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { engineBackend } from '../packages/sdk/src/engine-backend.ts';
 
 const target = 'wasm32-unknown-unknown';
-execFileSync('cargo', [
-  'rustc', '--offline', '--locked', '--target', target, '--lib', '--crate-type', 'cdylib',
-  '--release', '--manifest-path', 'engine/Cargo.toml', '--',
-  '-C', 'link-arg=--max-memory=536870912', '-C', 'link-arg=-zstack-size=4194304',
-], { stdio: 'inherit' });
+const out = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target');
+const blood = engineBackend() === 'blood';
+const wasm = resolve(out, blood ? 'blood' : '.', target, 'release/audio_engine.wasm');
+if (blood) {
+  await mkdir(dirname(wasm), { recursive: true });
+  const env = { ...process.env, BLOOD_WASM_LD: resolve('scripts/blood-wasm-link.sh') };
+  delete env.BLOOD_CPU; // Native target features do not apply to wasm32.
+  execFileSync('blood', ['build', 'audiocode', '--emit', 'cdylib', '--target', target, '--release', '-o', wasm],
+    { cwd: 'engine/blood', env, stdio: 'inherit' });
+} else {
+  execFileSync('cargo', [
+    'rustc', '--offline', '--locked', '--target', target, '--lib', '--crate-type', 'cdylib',
+    '--release', '--manifest-path', 'engine/Cargo.toml', '--',
+    '-C', 'link-arg=--max-memory=536870912', '-C', 'link-arg=-zstack-size=4194304',
+  ], { stdio: 'inherit' });
+}
 
 await build({
   root: 'web', base: './', configFile: false,
@@ -31,6 +43,6 @@ const worker = await build({
 const bundle = (Array.isArray(worker) ? worker[0] : worker).output[0].code;
 const compiler = await readFile('node_modules/typescript/lib/typescript.js', 'utf8');
 await writeFile('web/dist/compiler.js', compiler + '\n;\n' + bundle);
-await copyFile(`engine/target/${target}/release/audio_engine.wasm`, 'web/dist/engine.wasm');
+await copyFile(wasm, 'web/dist/engine.wasm');
 await copyFile('LICENSE', 'web/dist/LICENSE');
 execFileSync(process.execPath, ['scripts/build-third-party-notices.mjs', '--web'], { stdio: 'inherit' });
