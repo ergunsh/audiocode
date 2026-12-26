@@ -50,7 +50,7 @@ priv fn waveform(p: J, q: J, hash: str, dir: str) -> str
         admit_clips(p,v.rate)?
         let layout = arrangement_layout(p,musical_clock(p)?,v.rate)?
         let ir = graphs.field(definition.s("graph"))
-        let gain = Libm.powf(10.0,definition.f("gainDb").to_f32() / 20.0)
+        let gain = engine_pow(10.0,definition.f("gainDb").to_f32() / 20.0)
         for clip in layout.clips {
             if clip.name != name || clip.start >= v.end || clip.end <= v.start { continue }
             let a = std.num.max(clip.start,v.start)

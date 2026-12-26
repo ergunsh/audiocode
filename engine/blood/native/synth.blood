@@ -18,7 +18,7 @@ pub struct Synth {
     noise: NoiseState = NoiseState {},
 }
 priv fn decay_level(age: u64, rate: f64, seconds: f32) -> f32 needs { Libm } {
-    Libm.expf(-(age.to_f32() / rate.to_f32()) / seconds)
+    engine_exp(-(age.to_f32() / rate.to_f32()) / seconds)
 }
 
 priv fn note_value(v: J, ctx: Binding) -> f64 needs { Libm } fails { EngineError } {
@@ -45,7 +45,7 @@ priv fn pitch_drop(p: J, ctx: Binding) -> PitchDrop needs { Libm } fails { Engin
 }
 pub fn PitchDrop.at(p: PitchDrop, age: u64, rate: f64) -> f32 needs { Libm } {
     if p.semitones == 0.0 { return 1.0 }
-    if p.components.is_empty() { return Libm.powf(2.0, p.semitones / 12.0 * decay_level(age, rate, p.seconds)) }
+    if p.components.is_empty() { return engine_pow(2.0, p.semitones / 12.0 * decay_level(age, rate, p.seconds)) }
     let time = age.to_f64() / rate
     let sum = 0.0
     for component in p.components { sum += component.0 * Libm.exp(-time / component.1) }
@@ -124,7 +124,7 @@ priv fn collect_parts(mut synth: Synth, nodes: J, id: str, ctx: Binding, mut bud
             if p.field("amount").s("kind") == "control-v1" {
                 for i in start..synth.parts.len() { synth.parts[i].gains.push(param(p.field("amount"), ctx)?) }
             } else {
-                let amount = Libm.powf(10.0, p.f("amount").to_f32() / 20.0)
+                let amount = engine_pow(10.0, p.f("amount").to_f32() / 20.0)
                 for i in start..synth.parts.len() { synth.parts[i].level *= amount }
             }
         },
@@ -156,7 +156,7 @@ pub fn Partial.sample(mut p: Partial, frame: u64, age: u64, rate: f64, mut noise
     else {
         let frequency = p.frequency.sample(frame, rate)?.to_f32() * p.pitch.at(age, rate)
         let increment = std.num.min(frequency / rate.to_f32(), 0.49)
-        if p.wave == 0 { sample = Libm.sinf(std.f32.TAU * p.phase) }
+        if p.wave == 0 { sample = engine_sin(std.f32.TAU * p.phase) }
         else if p.wave == 5 { sample = if p.phase == 0.0 { 1.0 } else { 0.0 } }
         else {
             let inc = std.num.clamp(frequency.to_f64() / rate, 0.0, 0.49)
@@ -179,7 +179,7 @@ pub fn Partial.modulate(mut p: Partial, sample: f32, frame: u64, age: u64, rate:
     let control: f32 = 1.0
     let gain: f32 = 1.0
     for i in 0..p.controls.len() { control *= p.controls[i].sample(frame, rate)?.to_f32() }
-    for i in 0..p.gains.len() { gain *= Libm.powf(10.0, p.gains[i].sample(frame, rate)?.to_f32() / 20.0) }
+    for i in 0..p.gains.len() { gain *= engine_pow(10.0, p.gains[i].sample(frame, rate)?.to_f32() / 20.0) }
     let decay = if p.decay == 0.0 { 1.0 } else { decay_level(age, rate, p.decay) }
     sample * p.level * control * gain * decay
 }
@@ -196,7 +196,7 @@ pub fn Synth.tone(mut s: Synth, value: f32, frame: u64, rate: f64) -> f32 needs 
     let q = s.q.sample(frame, rate)?.to_f32()
     let damping = std.num.clamp(1.0 / std.num.max(q, 0.001), 0.05, 2.0)
     let stable = (damping * damping + 4.0).sqrt() - damping
-    let f = std.num.min(std.num.min(2.0 * Libm.sinf(std.f32.PI * hz / rate.to_f32()), 0.99), stable * 0.98)
+    let f = std.num.min(std.num.min(2.0 * engine_sin(std.f32.PI * hz / rate.to_f32()), 0.99), stable * 0.98)
     let high = value - s.low - damping * s.band
     s.band += f * high
     s.low += f * s.band

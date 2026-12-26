@@ -8,7 +8,7 @@ priv fn unavailable(reason: str) -> str {
 }
 priv fn level_metric(level: f32, name: str) -> str needs { Libm } {
     if level == 0.0 { return unavailable("silence") }
-    metric(unit(name, 20.0 * Libm.log10(level.to_f64())))
+    metric(unit(name, 20.0 * engine_log10(level.to_f64())))
 }
 
 // Evaluate the four independent phases in vector lanes. The order of all 24

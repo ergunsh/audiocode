@@ -179,7 +179,7 @@ priv fn setup_kernel(mut n: Processor, v: J, ctx: Binding, bank: Bank, mut budge
         },
         "clip" | "saturate" => {
             let curve = if kind == "clip" {
-                let ceiling = Libm.powf(10.0, p.f("ceiling").to_f32() / 20.0)
+                let ceiling = engine_pow(10.0, p.f("ceiling").to_f32() / 20.0)
                 if !ceiling.is_finite() || ceiling <= 0.0 { fail bad_value("invalid clipping ceiling") }
                 Drive { kind: if p.s("mode") == "soft" { .SoftClip } else { .HardClip }, value: ceiling.to_f64() }
             } else {

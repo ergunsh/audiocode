@@ -28,9 +28,9 @@ priv fn NoiseState.color(mut x: NoiseState, kind: u32) -> f32 {
 
 priv fn NoiseState.metallic(mut x: NoiseState) -> f32 needs { Libm } {
     let white = x.white()
-    let value = Libm.sinf(std.f32.TAU * x.previous)
-        + Libm.sinf(std.f32.TAU * (x.previous * 1.41421356237).fract())
-        + Libm.sinf(std.f32.TAU * (x.previous * 1.847759).fract())
+    let value = engine_sin(std.f32.TAU * x.previous)
+        + engine_sin(std.f32.TAU * (x.previous * 1.41421356237).fract())
+        + engine_sin(std.f32.TAU * (x.previous * 1.847759).fract())
     x.previous = (x.previous + 0.13751).fract()
     0.20 * value + 0.15 * white
 }

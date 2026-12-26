@@ -21,7 +21,7 @@ pub fn filter(left: [f32], right: [f32], cutoff: [f32], q: [f32], rate: f32, mod
         let damping = std.num.clamp(1.0 / std.num.max(q[i], 0.001), 0.05, 2.0)
         // Keep f² + 2*f*damping below 4 even with per-frame modulation.
         let stable = (damping * damping + 4.0).sqrt() - damping
-        let raw = 2.0 * Libm.sinf(std.f32.PI * hz / rate)
+        let raw = 2.0 * engine_sin(std.f32.PI * hz / rate)
         let f = std.num.min(std.num.min(raw, 0.99), stable * 0.98)
         out_l[i] = svf_sample(left[i], f, damping, mode, mut state[0..2])
         out_r[i] = svf_sample(right[i], f, damping, mode, mut state[2..4])

@@ -20,9 +20,9 @@ pub fn LiveFader.at(mut f: LiveFader, frame: u64, rate: f64) -> Coefficients nee
     let pan = f.balance.sample(frame,rate)?.to_f32()
     let db = f.db.sample(frame,rate)?
     if pan.abs() > 1.0 || !db.is_finite() { fail bad_value("invalid route gain or balance") }
-    let c = Coefficients { gain:Libm.powf(10.0,db.to_f32()/20.0) }
-    if pan < 0.0 { c.right = Libm.cosf(-pan * std.f32.HALF_PI) }
-    else { c.left = Libm.cosf(pan * std.f32.HALF_PI) }
+    let c = Coefficients { gain:engine_pow(10.0,db.to_f32()/20.0) }
+    if pan < 0.0 { c.right = engine_cos(-pan * std.f32.HALF_PI) }
+    else { c.left = engine_cos(pan * std.f32.HALF_PI) }
     if frame < f.end {
         let amount = frame.saturating_sub(f.start).to_f32()/(f.end-f.start).to_f32()
         c.gain = f.initial.gain + (c.gain-f.initial.gain)*amount
@@ -94,9 +94,9 @@ priv fn live_mix(p: J, r: Request, plan: RenderPlan) -> LiveMix needs { Libm } f
 }
 
 priv fn live_send(mut layer: Pcm, mut db: Param, first: u64, latency: u64) needs { Libm } fails { EngineError } {
-    let gain = Libm.powf(10.0,db.constant().to_f32()/20.0)
+    let gain = engine_pow(10.0,db.constant().to_f32()/20.0)
     for i in 0..layer.frames() {
-        if !db.literal() { gain = Libm.powf(10.0,db.sample((first+i).saturating_sub(latency),layer.rate.to_f64())?.to_f32()/20.0) }
+        if !db.literal() { gain = engine_pow(10.0,db.sample((first+i).saturating_sub(latency),layer.rate.to_f64())?.to_f32()/20.0) }
         layer.left[i] *= gain
         layer.right[i] *= gain
     }

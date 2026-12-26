@@ -61,7 +61,7 @@ priv fn part_for(p: J, source: J, window: SectionWindow) -> Part needs { Libm } 
     let latency: u64 = 0
     for key in nodes.keys() { if nodes.field(key).s("type") == "saturate" { latency = 800 } }
     let stream = if instrument.field("randomStreamId").empty() { name.clone() } else { instrument.s("randomStreamId") }
-    let gain = Libm.powf(10.0, source.f("gainDb").to_f32() / 20.0)
+    let gain = engine_pow(10.0, source.f("gainDb").to_f32() / 20.0)
     let one_shot = params.s("mode") == "one-shot" || nodes.field(id).field("parameters").s("mode") == "one-shot"
     Part { id: source.s("pattern"), instrument: name, graph: graph_id, root_id: id, stream,
         choke: instrument.s("chokeGroup"), steal: instrument.s("steal"), gain, voices,

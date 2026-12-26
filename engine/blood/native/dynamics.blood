@@ -109,7 +109,7 @@ pub fn Compressor.apply(mut s: Compressor, mut audio: Pcm, first: u64, upstream:
         let detected = stereo_level(l, r, s.rms)
         let c = if detected > level { s.attack } else { s.release }
         level = c * level + (1.0 - c) * detected
-        let db = 20.0 * Libm.log10(std.num.max(level, 1.0e-30))
+        let db = 20.0 * engine_log10(std.num.max(level, 1.0e-30))
         let reduction = gain_reduction(db, s.threshold.sample(frame, rate)?, s.ratio, s.knee)
         let factor = Libm.pow(10.0, (reduction + s.makeup.sample(frame, rate)?) / 20.0)
         if lookahead > 0 {

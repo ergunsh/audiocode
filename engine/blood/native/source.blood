@@ -70,7 +70,7 @@ priv fn render_tracks(p: J, r: Request, bank: Bank, mut source: RenderPlan, fram
         for i in 0..source.layout.clips.len() {
             let clip = source.layout.clips[i]
             let name = "clip:${clip.name}"
-            let gain = Libm.powf(10.0,p.field("clips").field(clip.name).f("gainDb").to_f32() / 20.0)
+            let gain = engine_pow(10.0,p.field("clips").field(clip.name).f("gainDb").to_f32() / 20.0)
             let offset = clip.start + source.mix.source.latency
             let count = std.num.min(clip.end - clip.start,frames.saturating_sub(offset))
             let layer = source.clips[i].render(bank,0,count)?

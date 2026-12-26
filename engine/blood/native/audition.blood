@@ -38,7 +38,7 @@ priv fn audition_low(audio: Pcm) -> str needs { Libm } fails { EngineError } {
 }
 
 priv fn audition_gain(mut audio: Pcm, db: f64) needs { Libm } fails { EngineError } {
-    let gain = Libm.powf(10.0,db.to_f32() / 20.0)
+    let gain = engine_pow(10.0,db.to_f32() / 20.0)
     clip_fade(mut audio,144,576)
     for i in 0..audio.frames() {
         audio.left[i] *= gain

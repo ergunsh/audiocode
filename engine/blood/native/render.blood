@@ -6,9 +6,9 @@ priv fn elapsed_ms(start: u64) -> f64 needs { std.sys.Clock } {
 
 priv fn route_coefficients(db: f64, balance: f64) -> (f32, f32) needs { Libm } fails { EngineError } {
     if balance < -1.0 || balance > 1.0 || !db.is_finite() { fail bad_value("invalid route gain or balance") }
-    let factor = Libm.powf(10.0, db.to_f32() / 20.0)
+    let factor = engine_pow(10.0, db.to_f32() / 20.0)
     let pan = balance.to_f32()
-    let attenuated = factor * Libm.cosf(pan.abs() * std.f32.HALF_PI)
+    let attenuated = factor * engine_cos(pan.abs() * std.f32.HALF_PI)
     if pan < 0.0 { (factor, attenuated) } else { (attenuated, factor) }
 }
 
@@ -34,7 +34,7 @@ priv fn validate_ceiling(p: J, levels: Levels, intent: str) -> Vec<str> needs { 
     let value = p.field("masters").field(master_id(p)).field("ceilingDbtp")
     if value.empty() || levels.true_peak == 0.0 { return [] }
     let ceiling = value.num()
-    let peak = 20.0 * Libm.log10(levels.true_peak.to_f64())
+    let peak = 20.0 * engine_log10(levels.true_peak.to_f64())
     if peak <= ceiling { return [] }
     let message = "true peak ${std.text.fmt_f64_fixed(peak, 2)} dBTP exceeds the declared ceiling of ${std.text.fmt_f64_fixed(ceiling, 2)} dBTP"
     let code = "MASTER_CONSTRAINT_VIOLATION"

@@ -191,7 +191,7 @@ priv fn validate_pattern(p: J, id: str, pattern: J) -> PatternExtent needs { Lib
             (!pitched && (midi != 60 || velocity != 0.8f32 || event.f("gate") != 1.0 || !event.field("articulation").empty())) {
             fail error("INVALID_NOTE","invalid note identity, pitch, velocity, duration or gate")
         }
-        let expected = 440.0f32 * Libm.powf(2.0,(midi.to_f32()-69.0)/12.0)
+        let expected = 440.0f32 * engine_pow(2.0,(midi.to_f32()-69.0)/12.0)
         if ((hz-expected)/expected).abs() > 0.00001 { fail error("INVALID_NOTE","frequency disagrees with MIDI pitch") }
         if !event.field("articulation").empty() {
             for art in inst.field("articulations").items() {

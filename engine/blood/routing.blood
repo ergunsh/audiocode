@@ -61,11 +61,11 @@ priv fn apply_scale(left: [f32], right: [f32], factor: f32, mut out_l: [f32], mu
 pub fn gain(left: [f32], right: [f32], db: [f32], mut out_l: [f32], mut out_r: [f32]) -> u32 needs { Libm } {
     // A singleton slice denotes a literal, or a one-frame control block.
     if db.len() == 1 {
-        let factor = Libm.powf(10.0, db[0] / 20.0)
+        let factor = engine_pow(10.0, db[0] / 20.0)
         return apply_scale(left, right, factor, mut out_l, mut out_r)
     }
     for i in 0..out_l.len() {
-        let factor = Libm.powf(10.0, db[i] / 20.0)
+        let factor = engine_pow(10.0, db[i] / 20.0)
         out_l[i] = left[i] * factor
         out_r[i] = right[i] * factor
     }
@@ -78,7 +78,7 @@ priv fn pan_gains(value: f32, linear: u32) -> (f32, f32) needs { Libm } {
         return ((1.0 - position) * 0.5, (1.0 + position) * 0.5)
     }
     let angle = (position + 1.0) * std.f32.PI / 4.0
-    (Libm.cosf(angle), Libm.sinf(angle))
+    (engine_cos(angle), engine_sin(angle))
 }
 
 pub fn pan(left: [f32], right: [f32], positions: [f32], linear: u32, mut out_l: [f32], mut out_r: [f32]) -> u32 needs { Libm } {

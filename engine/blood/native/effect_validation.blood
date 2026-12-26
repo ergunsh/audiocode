@@ -1,6 +1,6 @@
 namespace audiocode
 
-priv fn valid_gain(db: f64) -> bool needs { Libm } { Libm.powf(10.0,db.to_f32()/20.0).is_finite() }
+priv fn valid_gain(db: f64) -> bool needs { Libm } { engine_pow(10.0,db.to_f32()/20.0).is_finite() }
 
 priv fn effect_parameter(v: J, unit: str) needs { Libm } fails { EngineError } {
     if v.missing() { fail invalid("missing effect parameter") }

@@ -69,6 +69,7 @@ if (blood) {
   for (const file of ['LICENSE', 'UNICODE-LICENSE.txt', 'THIRD-PARTY-NOTICES.md']) {
     sections.push('## Blood 0.0.23 — ' + file + '\n\n' + await readFile('third-party/blood/' + file, 'utf8'));
   }
+  sections.push('## Browser math kernels\n\n' + await readFile('third-party/blood/WEB-MATH-NOTICES.txt', 'utf8'));
 }
 if (rust) {
   // Cargo's locked offline graph also includes build/proc-macro dependencies.

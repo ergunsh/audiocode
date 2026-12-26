@@ -241,7 +241,7 @@ pub fn Listening.configure(mut x: Listening, mix: Mixer, hash: str, generation: 
     let retained: u64 = 0
     for i in 0..x.rows.len() {
         let v = changes[i]
-        let goal = if v.mute { 0.0f32 } else if v.db == 0.0 { 1.0f32 } else { Libm.powf(10.0,v.db.to_f32()/20.0) }
+        let goal = if v.mute { 0.0f32 } else if v.db == 0.0 { 1.0f32 } else { engine_pow(10.0,v.db.to_f32()/20.0) }
         let gain = x.rows[i].trim.toward(goal,frame,length)
         if i < x.sources && (gain.goal != 1.0 || gain.at(frame) != 1.0) { retained += 1 }
         gains.push(gain)

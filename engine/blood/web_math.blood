@@ -1,0 +1,211 @@
+namespace audiocode
+
+// Browser DSP cannot call a system libm. Rounding JavaScript's double
+// results to f32 changes some samples and, more importantly, multiplies
+// that error through feedback paths. Keep single-precision rounding at
+// each step below. Native targets use the platform libm as before.
+//
+// Adapted from FreeBSD msun via rust-lang/libm 0.2.16 (MIT), see
+// third-party/blood/WEB-MATH-NOTICES.txt. Conversion to float by Ian
+// Lance Taylor, Cygnus Support. Trig kernels optimized by Bruce D. Evans.
+//
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Developed at SunPro, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice
+// is preserved.
+
+priv fn reduced_sine(x: f64) -> f32 {
+    let z = x*x
+    let s = z*x
+    let low = -0.166666666416265235595 + z * 0.0083333293858894631756
+    let high = -0.000198393348360966317347 + z * 0.0000027183114939898219064
+    (x + s*low + s*(z*z)*high).to_f32()
+}
+
+priv fn reduced_cosine(x: f64) -> f32 {
+    let z = x*x
+    let w = z*z
+    let high = -0.00138867637746099294692 + z * 0.0000243904487962774090654
+    (1.0 - z*0.499999997251031003120 + w*0.0416666233237390631894 + w*z*high).to_f32()
+}
+
+// Phase is wrapped to one turn. Use the same f32 quadrant boundaries
+// and f64 multiples of pi/2 on every Wasm host.
+priv fn browser_sin(x: f32) -> f32 needs { Libm } {
+    let bits = x.abs().to_bits()
+    if bits < 0x39800000 { return x }
+    let a = x.abs().to_f64()
+    let y = if bits <= 0x3f490fda { reduced_sine(a) }
+        else if bits <= 0x4016cbe3 { reduced_cosine(a - std.f64.HALF_PI) }
+        else if bits <= 0x407b53d1 { reduced_sine(std.f64.PI - a) }
+        else if bits <= 0x40afeddf { -reduced_cosine(a - 3.0*std.f64.HALF_PI) }
+        else if bits <= 0x40e231d5 { reduced_sine(a - std.f64.TAU) }
+        else { return Libm.sinf(x) }
+    if x < 0.0 { -y } else { y }
+}
+
+priv fn browser_cos(x: f32) -> f32 needs { Libm } {
+    let bits = x.abs().to_bits()
+    if bits < 0x39800000 { return 1.0 }
+    let a = x.abs().to_f64()
+    if bits <= 0x3f490fda { return reduced_cosine(a) }
+    if bits <= 0x4016cbe3 { return reduced_sine(std.f64.HALF_PI - a) }
+    if bits <= 0x407b53d1 { return -reduced_cosine(a - std.f64.PI) }
+    if bits <= 0x40afeddf { return reduced_sine(a - 3.0*std.f64.HALF_PI) }
+    if bits <= 0x40e231d5 { return reduced_cosine(a - std.f64.TAU) }
+    Libm.cosf(x)
+}
+
+// y lies between sqrt(1/2) and sqrt(2), n in [-150, 128]. Keep
+// intermediate powers normal so only the last multiply can underflow.
+priv fn scale_exponential(y: f32, n: i32) -> f32 {
+    if n < -126 {
+        return y * std.f32.from_bits((n + 151).to_u32() << 23) * std.f32.from_bits(0x33800000)
+    }
+    if n > 127 { return y * 2.0 * std.f32.from_bits(0x7f000000) }
+    y * std.f32.from_bits((n + 127).to_u32() << 23)
+}
+
+priv fn browser_exp(v: f32) -> f32 needs { Libm } {
+    let bits = v.abs().to_bits()
+    if bits <= 0x39000000 { return 1.0 + v }
+    if !v.is_finite() || v >= std.f32.from_bits(0x42b17218) { return Libm.expf(v) }
+    if v <= -std.f32.from_bits(0x42cff1b5) { return 0.0 }
+    let n = if bits <= 0x3eb17218 { 0i32 }
+        else if bits <= 0x3f851592 { if v < 0.0 { -1i32 } else { 1i32 } }
+        else { (v * 1.4426950216f32 + (if v < 0.0 { -0.5f32 } else { 0.5f32 })).to_i32() }
+    let hi = v - n.to_f32() * std.f32.from_bits(0x3f317200)
+    let lo = n.to_f32() * std.f32.from_bits(0x35bfbe8e)
+    let x = hi - lo
+    let z = x*x
+    let c = x - z * (0.16666625440 - z * 0.0027667332906)
+    scale_exponential(1.0 + (x*c/(2.0 - c) - lo + hi), n)
+}
+
+priv fn browser_pow(base: f32, exponent: f32) -> f32 needs { Libm } {
+    if (base != 2.0 && base != 10.0) || !exponent.is_finite() || exponent.abs() > 150.0 {
+        return Libm.powf(base,exponent)
+    }
+    if exponent == 0.5 { return Libm.sqrtf(base) }
+    // Pitch and gain only need log2(2) and log2(10). These are the
+    // high and low words from the msun log2 reduction at those bases.
+    let a = if base == 2.0 { 1.0f32 } else { std.f32.from_bits(0x40549000) }
+    let b = if base == 2.0 { 0.0f32 } else { std.f32.from_bits(0x3a2784bd) }
+    let part = std.f32.from_bits(exponent.to_bits() & 0xfffff000)
+    let lo = (exponent - part)*a + exponent*b
+    let hi = part*a
+    let y = lo + hi
+    if y > 128.0 || y < -150.0 { return Libm.powf(base,exponent) }
+    let n = if y.abs() <= 0.5 { 0i32 } else { y.round().to_i32() }
+    hi -= n.to_f32()
+    let t = std.f32.from_bits((lo + hi).to_bits() & 0xffff8000)
+    let u = t * std.f32.from_bits(0x3f317200)
+    let v = (lo - (t - hi))*std.f32.from_bits(0x3f317218) + t*std.f32.from_bits(0x35bfbe8c)
+    let z = u + v
+    let w = v - (z - u)
+    let s = z*z
+    let high = 6.6137559770e-5f32 + s * (-1.6533901999e-6f32 + s*4.1381369442e-8f32)
+    let q = z - s * (0.16666667163 + s * (-0.0027777778450 + s*high))
+    let r = z*q/(q - 2.0) - (w + z*w)
+    scale_exponential(1.0 - (r - z), n)
+}
+
+// e_log10.c. Keep the low word when converting the mantissa to dB,
+// including at the limiter threshold where one ulp can change admission.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Developed at SunSoft, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice
+// is preserved.
+priv fn browser_log10(x: f64) -> f64 needs { Libm } {
+    let bits = x.to_bits()
+    let h = (bits >> 32).to_u32()
+    // A nonzero f32 amplitude is always normal when widened to f64.
+    if h < 0x00100000 || h >= 0x7ff00000 { return Libm.log10(x) }
+    if x == 1.0 { return 0.0 }
+    let shifted = h + (0x3ff00000u32 - 0x3fe6a09eu32)
+    let k = (shifted >> 20).to_f64() - 1023.0
+    let normalized = ((shifted & 0x000fffff) + 0x3fe6a09e).to_u64()
+    let f = std.f64.from_bits((normalized << 32) | (bits & 0xffffffff)) - 1.0
+    let half_square = 0.5 * f * f
+    let s = f / (2.0 + f)
+    let z = s*s
+    let w = z*z
+    let even = w * (0.3999999999940941908 + w * (0.2222219843214978396 + w*0.1531383769920937332))
+    let odd = z * (0.6666666666666735130 + w * (0.2857142874366239149 +
+        w * (0.1818357216161805012 + w*0.1479819860511658591)))
+    let hi = std.f64.from_bits((f - half_square).to_bits() & 0xffffffff00000000)
+    let lo = f - hi - half_square + s * (half_square + (odd + even))
+    let inv = 0.434294481878168880939f64
+    let a = hi * inv
+    let b = k * 0.301029995663611771306
+    let correction = k*3.69423907715893078616e-13 + (lo + hi)*2.50829467116452752298e-11 + lo*inv
+    let sum = b + a
+    (correction + ((b - sum) + a)) + sum
+}
+
+@inline(always)
+priv fn engine_log10(x: f64) -> f64 needs { Libm } {
+    if std.os.target_os() == 3u8 { return browser_log10(x) }
+    Libm.log10(x)
+}
+
+@inline(always)
+priv fn engine_sin(x: f32) -> f32 needs { Libm } {
+    if std.os.target_os() == 3u8 { return browser_sin(x) }
+    Libm.sinf(x)
+}
+
+@inline(always)
+priv fn engine_cos(x: f32) -> f32 needs { Libm } {
+    if std.os.target_os() == 3u8 { return browser_cos(x) }
+    Libm.cosf(x)
+}
+
+@inline(always)
+priv fn engine_exp(x: f32) -> f32 needs { Libm } {
+    if std.os.target_os() == 3u8 { return browser_exp(x) }
+    Libm.expf(x)
+}
+
+@inline(always)
+priv fn engine_pow(base: f32, exponent: f32) -> f32 needs { Libm } {
+    if std.os.target_os() == 3u8 { return browser_pow(base,exponent) }
+    Libm.powf(base,exponent)
+}
+
+test "browser phase, pan and gain preserve single-precision rounding" {
+    provide { Libm } {
+        // These arguments round differently when evaluated in f64 first.
+        assert browser_sin(std.f32.from_bits(0x3fb3256c)).to_bits() == 0x3f7c41bf
+        assert browser_cos(std.f32.from_bits(0x3e1b5a96)).to_bits() == 0x3f7d0f3c
+        assert browser_pow(10.0,-0.05).to_bits() == 0x3f642906
+        assert browser_pow(2.0,std.f32.from_bits(0x3c882f9a)).to_bits() == 0x3f817bc6
+        assert browser_sin(-0.0).to_bits() == 0x80000000
+        assert browser_sin(std.f32.TAU).to_bits() == 0x343bbd2e
+        assert browser_cos(-std.f32.HALF_PI).to_bits() == 0xb33bbd2e
+    }
+}
+
+test "browser decay and gain round once through the subnormal range" {
+    provide { Libm } {
+        assert browser_exp(-0.07).to_bits() == 0x3f6eb15c
+        assert browser_exp(-90.0).to_bits() == 0x0008ec28
+        assert browser_exp(-103.7).to_bits() == 1
+        assert browser_exp(-104.0).to_bits() == 0
+        assert browser_exp(88.5).to_bits() == 0x7f4cdcc4
+        assert browser_pow(10.0,-38.5).to_bits() == 0x00226f25
+        assert browser_pow(2.0,-149.0).to_bits() == 1
+        assert browser_pow(2.0,-150.0).to_bits() == 0
+        assert !browser_pow(2.0,128.0).is_finite()
+    }
+}
+
+test "the browser meter rounds levels on either side of unity" {
+    provide { Libm } {
+        assert browser_log10(1.0) == 0.0
+        assert browser_log10(std.f32.from_bits(0x3f5e7a8b).to_f64()) == -0.060951559406647614
+        assert browser_log10(std.f32.from_bits(0x3f90cc9b).to_f64()) == 0.053556313097935994
+    }
+}

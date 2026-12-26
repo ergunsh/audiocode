@@ -157,7 +157,7 @@ priv fn transforms(mut x: Pcm, list: J) needs { Libm } fails { EngineError } {
                 }
             },
             "trim" => {
-                let k = Libm.powf(10.0,op.f("threshold").to_f32() / 20.0)
+                let k = engine_pow(10.0,op.f("threshold").to_f32() / 20.0)
                 let start: u64 = 0
                 let end = count
                 if op.field("head").missing() || op.field("head").flag() {

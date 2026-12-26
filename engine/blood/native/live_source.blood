@@ -50,7 +50,7 @@ priv fn live_tracks(p: J, r: Request, mut plan: RenderPlan, bank: Bank, mut voic
             let to = std.num.min(clip.end,b)
             if from >= to { continue }
             let name = "clip:${clip.name}"
-            let gain = Libm.powf(10.0,p.field("clips").field(clip.name).f("gainDb").to_f32()/20.0)
+            let gain = engine_pow(10.0,p.field("clips").field(clip.name).f("gainDb").to_f32()/20.0)
             let layer = plan.clips[i].render(bank,from-clip.start,to-clip.start)?
             work.clips += to-from
             for j in 0..layer.frames() {

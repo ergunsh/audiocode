@@ -27,7 +27,7 @@ priv fn check_unit_value(name: str, value: f64) needs { Libm } fails { EngineErr
     let ok = match name {
         "hz" | "ms" | "beats" | "q" => value > 0.0,
         "norm" => value >= 0.0 && value <= 1.0,
-        "db-gain" => Libm.powf(10.0,value.to_f32()/20.0).is_finite(),
+        "db-gain" => engine_pow(10.0,value.to_f32()/20.0).is_finite(),
         "dbfs" => true,
         _ => false,
     }
