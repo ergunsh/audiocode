@@ -29,7 +29,7 @@ for (const path of paths) {
   const m = report.metadata;
   if (m.comparison === 'standalone') checkSamples(report);
   const fields = ['revision', 'node', 'arch', 'cpu', 'platform', 'parallelism', 'pairs',
-    'cpuList', 'cpuMax', 'sdk', 'bloodCpu', 'bloodThreads', 'rust', 'blood'];
+    'cpuList', 'cpuMax', 'sdk', 'bloodCpu', 'bloodThreads', 'bloodLtoRequested', 'bloodNoLto', 'rust', 'blood'];
   const key = JSON.stringify(fields.map(f => m[f]));
   const last = sets.at(-1);
   if (last?.key === key && m.suite !== 'package' && !last.reports.some(({metadata: other}) =>

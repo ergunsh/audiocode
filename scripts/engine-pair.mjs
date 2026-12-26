@@ -29,6 +29,16 @@ export function enginePair(directory, installed) {
   return { rust, blood };
 }
 
+// A matrix subprocess receives the parent's fresh snapshots on stdin.
+// Check both files again before running any probes or timed requests.
+export function checkEnginePair({rust, blood}) {
+  for (const {bin, sha256: expected} of [rust, blood]) {
+    assert.equal(sha256(readFileSync(bin)), expected, 'Native executable changed during the matrix');
+  }
+  assert.notEqual(rust.sha256, blood.sha256, 'Expected independent executables');
+  return {rust, blood};
+}
+
 export function verifyArtifacts(result, backend) {
   const manifest = JSON.parse(readFileSync(result.manifestPath, 'utf8'));
   assert.equal(Boolean(manifest.engineProfile.bloodToolchain), backend === 'blood', 'Unexpected renderer');

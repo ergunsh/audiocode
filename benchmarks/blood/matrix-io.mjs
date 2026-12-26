@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {overview} from './overview.mjs';
-import {checkPairing, checkSamples, matrixJobs} from './matrix-checks.mjs';
+import {checkMatrixWorkloads, checkPairing, checkSamples, matrixJobs} from './matrix-checks.mjs';
 
 export function readMatrix(dir, {run, log = () => {}} = {}) {
   const plan = JSON.parse(readFileSync(join(dir, 'plan.json')));
@@ -20,6 +20,7 @@ export function readMatrix(dir, {run, log = () => {}} = {}) {
     const bytes = readFileSync(result);
     const report = JSON.parse(bytes);
     for (const [option, value] of Object.entries(job)) assert.equal(report.metadata[option], value, id);
+    checkMatrixWorkloads(report);
     checkSamples(report);
     if (reports.length) checkPairing(reports[0], report);
     const production = reports.find(({metadata: m}) => !m.audit && m.suite === job.suite && m.sampleRate === job.sampleRate);

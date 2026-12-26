@@ -124,8 +124,13 @@ the benchmark code.
 | [`pipeline`](cases.mjs) | Spawn `audio-engine render` with canonical IR on disk through process exit | Tone, 24-branch routing, seeded noise, band-limited oscillators, automation, 12 filters, stereo convolution, preview, range with preroll, final export and chord voices. Preview and export also measure a cache hit. |
 | [`routing`](cases.mjs) | The same native boundary, isolating graph operations | The routing workload and chains of 24 nodes for summation, three multiply modes, gain and two pan laws. |
 
-The native matrix copies both executables after independent release builds.
-The Blood build uses `BLOOD_CPU=generic` by default. Keep `RUSTFLAGS` and
+The native matrix builds both release executables once per invocation,
+copies them to a private directory and checks their digests before each run.
+Resuming builds a new pair and requires the same digests as the completed runs.
+The Blood build uses `BLOOD_CPU=generic` by default. Linux releases request
+full LTO. Install matching Clang and LLD versions and check that `ld.lld`
+is on PATH. The compiler can omit LTO when the linker is unavailable.
+The raw settings record the requested mode. Keep `RUSTFLAGS` and
 `BLOOD_CPU` unset for portable builds. To study thread scaling, set
 `BLOOD_THREADS` explicitly and record the machine's CPU limits. The benchmark
 selects each binary by absolute path. Before timing, the runner renders a

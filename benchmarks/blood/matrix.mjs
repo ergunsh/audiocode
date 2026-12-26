@@ -32,11 +32,21 @@ if (!existing) {
 }
 if (!values.verify) assert(!existsSync(join(dir, 'matrix.json')), 'Matrix already complete');
 console.log('Matrix directory', dir);
+// Share one immutable pair for the duration of this invocation. In particular
+// a full LTO link can take longer than a short benchmark. Never execute a
+// binary from a previous report, even when resuming an interrupted matrix.
+const build = values.verify ? null : await import('../../scripts/engine-pair.mjs');
+await using scratch = values.verify ? null :
+  await (await import('../../verification/support/workspace.mjs')).scratchDirectory(join(base, 'engines-'));
+let engines;
 function run(id, job, output) {
   console.log(new Date().toISOString(), 'Starting', id);
+  const native = job.suite !== 'web';
+  if (native) engines ??= build.enginePair(scratch.path);
   execFileSync(process.execPath, ['benchmarks/blood/run.mjs', '--output', output, '--suite', job.suite,
-    '--rate', String(job.sampleRate), '--pairs', String(job.pairs), job.audit ? '--audit' : '--no-audit'],
-  {stdio: 'inherit'});
+    '--rate', String(job.sampleRate), '--pairs', String(job.pairs), job.audit ? '--audit' : '--no-audit',
+    ...(native ? ['--matrix-engines'] : [])],
+  native ? {input: JSON.stringify(engines), stdio: ['pipe', 'inherit', 'inherit']} : {stdio: 'inherit'});
 }
 const {reports, index, summary} = readMatrix(dir, {run: values.verify ? undefined : run, log: console.log});
 if (!values.verify) {

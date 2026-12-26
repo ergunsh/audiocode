@@ -201,6 +201,7 @@ test('A measured render must come from the selected build and match both stored 
 
 test('Loading saved matrices verifies every digest and keeps the single-CPU control independent', async () => {
   const {readMatrix} = await import('../benchmarks/blood/matrix-io.mjs');
+  const {matrixWorkloads, checkMatrixWorkloads} = await import('../benchmarks/blood/matrix-checks.mjs');
   const {comparisonDashboard} = await import('../benchmarks/blood/dashboard.mjs');
   const {workloadTotals} = await import('../benchmarks/blood/stats.mjs');
   const {scratchDirectory} = await import('./support/workspace.mjs');
@@ -219,13 +220,13 @@ test('Loading saved matrices verifies every digest and keeps the single-CPU cont
       const timing = ms => job.suite !== 'live' ? {elapsedMs: ms} : {
         elapsedMs: ms, packetTimesMs: Array(20).fill(1), packetMedianMs: 1, packetP95Ms: 1, packetTotalMs: 20,
       };
-      const cases = Array.from({length: 2}, (_, i) => {
+      const cases = matrixWorkloads[job.suite].map(name => {
         const samples = Array.from({length: job.pairs}, (_, n) => ({
           first: n % 2 ? 'rust' : 'blood', rust: timing(100), blood: timing(speed),
         }));
         const summary = Object.fromEntries(Object.keys(timing(1)).filter(k => k !== 'packetTimesMs')
           .map(k => [k, compare(samples, k)]));
-        return {name: id.split('-')[0] + i, signature: {frames: 1024}, samples, summary};
+        return {name, hit: name.endsWith('-hit'), signature: {frames: 1024}, samples, summary};
       });
       save(output, 'results', {metadata, cases, totals: workloadTotals(cases)});
     }});
@@ -235,11 +236,14 @@ test('Loading saved matrices verifies every digest and keeps the single-CPU cont
   }
   const main = capture(4, 80);
   const control = capture(1, 110);
-  assert.equal(main.summary.counts.lower, 4);
-  assert.equal(control.summary.counts.higher, 4);
+  assert.equal(main.summary.counts.lower, 18);
+  assert.equal(control.summary.counts.higher, 18);
+  const {metadata, cases} = main.reports[0];
+  assert.throws(() => checkMatrixWorkloads({metadata, cases: cases.slice(1)}), /Incomplete/);
+  assert.throws(() => checkMatrixWorkloads({metadata, cases: cases.map(c => ({...c, hit:false}))}), /cache state/);
   const page = comparisonDashboard([{label: 'Main', reports: main.reports}, {label: 'Control', reports: control.reports}]);
   assert.equal((page.match(/All production workloads/g) ?? []).length, 2);
-  assert.equal((page.match(/each of the 4 production workloads/g) ?? []).length, 2);
+  assert.equal((page.match(/each of the 18 production workloads/g) ?? []).length, 2);
   appendFileSync(join(scratch.path, '1', control.index[0].id, 'results.json'), '\n');
   assert.throws(() => readMatrix(join(scratch.path, '1')), /recorded digests/);
 });
@@ -305,4 +309,15 @@ test('The five native stages have separate simultaneous intervals for one cold 4
   assert.deepEqual(overview([{...profiled, cases:jobs.slice(1)}]).stages, []);
   profiled.metadata.sampleRate = 96000;
   assert.deepEqual(overview([profiled]).stages, []);
+});
+
+test('Every matrix subprocess verifies the original executable digests', async () => {
+  const {checkEnginePair, sha256} = await import('../scripts/engine-pair.mjs');
+  const {readFileSync} = await import('node:fs');
+  const stub = bin => ({bin, sha256: sha256(readFileSync(bin))});
+  const rust = stub('scripts/engine.mjs');
+  const blood = stub('scripts/engine-pair.mjs');
+  assert.deepEqual(checkEnginePair({rust, blood}), {rust, blood});
+  assert.throws(() => checkEnginePair({rust, blood: {...blood, bin:rust.bin}}), /changed/);
+  assert.throws(() => checkEnginePair({rust, blood:rust}), /independent/);
 });

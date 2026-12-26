@@ -6,7 +6,7 @@ import {join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {hash} from '../../scripts/production-capture.mjs';
 import {scratchDirectory} from '../../verification/support/workspace.mjs';
-import {enginePair, sha256} from '../../scripts/engine-pair.mjs';
+import {enginePair, checkEnginePair, sha256} from '../../scripts/engine-pair.mjs';
 import {bloodNativeOptions} from '../../scripts/blood-native.mjs';
 import {projectFiles, copyProject, projects, liveProjects, cliRequest} from './projects.mjs';
 import {checkRender, compare, workloadTotals} from './stats.mjs';
@@ -16,6 +16,7 @@ import {markdown} from './report.mjs';
 import {dashboard} from './dashboard.mjs';
 
 const {values} = parseArgs({allowNegative: true, options: {
+  'matrix-engines': {type: 'boolean'},
   suite: {type: 'string', default: 'e2e'}, case: {type: 'string'}, audit: {type: 'boolean'},
   archive: {type: 'string'}, output: {type: 'string'}, pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
 }});
@@ -32,6 +33,7 @@ assert(Object.hasOwn(entries, suite), 'Use --suite with one of ' + Object.keys(e
 const audit = values.audit ?? (suite === 'pipeline' || suite === 'routing');
 assert(!audit || !['web', 'companion'].includes(suite), 'Use production timings for the browser suites');
 const packaged = suite === 'package';
+if (values['matrix-engines']) assert(values.output && !packaged && suite !== 'web');
 assert.equal(packaged, Boolean(values.archive), 'Use --suite package with --archive path/to/audiocode.tgz');
 if (packaged) assert(!audit && !values.case && values.rate === '48000', 'Package tests run the full production workflow at 48 kHz');
 const pairs = Number(values.pairs);
@@ -95,7 +97,7 @@ async function nativeBench() {
   // Loading the native case builders pulls in the checkout's dist/. Keep
   // the archive workflow independent of any previous local SDK build.
   const {cases, routingCases} = await import('./cases.mjs');
-  const engines = enginePair(scratch.path);
+  const engines = values['matrix-engines'] ? checkEnginePair(JSON.parse(readFileSync(0, 'utf8'))) : enginePair(scratch.path);
   const {rust, blood} = engines;
   metadata.rust = rust.sha256;
   metadata.blood = blood.sha256;

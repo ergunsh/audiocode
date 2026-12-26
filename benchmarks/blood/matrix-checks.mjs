@@ -3,6 +3,27 @@
 import assert from 'node:assert/strict';
 import {compare, workloadTotals} from './stats.mjs';
 
+// Keep the planned endpoints independent of the case builders, which need
+// the compiled SDK. A valid single-case report is not a complete matrix job.
+export const matrixWorkloads = {
+  e2e: ['cli-tone', 'tune', 'tune-hit', 'tune-range', 'routing-export', 'routing-export-hit',
+    'routing-analysis', 'routing-analysis-hit', 'effect-automation', 'nonlinear', 'stretch-pitch',
+    'stretch-pitch-hit', 'glasshouse', 'double-take'],
+  live: ['live-tune', 'live-routing', 'live-glasshouse', 'live-double-take'],
+  pipeline: ['tone', 'routing', 'noise', 'oscillators', 'automation', 'filters', 'convolution',
+    'preview', 'preview-hit', 'range', 'export', 'export-hit', 'voices'],
+  routing: ['routing', 'mix', 'multiply', 'multiply-scalar', 'multiply-control', 'gain', 'pan-linear', 'pan-equal-power'],
+  web: ['v0-tone', 'v0.2-beat', 'v0.2-tune', 'v0.3-routing'],
+  companion: ['player-tune', 'player-routing', 'player-glasshouse', 'player-double-take'],
+};
+
+export function checkMatrixWorkloads({metadata, cases}) {
+  assert.equal(metadata.comparison, 'standalone');
+  const expected = matrixWorkloads[metadata.suite];
+  assert.deepEqual(cases.map(row => row.name).toSorted(), expected.toSorted(), 'Incomplete ' + metadata.suite + ' job');
+  for (const {name, hit} of cases) assert.equal(Boolean(hit), name.endsWith('-hit'), 'Wrong cache state for ' + name);
+}
+
 export function matrixJobs({pairs, rates, web}) {
   assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0);
   assert(Array.isArray(rates) && rates.length && new Set(rates).size === rates.length);
