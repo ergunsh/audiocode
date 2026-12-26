@@ -249,14 +249,25 @@ fn legacy_tone_fixture_pcm_and_encoding_hashes_do_not_regress() {
         "legacy-tone-regression",
     )
     .unwrap();
-    assert_eq!(
-        output.native_pcm_hash,
-        "sha256:f38c6d921ae23c310cea4cb5090654af768797749b14f9cc2180e2399c1057f1"
-    );
-    assert_eq!(
-        output.encoded_file_hash,
-        "sha256:0e078549b586eb3c6fff441f63fc915f140cf8469ccc7794ce476556a860fd0e"
-    );
+    // Native trigonometric rounding varies between libc implementations.
+    // Keep an exact pair for the Linux x86_64 glibc reference as well.
+    let (native, encoded) = if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        (
+            "sha256:35a14c623a3217a279beca258e3b84c3788c935fb6ba6ac41cdac47639c0fe24",
+            "sha256:b3f14a1375e7c3df6506ca81fd37bd0c79064608490a5d946289ea662a49c69a",
+        )
+    } else {
+        (
+            "sha256:f38c6d921ae23c310cea4cb5090654af768797749b14f9cc2180e2399c1057f1",
+            "sha256:0e078549b586eb3c6fff441f63fc915f140cf8469ccc7794ce476556a860fd0e",
+        )
+    };
+    assert_eq!(output.native_pcm_hash, native);
+    assert_eq!(output.encoded_file_hash, encoded);
 }
 
 #[test]
