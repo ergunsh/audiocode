@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <sys/resource.h>
 
 // Opt-in telemetry only. Match the process-wide units used by the Rust audit.
@@ -20,12 +21,16 @@ extern "C" int ac_process_usage(std::uint64_t *values, std::size_t count) noexce
     // ru_maxrss may still include the launcher's pre-exec address space.
     if (auto *file = std::fopen("/proc/self/status", "r")) {
         char line[256];
-        unsigned long long kb;
+        // Avoid the C23 scanf symbols on recent build hosts. The kernel
+        // supplies an unsigned decimal count of KiB in this field.
         while (std::fgets(line, sizeof(line), file)) {
-            if (std::sscanf(line, "VmHWM: %llu kB", &kb) == 1) {
-                values[1] = kb * 1024ULL;
-                break;
-            }
+            if (std::strncmp(line, "VmHWM:", 6) != 0) continue;
+            const char *p = line + 6;
+            while (*p == ' ' || *p == '\t') ++p;
+            std::uint64_t kb = 0;
+            while (*p >= '0' && *p <= '9') kb = kb * 10 + (*p++ - '0');
+            if (kb && std::strncmp(p, " kB", 3) == 0) values[1] = kb * 1024ULL;
+            break;
         }
         std::fclose(file);
     }
