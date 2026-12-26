@@ -38,16 +38,16 @@ priv fn musical_clock(v: J) -> MusicalClock fails { EngineError } {
     let clock = MusicalClock {}
     let tempos = v.field("tempoMap").field("points")
     let meters = v.field("meterMap").field("points")
-    if tempos.len() < 1 || tempos.len() > 4096 { fail error("INVALID_TEMPO_MAP", "expected 1 to 4096 tempo points") }
-    if meters.len() < 1 || meters.len() > 4096 { fail error("INVALID_METER_MAP", "expected 1 to 4096 meter points") }
+    if !v.field("tempoMap").object() || v.field("tempoMap").len() != 1 || !tempos.array() || tempos.len() < 1 || tempos.len() > 4096 { fail error("INVALID_TEMPO_MAP", "expected 1 to 4096 tempo points") }
+    if !v.field("meterMap").object() || v.field("meterMap").len() != 1 || !meters.array() || meters.len() < 1 || meters.len() > 4096 { fail error("INVALID_METER_MAP", "expected 1 to 4096 meter points") }
     let previous = -1.0
     for p in tempos.items() {
         let at = p.f("atBeats")
         let bpm = p.f("bpm")
-        if p.s("curve") != "step" || !p.field("atBeats").number() || at <= previous || (previous < 0.0 && at != 0.0) {
+        if !p.object() || p.len() != 3 || p.field("bpm").missing() || p.s("curve") != "step" || !p.field("atBeats").number() || at <= previous || (previous < 0.0 && at != 0.0) {
             fail error("INVALID_TEMPO_MAP", "expected increasing step tempos starting at beat zero")
         }
-        if p.field("bpm").s("unit") != "bpm" || bpm <= 0.0 {
+        if p.field("bpm").len() != 2 || !p.field("bpm").field("value").number() || p.field("bpm").s("unit") != "bpm" || bpm <= 0.0 {
             fail error("INVALID_TEMPO", "tempo requires positive BPM")
         }
         let beat = decimal_time(p.field("atBeats"))?
@@ -64,7 +64,7 @@ priv fn musical_clock(v: J) -> MusicalClock fails { EngineError } {
         let at = p.f("atBeats")
         let top = p.field("numerator").uint()
         let bottom = p.field("denominator").uint()
-        if !p.field("atBeats").number() || at <= previous || (previous < 0.0 && at != 0.0)
+        if !p.object() || p.len() != 3 || !p.field("atBeats").number() || at <= previous || (previous < 0.0 && at != 0.0)
             || top == 0 || top > 4294967295 || (bottom != 2 && bottom != 4 && bottom != 8 && bottom != 16) {
             fail error("INVALID_METER_MAP", "invalid meter point")
         }

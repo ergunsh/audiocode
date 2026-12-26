@@ -161,6 +161,8 @@ priv fn validate_node(project: J, node: J, voice: bool) needs { Libm } fails { E
     expect_fields(node,["id","inputs","type","parameters","explicitId","randomStreamId","purity","structuralHash"],"INVALID_IR")?
     let kind = node.s("type")
     let p = node.field("parameters")
+    check(!p.missing(),"missing node parameters")?
+    if voice && !p.object() { fail error("UNKNOWN_PARAM","expected voice graph parameters") }
     let seeded = validate_bindings(project,p,voice)?
     let purity = node.s("purity")
     check((purity == "pure" && !seeded) || (purity == "seeded" && node.field("randomStreamId").string()),"invalid node purity")?

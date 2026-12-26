@@ -16,7 +16,7 @@ priv fn tagged(v: J, expected: str) -> f64 fails { EngineError } {
         return v.num()
     }
     require_unit(v.s("unit"),expected)?
-    if v.len() != 2 || !finite(v.field("value")) { fail bad_value("invalid $expected value") }
+    if !finite(v.field("value")) { fail bad_value("invalid $expected value") }
     v.value()
 }
 
@@ -26,7 +26,7 @@ priv fn require_control(ok: bool, message: str) fails { EngineError } {
 
 priv fn control_form(c: J, names: [str], inputs: u64) fails { EngineError } {
     let params = c.field("parameters")
-    require_control(c.field("inputs").array() && c.field("inputs").len() == inputs && params.object(),
+    require_control(c.field("inputs").len() == inputs && params.object(),
         "invalid inputs for ${c.s("type")}")?
     expect_fields(params,names,"UNKNOWN_PARAM")?
 }
@@ -144,6 +144,7 @@ priv fn control_shape(c: J) -> bool needs { Libm } fails { EngineError } {
     match kind {
         "constant" => {
             control_form(c,["value"],0)?
+            require_control(!p.field("value").missing(),"missing constant value")?
             let _ = tagged(p.field("value"),u)?
         },
         "curve" | "pattern-curve" => control_curve(c,kind == "pattern-curve")?,
@@ -153,6 +154,7 @@ priv fn control_shape(c: J) -> bool needs { Libm } fails { EngineError } {
             }
             if kind == "adsr" {
                 control_form(c,["attack","decay","sustain","release","curve"],0)?
+                require_control(p.len() == 5,"incomplete ADSR envelope")?
                 for key in ["attack","decay","release"] {
                     require_control(tagged(p.field(key),"ms")? >= 0.0,"negative envelope time")?
                 }
@@ -165,6 +167,7 @@ priv fn control_shape(c: J) -> bool needs { Libm } fails { EngineError } {
                 require_control(tagged(p.field("time"),"ms")? >= 0.0,"negative decay time")?
             } else if kind == "rel-parameter" {
                 control_form(c,["name","default"],0)?
+                require_control(p.field("name").string(),"missing parameter name")?
                 public_id(p.s("name"))?
                 let _ = tagged(p.field("default"),u)?
             } else { control_form(c,[],0)? }
@@ -178,6 +181,7 @@ priv fn control_shape(c: J) -> bool needs { Libm } fails { EngineError } {
             } else {
                 control_form(c,["offset"],1)?
                 let offset = p.field("offset")
+                require_control(!offset.missing(),"missing transpose offset")?
                 let unit = offset.s("unit")
                 if unit != "octaves" && unit != "cents" && unit != "semitones" {
                     fail error("UNIT_MISMATCH","invalid pitch interval")
@@ -220,6 +224,9 @@ priv fn control_shape(c: J) -> bool needs { Libm } fails { EngineError } {
 
 priv fn validate_control(p: J, c: J, voice: bool, depth: u64) -> bool needs { Libm } fails { EngineError } {
     if depth > 64 { fail limit("control nesting exceeds 64") }
+    require_control(c.object() && c.field("type").string() && c.field("unit").string() &&
+        c.field("scope").string() && c.field("structuralHash").string() && c.field("parameters").object() &&
+        (c.field("inputs").missing() || c.field("inputs").array()),"malformed control fields")?
     expect_fields(c,["type","unit","scope","parameters","inputs","structuralHash"],"INVALID_CONTROL")?
     let scope = c.s("scope")
     if scope != "voice" && scope != "project" { fail error("INVALID_CONTROL_SCOPE","unknown control scope") }
@@ -237,6 +244,7 @@ priv fn validate_control(p: J, c: J, voice: bool, depth: u64) -> bool needs { Li
     let hashes: Vec<str> = []
     let seeded = false
     for input in c.field("inputs").items() {
+        require_control(input.field("scope").string(),"malformed child control")?
         if input.s("scope") != scope { fail error("INVALID_CONTROL_SCOPE","child scope differs") }
         if validate_control(p,input,voice,depth+1)? { seeded = true }
         hashes.push(quote(input.s("structuralHash")))

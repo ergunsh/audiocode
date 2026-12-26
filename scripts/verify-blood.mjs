@@ -6,7 +6,7 @@ import { globSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, 
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scratchDirectory } from '../verification/support/workspace.mjs';
-import { verifyErrors } from './verify-blood-errors.mjs';
+import { verifyErrors, verifyWireRecords } from './verify-blood-errors.mjs';
 import { livePackets } from './verify-live-packets.mjs';
 import { renderReference } from './render-reference.mjs';
 import { enginePair, engineSnapshot, sha256, verifyArtifacts } from './engine-pair.mjs';
@@ -122,7 +122,8 @@ function companionPages(name, ir, path, projectHash) {
 }
 
 const rejectedProjects = verifyErrors(invoke, scratch.path, sides);
-const totals = { rejectedProjects, editorPages: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
+const wireRecords = full ? verifyWireRecords(invoke, scratch.path, reference, fixturePaths) : undefined;
+const totals = { rejectedProjects, wireRecords, editorPages: 0, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
 for (const path of fixturePaths) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];

@@ -1,8 +1,9 @@
 namespace audiocode
 
 priv fn beat_coordinate(v: J) -> Fraction fails { EngineError } {
+    check(v.object() && v.len() == 2,"expected a beat coordinate")?
     let result = exact_beat(v)?
-    check(v.object() && v.len() == 2 && v.s("numerator") == "${result.n}" &&
+    check(v.s("numerator") == "${result.n}" &&
         v.s("denominator") == "${result.d}","expected a reduced beat coordinate")?
     result
 }
@@ -17,6 +18,7 @@ priv fn validate_parameter_values(values: J, instrument: J) fails { EngineError 
     check(values.object(),"expected parameter bindings")?
     for name in values.keys() {
         let declaration = instrument.field("parameters").at(parameter_index(instrument,name)?)
+        if values.field(name).empty() { fail error("UNIT_MISMATCH","missing parameter value for $name") }
         let n = tagged(values.field(name),declaration.s("unit"))?
         if (!declaration.field("min").empty() && n < declaration.f("min")) ||
             (!declaration.field("max").empty() && n > declaration.f("max")) {
@@ -44,13 +46,17 @@ priv fn parameter_reads(v: J, instrument: J, mut read: Set<str>) fails { EngineE
 
 priv fn validate_instrument(p: J, id: str, instrument: J) fails { EngineError } {
     expect_fields(instrument,["id","graph","root","maxVoices","steal","chokeGroup","randomStreamId","articulations","parameters","variants"],"INVALID_IR")?
+    string_fields(instrument,["id","graph","root","steal"])?
+    check(unsigned_field(instrument.field("maxVoices")) && optional_string(instrument.field("chokeGroup")) &&
+        optional_string(instrument.field("randomStreamId")) && strings(instrument.field("articulations")) &&
+        instrument.field("parameters").array() && instrument.field("variants").array(),"invalid instrument fields")?
     public_id(id)?
-    public_id(instrument.s("graph"))?
     for key in ["randomStreamId","chokeGroup"] {
         if !instrument.field(key).empty() { public_id(instrument.s(key))? }
     }
     let g = p.field("dspGraphs").field(instrument.s("graph"))
     check(instrument.s("id") == id && g.object() && g.s("root") == instrument.s("root"),"instrument graph or ID mismatch")?
+    public_id(instrument.s("graph"))?
     let gate = g.field("nodes").field(g.s("root"))
     if gate.s("type") != "voice-gate" { fail voice_error("instrument graph requires a gate at its root") }
     let voices = instrument.field("maxVoices").uint()
@@ -72,10 +78,12 @@ priv fn validate_instrument(p: J, id: str, instrument: J) fails { EngineError } 
     let names: Set<str> = Set.new()
     for entry in instrument.field("parameters").items() {
         expect_fields(entry,["name","path","unit","min","max","default"],"INVALID_IR")?
+        string_fields(entry,["name","path"])?
+        check(optional_string(entry.field("unit")) && !entry.field("default").missing(),"invalid parameter fields")?
         let name = entry.s("name")
         let unit = entry.s("unit")
         public_id(name)?
-        if entry.s("path") != "parameters.$name" || !names.insert(name.clone()) || unit == "" || entry.field("default").empty() {
+        if entry.s("path") != "parameters.$name" || !names.insert(name.clone()) || entry.field("unit").empty() || entry.field("default").empty() {
             fail instrument_error("invalid parameter declaration: $name")
         }
         public_id(unit)?
@@ -87,9 +95,12 @@ priv fn validate_instrument(p: J, id: str, instrument: J) fails { EngineError } 
     }
     let variants: Set<str> = Set.new()
     for variant in instrument.field("variants").items() {
+        expect_fields(variant,["name","parameters"],"INVALID_IR")?
+        check(variant.field("name").string(),"invalid variant name")?
         let name = variant.s("name")
         public_id(name)?
         let controls = variant.field("parameters")
+        binding_fields(controls)?
         if !variants.insert(name.clone()) || controls.s("kind") != "parameter-binding-v1" ||
             !controls.field("variant").empty() || controls.field("values").len() != names.len() {
             fail instrument_error("invalid variant: $name")
@@ -103,9 +114,15 @@ priv fn validate_instrument(p: J, id: str, instrument: J) fails { EngineError } 
     if read.len() != names.len() { fail error("INVALID_PARAMETER","instrument declares an unused parameter") }
 }
 
+priv fn binding_fields(v: J) fails { EngineError } {
+    expect_fields(v,["kind","variant","values"],"INVALID_IR")?
+    check(v.field("kind").string() && optional_string(v.field("variant")) && v.field("values").object(),
+        "invalid event or variant bindings")?
+}
+
 priv fn note_parameters(v: J, instrument: J) fails { EngineError } {
     if v.empty() { return }
-    expect_fields(v,["kind","variant","values"],"INVALID_IR")?
+    binding_fields(v)?
     check(v.s("kind") == "parameter-binding-v1" && (!v.field("variant").empty() || v.field("values").len() > 0),
         "invalid parameter binding")?
     if !v.field("variant").empty() {
@@ -123,6 +140,9 @@ pub struct PatternExtent { end: Fraction, release: f64 }
 priv fn validate_pattern(p: J, id: str, pattern: J) -> PatternExtent needs { Libm } fails { EngineError } {
     expect_fields(pattern,["id","events","kind","instrument"],"INVALID_IR")?
     public_id(id)?
+    string_fields(pattern,["id","instrument","kind"])?
+    public_id(pattern.s("id"))?
+    public_id(pattern.s("instrument"))?
     let pitched = pattern.s("kind") == "note-pattern"
     let inst = p.field("instruments").field(pattern.s("instrument"))
     let events = pattern.field("events")
@@ -146,6 +166,9 @@ priv fn validate_pattern(p: J, id: str, pattern: J) -> PatternExtent needs { Lib
     let end = whole(0)
     for event in events.items() {
         expect_fields(event,["id","occurrenceIndex","velocity","gate","pitch","onset","duration","parameters","articulation","sampleIndex"],"INVALID_IR")?
+        check(event.field("id").string() && event.field("velocity").number() && event.field("gate").number() &&
+            optional_string(event.field("articulation")) && (event.field("sampleIndex").empty() ||
+            unsigned_field(event.field("sampleIndex"))),"invalid event fields")?
         let occurrence = event.field("occurrenceIndex")
         if !occurrence.number() || !(occurrence.node.as_u64() is .Some(_)) ||
             occurrence.uint() >= events.len() || !occurrences.insert(occurrence.uint()) {
@@ -155,12 +178,14 @@ priv fn validate_pattern(p: J, id: str, pattern: J) -> PatternExtent needs { Lib
         public_id(name)?
         let pitch = event.field("pitch")
         let semitone = pitch.field("midi")
+        check(pitch.object() && pitch.len() == 2 && semitone.number() && semitone.node.as_i64() is .Some(_) &&
+            semitone.int() >= -32768 && semitone.int() <= 32767 && pitch.field("frequencyHz").number(),"invalid pitch fields")?
         let midi = semitone.uint()
         let hz = pitch.f("frequencyHz").to_f32()
         let velocity = event.f("velocity").to_f32()
         let duration = beat_coordinate(event.field("duration"))?
         let onset = beat_coordinate(event.field("onset"))?
-        if !ids.insert(name) || pitch.len() != 2 || !semitone.number() || !(semitone.node.as_u64() is .Some(_)) ||
+        if !ids.insert(name) || semitone.int() < 0 ||
             midi > 127 || !finite(pitch.field("frequencyHz")) || !hz.is_finite() || hz <= 0.0 ||
             !finite(event.field("velocity")) || velocity < 0.0 || velocity > 1.0 || !finite(event.field("gate")) ||
             event.f("gate") < 0.0 || event.f("gate") > 1.0 || duration.n == 0 ||

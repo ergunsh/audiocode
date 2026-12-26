@@ -112,7 +112,9 @@ priv fn resolve_asset(a: J, hash: str, mut cache: Cache) -> Pcm needs { std.sys.
 
 priv fn load_asset(a: J, mut cache: Cache) -> Pcm needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
     if !a.object() { fail error("MISSING_SAMPLE","missing locked asset") }
-    check(valid_hash(a.s("pcmHash")) && valid_hash(a.s("sourceHash")), "invalid asset hash")?
+    // sourceHash is import provenance. Different source files can resolve to
+    // the same verified PCM object. Only the PCM digest enters a filename.
+    check(valid_hash(a.s("pcmHash")), "invalid asset hash")?
     let hash = asset_hash(a)
     if cache.readonly { return resolve_asset(a,hash,mut cache)? }
     let locks = "${cache.dir}/locks"

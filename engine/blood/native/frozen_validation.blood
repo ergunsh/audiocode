@@ -95,6 +95,7 @@ priv fn frozen_instrument_fields(p: J, record: J, g: J, mut fields: Vec<(str,str
 }
 
 priv fn validate_frozen(p: J, id: str, record: J) fails { EngineError } {
+    check(record.field("tailMs").number() && record.field("durationMs").number(),"invalid frozen duration fields")?
     let hash = record.s("structuralHash")
     let short = std.text.strip_prefix(id,"materialization-") ?? ""
     check(record.len() == 12 && record.s("id") == id && valid_hash(hash) && short.len() == 24 && hex_hash(hash).starts_with(short),

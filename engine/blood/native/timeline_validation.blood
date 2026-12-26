@@ -62,6 +62,7 @@ priv fn arrangement_extent(p: J, patterns: Map<str,PatternExtent>, clock: Musica
     for id in p.field("sections").keys() {
         let section = p.field("sections").field(id)
         expect_fields(section,["id","lengthBeats","sources","clips","transitionIn","transitionOut"],"INVALID_IR")?
+        check(strings(section.field("clips")) && section.field("sources").array(),"invalid section sources")?
         let length = beat_coordinate(section.field("lengthBeats"))?
         check(section.s("id") == id && length.n > 0,"section ID or length mismatch")?
         let prior = ""
@@ -101,6 +102,7 @@ priv fn validate_timeline(p: J, clock: MusicalClock) needs { Libm } fails { Engi
     let kind = source_kind(p)
     let main = p.field("standalone")
     expect_fields(main,["sourceKind","durationSeconds","materialization","playable","arrangement"],"INVALID_IR")?
+    check(main.field("durationSeconds").empty() || main.field("durationSeconds").number(),"invalid standalone duration")?
     check(kind == "materialization" || main.field("materialization").empty(),"unexpected root materialization")?
     check(kind == "arrangement" || (p.field("clips").len() == 0 && main.field("arrangement").empty()),"unexpected arrangement")?
     check(kind == "playable" || main.field("playable").empty(),"unexpected playable metadata")?

@@ -30,6 +30,21 @@ priv fn expect_fields(v: J, names: [str], code: str) fails { EngineError } {
     }
 }
 
+// Check the wire record before looking at domain constraints. An absent
+// property, a null value and an empty collection have distinct meanings.
+priv fn string_fields(v: J, names: [str]) fails { EngineError } {
+    for name in names {
+        if !v.field(name).string() { fail invalid("expected string field $name") }
+    }
+}
+priv fn optional_string(v: J) -> bool { v.empty() || v.string() }
+priv fn unsigned_field(v: J) -> bool { v.number() && v.node.as_u64() is .Some(_) }
+priv fn strings(v: J) -> bool {
+    if !v.array() { return false }
+    for item in v.items() { if !item.string() { return false } }
+    true
+}
+
 priv fn public_id(name: str) fails { EngineError } {
     let bytes: [u8] = name
     if bytes.len() == 0 || bytes.len() > 128 { fail error("INVALID_ID", "invalid public ID") }
@@ -45,7 +60,13 @@ priv fn validate_profile(p: J) fails { EngineError } {
     let v = p.field("engineProfile")
     expect_fields(v,["engineVersion","compilerVersion","resamplerVersion","canonicalizerVersion","defaultRegistryVersion",
         "sampleFormat","nativeChannelLayout","defaultBlockSize","dspPrimitiveVersions","controlVersions"],"INVALID_IR")?
+    string_fields(v,["engineVersion","compilerVersion","canonicalizerVersion","defaultRegistryVersion","sampleFormat","nativeChannelLayout"])?
     let controls = v.field("controlVersions")
+    let dsp = v.field("dspPrimitiveVersions")
+    check(unsigned_field(v.field("defaultBlockSize")) && optional_string(v.field("resamplerVersion")) && dsp.object() &&
+          (controls.missing() || controls.object()),"invalid engine profile fields")?
+    string_fields(dsp,dsp.keys())?
+    string_fields(controls,controls.keys())?
     if v.s("engineVersion") != "0.1.0" || v.s("compilerVersion") != "0.1.6"
         || v.s("resamplerVersion") != "kaiser-sinc-radius64-beta12-v1"
         || v.s("canonicalizerVersion") != "1" || v.s("defaultRegistryVersion") != "3"
@@ -165,6 +186,8 @@ priv fn validate_graph(p: J, g: J) needs { Libm } fails { EngineError } {
     expect_fields(g,["id","root","nodes","aliases"],"INVALID_IR")?
     let declared: Set<str> = Set.new()
     let aliases = g.field("aliases")
+    check(aliases.missing() || aliases.object(),"invalid graph aliases")?
+    string_fields(aliases,aliases.keys())?
     let voice = g.field("nodes").field(g.s("root")).s("type") == "voice-gate"
     let order = plan(g, g.s("root"))?
     let nodes = g.field("nodes")
@@ -172,10 +195,14 @@ priv fn validate_graph(p: J, g: J) needs { Libm } fails { EngineError } {
     let hashes: Vec<str> = []
     for slot in order {
         let node = nodes.field(slot.id)
+        // Voice binding happens before the enclosing graph digest. Report
+        // a malformed control at the point where it actually fails.
+        if voice { validate_node(p,node,true)? }
         let hash = node_digest(p,node,slot,hashes,false)?
         check(hash == node.s("structuralHash"), "structural hash mismatch for ${slot.id}")?
         hashes.push(hash)
-        validate_node(p,node,voice)?
+        if !voice { validate_node(p,node,false)? }
+        check(optional_string(node.field("explicitId")) && optional_string(node.field("randomStreamId")),"invalid node identity")?
         if !node.field("explicitId").empty() {
             let name = node.s("explicitId")
             public_id(name)?
@@ -190,30 +217,40 @@ priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
     expect_fields(p, ["schemaVersion","engineProfile","assets","materializations","dspGraphs",
         "instruments","patterns","sections","clips","arrangements","effects","tempoMap",
         "meterMap","buses","masters","roots","aliases","standalone"], "INVALID_IR")?
+    check(p.field("schemaVersion").string() && !p.field("tempoMap").missing() && !p.field("meterMap").missing(),
+        "missing schema version or musical clock")?
     if p.s("schemaVersion") != "2.28" {
         fail error("UNSUPPORTED_SCHEMA_VERSION", "engine requires schema 2.28")
     }
     let clock = musical_clock(p)?
-    validate_profile(p)?
     expect_fields(p.field("roots"),["arrangement","master"],"INVALID_IR")?
     for key in ["assets","materializations","dspGraphs","instruments","patterns","sections","clips","arrangements",
                 "effects","masters","buses","aliases"] {
         let v = p.field(key)
         check(v.missing() || v.object(),"expected object: $key")?
+        if key == "aliases" { string_fields(v,v.keys())? }
+        else { for id in v.keys() { check(v.field(id).object(),"invalid record in $key: $id")? } }
     }
+    check(p.field("dspGraphs").object(),"missing graph inventory")?
+    validate_profile(p)?
+    string_fields(p.field("roots"),["master","arrangement"])?
     for key in p.field("assets").keys() {
         let asset = p.field("assets").field(key)
         logical_name(key)?
         expect_fields(asset,["logicalName","pcmHash","sourceHash","frames","sampleRate","channels"],"INVALID_IR")?
+        string_fields(asset,["logicalName","pcmHash","sourceHash"])?
+        check(unsigned_field(asset.field("sampleRate")) && unsigned_field(asset.field("frames")) &&
+            unsigned_field(asset.field("channels")) && asset.field("sampleRate").uint() <= 4294967295,"invalid WAV metadata")?
         let rate = asset.field("sampleRate").uint()
         let channels = asset.field("channels").uint()
-        if asset.s("logicalName") != key || !valid_hash(asset.s("pcmHash")) || !valid_hash(asset.s("sourceHash")) ||
+        if asset.s("logicalName") != key || !valid_hash(asset.s("pcmHash")) ||
             rate == 0 || rate > 4294967295 || asset.field("frames").uint() == 0 || (channels != 1 && channels != 2) {
-            fail error("INVALID_SAMPLE","invalid asset metadata for $key")
+            fail invalid("invalid asset metadata for $key")
         }
     }
     validate_effects(p)?
-    check(p.field("masters").len() == 1 && p.field("masters").field(master_id(p)).s("id") == master_id(p), "missing master root")?
+    let master = p.field("masters").field(master_id(p))
+    check(master.object() && p.field("masters").len() == 1 && master.s("id") == master_id(p),"missing master root")?
     public_id(master_id(p))?
     check(!p.field("buses").field(main_bus_id(p)).missing(), "master input bus is missing")?
     check(source_kind(p) == "arrangement" || p.field("buses").len() == 1, "expected one standalone bus")?

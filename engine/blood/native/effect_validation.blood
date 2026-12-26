@@ -3,6 +3,9 @@ namespace audiocode
 priv fn valid_gain(db: f64) -> bool needs { Libm } { Libm.powf(10.0,db.to_f32()/20.0).is_finite() }
 
 priv fn effect_parameter(v: J, unit: str) needs { Libm } fails { EngineError } {
+    if v.missing() { fail invalid("missing effect parameter") }
+    if !v.object() { fail bad_value("expected an effect value in $unit") }
+    check(v.len() > 0,"empty effect parameter")?
     let literal = 0.0
     if v.s("kind") == "control-v1" {
         let c = v.field("control")
@@ -25,6 +28,7 @@ priv fn check_nonnegative(v: J, unit: str) fails { EngineError } {
 
 priv fn check_effect_tail(v: J) fails { EngineError } {
     if v.empty() { return }
+    check(v.len() > 0,"empty effect tail")?
     let tail = tagged(v,"ms")?
     if tail <= 0.0 || tail > 3600000.0 { fail bad_value("effect tail must be positive and at most one hour") }
 }
@@ -46,6 +50,7 @@ priv fn check_delay_effect(p: J, fx: J) needs { Libm } fails { EngineError } {
             canonical(clock.field("meterMap")) != canonical(p.field("meterMap")) {
             fail error("INVALID_EFFECT","delay clock differs from enclosing project")
         }
+        require_control(clock.len() == 2,"invalid delay clock")?
     } else if u == "beats" && p.field("tempoMap").field("points").len() > 1 {
         fail error("INVALID_EFFECT","tempo-mapped delay requires a clock")
     }
@@ -67,6 +72,23 @@ priv fn check_band(band: J) needs { Libm } fails { EngineError } {
 }
 
 priv fn validate_effect(p: J, fx: J) needs { Libm } fails { EngineError } {
+    let kind = fx.s("type")
+    if kind == "compressor" {
+        string_fields(fx,["detector"])?
+        for key in ["attack","release","lookahead","knee","ratio"] { check(fx.field(key).object() && fx.field(key).len() > 0,"invalid compressor $key")? }
+    } else if kind == "delay" {
+        string_fields(fx,["stereo"])?
+        check(!fx.field("time").missing() && !fx.field("maxTail").missing(),"missing delay time or maxTail")?
+        for key in ["feedback","damping"] { check(fx.field(key).object() && fx.field(key).len() > 0,"invalid delay $key")? }
+    } else if kind == "limiter" {
+        for key in ["ceiling","release","lookahead"] { check(fx.field(key).object() && fx.field(key).len() > 0,"invalid limiter $key")? }
+    } else if kind == "reverb" {
+        check(!fx.field("maxTail").missing(),"missing reverb maxTail")?
+        for key in ["size","decay","damping","predelay"] { check(fx.field(key).object() && fx.field(key).len() > 0,"invalid reverb $key")? }
+    } else if kind == "distortion" { string_fields(fx,["kind"])? }
+    if (kind == "delay" || kind == "reverb") && !fx.field("maxTail").empty() {
+        check(fx.field("maxTail").object(),"invalid effect tail")?
+    }
     let _ = validate_bindings(p,fx,false)?
     let ctx = Binding { rate:48000.0 }
     match fx.s("type") {
@@ -136,7 +158,7 @@ priv fn validate_effects(p: J) needs { Libm } fails { EngineError } {
         let items = p.field(collection)
         for id in items.keys() {
             let chain = items.field(id).field("chain")
-            check(chain.array() || chain.missing(),"expected an effect chain")?
+            check(chain.array(),"expected an effect chain")?
             for key in chain.items() {
                 let fx = effects.field(key.text())
                 check(key.string() && fx.object(),"missing effect")?

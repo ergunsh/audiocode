@@ -16,12 +16,14 @@ pub struct Layout { sections: Vec<Section> = [], clips: Vec<Clip> = [] }
 priv fn bad_transition(message: str) -> EngineError { error("INVALID_TRANSITION", message) }
 priv fn boundary(v: J) -> Boundary fails { EngineError } {
     if v.missing() { return Boundary {} }
+    check(v.object(),"expected a transition object")?
     let kind = v.s("kind")
     if kind == "cut" && v.len() == 1 { return Boundary { kind: .Cut } }
     let duration = v.field("duration")
     let unit = duration.s("unit")
-    if (kind != "overlap" && kind != "fade") || v.len() != 2 || duration.len() != 2 ||
-        (unit != "bars" && unit != "beats") || duration.value() <= 0.0 {
+    check((kind == "overlap" || kind == "fade") && v.len() == 2 && duration.object() && duration.len() == 2 &&
+        duration.field("unit").string() && !duration.field("value").missing(),"invalid section transition")?
+    if (unit != "bars" && unit != "beats") || duration.value() <= 0.0 {
         fail bad_transition("expected cut, fade or overlap with a positive musical duration")
     }
     Boundary { kind: if kind == "fade" { .Fade } else { .Overlap }, amount: decimal_time(duration.field("value"))?, bars: unit == "bars" }
@@ -41,8 +43,8 @@ pub fn Boundary.shift(b: Boundary, c: MusicalClock, at: Fraction, backward: bool
 priv fn place_clip(clip: J, instance: str, clock: MusicalClock, rate: u64, offset: Fraction, section_end: Fraction,
                    window: SectionWindow) -> Clip fails { EngineError } {
     check(clip.object(), "missing clip definition")?
-    let start = offset.add_time(exact_beat(clip.field("timelineStart"))?)?
-    let end = start.add_time(exact_beat(clip.field("timelineDuration"))?)?
+    let start = offset.add_time(beat_coordinate(clip.field("timelineStart"))?)?
+    let end = start.add_time(beat_coordinate(clip.field("timelineDuration"))?)?
     let cropped = if end.before(section_end) { end } else { section_end }
     let first = clock.frame(start, rate)?
     check(start.before(cropped), "invalid clip extent")?
