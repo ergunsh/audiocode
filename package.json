@@ -50,6 +50,7 @@
     "test:engine:blood": "node scripts/engine.mjs test --backend=blood",
     "test:standalone": "node verification/check-standalone.mjs",
     "test:parity": "tsc -p tsconfig.build.json && node scripts/verify-blood.mjs",
+    "test:parity:web": "tsc -p tsconfig.build.json && node scripts/verify-blood-web.mjs",
     "bench:blood": "npm run build:sdk && node benchmarks/blood/run.mjs",
     "bench:blood:matrix": "npm run build:sdk && node benchmarks/blood/matrix.mjs",
     "test:stretch": "node scripts/engine.mjs test-stretch",

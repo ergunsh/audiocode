@@ -19,7 +19,7 @@ The default is 20 measured pairs at 48 kHz, plus two warm-up pairs for each
 case. Choose an even number of pairs from 6 to 200. Lower counts are useful
 for a trial. Both browser suites need `agent-browser` and Chromium.
 The Web studio also needs the `wasm32-unknown-unknown` Rust target and
-`wasm-ld`.
+`wasm-ld`. Run `npm run test:parity:web` before measuring the studio.
 
 ```sh
 npm run bench:blood -- --case double-take --rate 96000 --pairs 6

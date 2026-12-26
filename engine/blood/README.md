@@ -76,8 +76,8 @@ source graph, matching the samples used during rendering.
   has an optional Blood input. It stages both binaries, tests the installed
   archive and retains host-specific reference checks. The
   [verification workflow](../../.github/workflows/verification.yml) also
-  accepts a Blood input for running both full suites and the parity gate on
-  Linux. Both workflows follow the SDK default. Neither publishes a package.
+  accepts a Blood input for running both full suites on Linux and saving
+  the native and WebAssembly references. Both workflows follow the SDK default. Neither publishes a package.
   Review the installed host results before release.
 
 ## What runs where
@@ -92,7 +92,7 @@ source graph, matching the samples used during rendering.
 | Analysis and artifacts | [Measurements](native/measure.blood), [taps](native/taps.blood), [queries](native/query.blood), [audition](native/audition.blood), [checkpoints](native/checkpoint.blood), [storage](native/storage.blood) |
 | Companion and live playback | [Metadata](native/metadata.blood), [waveforms](native/waveform.blood), [protocol](native/protocol.blood), [session](native/live_session.blood), [background preparation](native/preparation.blood), [revisions](native/revision.blood) |
 | User-defined Wasm effects | [Module validation](guest/module.blood), [bounded interpreter](guest/execute.blood), [register lowering](guest/registers.blood), [effect adapter](guest/processor.blood) |
-| Web studio | [Wasm exports](browser.blood), [worker platform](../../web/src/platform.ts), [build](../../web/runtime.mjs) |
+| Web studio | [Wasm exports](browser.blood), [browser DSP math](web_math.blood), [worker platform](../../web/src/platform.ts), [build](../../web/runtime.mjs) |
 
 The host links platform math, the shared [Signalsmith C++ adapter](../native/stretch/README.md)
 and a small [process usage probe](host/usage.cpp). Blood owns the renderer,
@@ -116,6 +116,7 @@ npm run check -- --blood
 npm run test:full
 npm run test:full -- --blood
 npm run test:parity -- --full
+npm run test:parity:web
 AUDIOCODE_BACKEND=blood npm run test:package
 AUDIOCODE_BACKEND=blood npm run test:dsp
 AUDIOCODE_BACKEND=blood npm run test:web
@@ -144,6 +145,13 @@ Glasshouse and Double Take effects with time-varying parameters. A
 percussion score checks decay on gated instruments and metallic noise
 inside a filtered, multi-source voice graph.
 
+The [Wasm gate](../../scripts/verify-blood-web.mjs) builds both engines
+and loads them through the studio adapter in Node. It compares raw f32
+master and stem digests, PCM24 WAVs, measurements, diagnostics and editor
+metadata for the same projects. A sample-dependent score must return the
+same unsupported-source code on both sides. The separate Chromium test
+exercises the isolated worker, UI and comparison to native output.
+
 Use the SDK's named tags for EQ bands and ducking sources. Both engines
 also decode integer variant indices for these two nested record types.
 The wire tests check them separately from strings containing digits.
@@ -155,17 +163,19 @@ for full CLI, playback, native and browser timings.
 
 1. **Keep a reference per host.** While both executables are available, run
    `npm run test:parity -- --record reference.json`. This runs the full gate
-   and writes a new file only after comparison succeeds. Archive it with
+   and writes a new file only after comparison succeeds. Also run
+   `npm run test:parity:web -- --record web-reference.json`. Archive both with
    the source revision, compiler versions, host information and benchmark
-   reports. Reuse it on a matching system library and CPU platform.
+   reports. Replay on a matching system library and CPU platform.
 2. **Rehearse without Rust.** Run
-   `npm run test:standalone -- --full --web --replay reference.json`. The
+   `npm run test:standalone -- --full --web-replay web-reference.json --replay reference.json`. The
    script builds a disposable checkout without Rust engine sources or
    prebuilt binaries. It blocks Cargo, rustc and rustup, builds and installs
    the opt-in package offline, changes only the disposable default, and
    repeats with no backend environment override. With `--full --web` it runs
-   the Chromium studio and Companion panel tests. Omit `--web` for
-   native-only environments. Omit `--replay` if you have no saved reference.
+   the Chromium studio and Companion panel tests. `--web-replay` implies `--web`.
+   Omit both web options in native-only environments. Omit the replay
+   options if you have no saved references.
 3. **Flip one setting.** Change `defaultBackend` in
    [engine-backend.ts](../../packages/sdk/src/engine-backend.ts) to `"blood"`.
    Rebuild the SDK, both native binaries and the web studio. The
@@ -182,5 +192,5 @@ for full CLI, playback, native and browser timings.
    their respective hosts.
    Retire the paired benchmark and comparison modes when a live reference is
    no longer required. Keep `npm run test:parity -- --replay reference.json`
-   and the regular suites. Retain the separate Rust guest authoring step
-   if users still build `.rs` effects.
+   and its web counterpart alongside the regular suites. Retain the
+   separate Rust guest authoring step if users still build `.rs` effects.

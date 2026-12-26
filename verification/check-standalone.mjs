@@ -12,16 +12,17 @@ import { scratchDirectory } from './support/workspace.mjs';
 await using scratch = await scratchDirectory(join(tmpdir(), 'audiocode-blood-'));
 const cwd = scratch.path;
 const at = name => join(cwd, name);
-const {values:{web = false, full = false, replay}} = parseArgs({options:{
-  web:{type:'boolean'}, full:{type:'boolean'}, replay:{type:'string'},
+const {values:{web:buildWeb = false, full = false, replay, 'web-replay':webReplay}} = parseArgs({options:{
+  web:{type:'boolean'}, full:{type:'boolean'}, replay:{type:'string'}, 'web-replay':{type:'string'},
 }});
+const web = buildWeb || Boolean(webReplay);
 const sources = [
   'LICENSE', 'README.md', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json',
   'packages', 'consumer', 'stock', 'scripts', 'examples', 'third-party',
   'engine/blood', 'engine/native', ...(web || full ? ['web'] : []),
   ...(full ? ['AGENTS.md', 'SECURITY.md', 'verification', 'benchmarks', 'skills', 'fixtures',
     'tests', 'tsconfig.tests.json'] : ['verification/support']),
-  ...(full || replay ? ['engine/tests/fixtures'] : []),
+  ...(full || replay || webReplay ? ['engine/tests/fixtures'] : []),
 ];
 for (const name of sources) {
   await cp(name, at(name), {recursive:true, filter: path =>
@@ -81,7 +82,8 @@ if (full) {
     run(process.execPath, ['scripts/verify-project-panel.mjs']);
   }
 }
+if (webReplay) run('npm', ['run', 'test:parity:web', '--', '--replay', resolve(webReplay)]);
 if (replay) run('npm', ['run', 'test:parity', '--', '--replay', resolve(replay)]);
 run('npm', ['run', 'check:package']);
 checkInstall();
-console.log(JSON.stringify({ok:true, web, full, replay:Boolean(replay), native:'blood', checked:['opt-in', 'default'], rustInvocations:0}));
+console.log(JSON.stringify({ok:true, web, full, replay:Boolean(replay), webReplay:Boolean(webReplay), native:'blood', checked:['opt-in', 'default'], rustInvocations:0}));
