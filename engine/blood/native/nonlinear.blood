@@ -156,12 +156,14 @@ priv fn half_band_pass(mut bank: HalfBand, input: [Pair], mut out: [Pair], mut d
         let y = std.simd.f64x4.load_slice(data,center+2*i+4)
         let a = if down { x } else { std.simd.f64x4.splat(0.0) }
         let b = if down { y } else { std.simd.f64x4.splat(0.0) }
+        let lo = first+2*i
+        let span = data[lo..lo+4*radius+6]
         for k in 0..radius {
             let w = std.simd.f64x4.splat(bank.weights[k])
-            let hi = last+2*i-2*k
-            let lo = first+2*i+2*k
-            a = a + w*(std.simd.f64x4.load_slice(data,hi)+std.simd.f64x4.load_slice(data,lo))
-            b = b + w*(std.simd.f64x4.load_slice(data,hi+4)+std.simd.f64x4.load_slice(data,lo+4))
+            let hi = 4*radius-2-2*k
+            let at = 2*k
+            a = a + w*(std.simd.f64x4.load_slice(span,hi)+std.simd.f64x4.load_slice(span,at))
+            b = b + w*(std.simd.f64x4.load_slice(span,hi+4)+std.simd.f64x4.load_slice(span,at+4))
         }
         let scale = std.simd.f64x4.splat(if down { 0.5 } else { 1.0 })
         let f = std.simd.f64x4.to_array(a*scale)
