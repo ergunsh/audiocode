@@ -169,11 +169,11 @@ and runs in a fresh browser session with the default playback policy.
   in the past, the interval begins at the observed audio clock. Uncovered
   intervals longer than one sample are reported separately. These measurements include observation
   overhead and exclude physical output latency.
-* Web renders must have matching metadata, deterministic hashes within
-  each backend and finite samples. The WAV and each planar output must be
-  within one PCM24 step maximum and 0.125 steps RMS across engines. Different
-  math implementations can change the last bit. Native gates require exact
-  output.
+* Each Web render must return matching project identity, editor data,
+  measurements, diagnostics, raw f32 master, stems and WAV bytes. The
+  harness checks the reported master digest against the returned samples
+  and records a SHA-256 digest for every stereo buffer on both sides.
+  These comparisons run after the timers stop.
 
 ## Read the numbers
 

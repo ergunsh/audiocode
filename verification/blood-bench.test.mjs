@@ -260,3 +260,24 @@ test('Companion onset follows the running audio clock, including late starts, sp
   assert(Math.abs(resumed.gapMs - 20) < 1e-8);
   assert.throws(() => playbackTiming([first], -1, 100, rate), /signal onset/);
 });
+
+test('The web matrix requires both engines to match raw master, signal and track evidence', async () => {
+  const {checkSamples} = await import('../benchmarks/blood/matrix-checks.mjs');
+  const digest = c => 'sha256:' + c.repeat(64);
+  const rust = {pcmHash:digest('a'), wavHash:digest('f'), planes:[
+    {name:'master', pcmHash:digest('a')}, {name:'track:kick', pcmHash:digest('b')}, {name:'signal', pcmHash:digest('c')},
+  ]};
+  const signature = {frames:480, tracks:['kick'], signal:true, rust, blood:structuredClone(rust)};
+  const samples = Array.from({length:6}, (_, i) => ({
+    first: i % 2 ? 'rust' : 'blood', rust:{elapsedMs:1}, blood:{elapsedMs:2},
+  }));
+  const cases = [{name:'score', signature, samples, summary:{elapsedMs:compare(samples, 'elapsedMs')}}];
+  const check = () => checkSamples({metadata:{suite:'web',pairs:6}, cases, totals:[]});
+  check();
+  signature.blood.planes[1].pcmHash = digest('0');
+  assert.throws(check, /Mismatched Wasm output/);
+  signature.blood = structuredClone(rust);
+  signature.blood.planes.pop();
+  rust.planes.pop();
+  assert.throws(check);
+});

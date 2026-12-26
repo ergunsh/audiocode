@@ -15,7 +15,7 @@ function views(reports) {
     context: m.suite === 'package' ? 'Installed SDK and CLI. Render and import three source WAVs, then export the 30-second Stillwater master.' :
       m.suite === 'companion' ? 'Companion Play click to signal onset on the Web Audio clock. The first two seconds of decoded PCM matched exactly.' :
       m.suite === 'live' ? 'SDK playback through first audio, 20 steady packets, a saved edit and a seek.' :
-      m.suite === 'web' ? 'Studio worker through returned audio and editor data. WAV and stems agree within one 24-bit step.' :
+      m.suite === 'web' ? 'Studio worker through returned audio and editor data. WAV, master and stem hashes match exactly.' :
         m.suite === 'e2e' ? 'Node startup through score loading, compilation, rendering, publication and CLI exit.' :
           'Native process from prepared IR on disk to exit. Includes process startup and cache maintenance.',
   }));

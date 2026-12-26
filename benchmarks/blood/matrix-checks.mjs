@@ -33,6 +33,16 @@ export function checkSamples({metadata, cases, totals}) {
   for (const row of cases) {
     const {samples} = row;
     assert.equal(samples.length, metadata.pairs, row.name);
+    if (metadata.suite === 'web') {
+      const {rust, blood, frames, tracks, signal} = row.signature;
+      assert(Number.isSafeInteger(frames) && frames > 0);
+      assert.deepEqual(blood, rust, 'Mismatched Wasm output for ' + row.name);
+      assert.match(rust.wavHash, /^sha256:[a-f0-9]{64}$/);
+      assert.deepEqual(rust.planes.map(p => p.name),
+        ['master', ...tracks.map(id => 'track:' + id), ...(signal ? ['signal'] : [])]);
+      for (const plane of rust.planes) assert.match(plane.pcmHash, /^sha256:[a-f0-9]{64}$/);
+      assert.equal(rust.planes[0].pcmHash, rust.pcmHash);
+    }
     for (const side of ['rust','blood']) {
       assert.equal(samples.filter(x => x.first === side).length, metadata.pairs / 2, 'Unbalanced ' + row.name);
       for (const pair of samples) {

@@ -147,13 +147,12 @@ function webMarkdown(m, cases, sums) {
     'Elapsed milliseconds from the studio renderScore call through a fresh sandbox, worker, TypeScript compilation, Wasm initialization and rendering to returned PCM, WAV and editor metadata. ' +
     'Runtime assets are already loaded. Browser navigation, UI drawing, Web Audio buffering and output checks are outside the timer.',
     [m.warmups + ' warm-up pairs', m.pairs + ' measured pairs', 'balanced AB/BA order'].join(' · ') + '. ' +
-    'WAV and PCM hashes must repeat within each backend. The two WebAssembly math libraries can round differently. ' +
-    'Project and timeline data must match. The WAV, master and each stem must stay within one 24-bit step maximum and 0.125 steps RMS. The table shows WAV errors. Per-plane errors are in results.json.',
+    'Both engines must return identical raw stereo, encoded WAVs, measurements and editor data. The per-stem hashes are in results.json.',
     ...sums,
-    table(['Score', 'Rust ms', 'Blood ms', 'Paired change [interval]', 'Max error', 'RMS error'],
+    table(['Score', 'Rust ms', 'Blood ms', 'Paired change [interval]', 'Frames', 'Stems'],
       cases.map(c => {
         const x = c.summary.elapsedMs;
-        return [c.name, number(x.rust), number(x.blood), delta(x), c.signature.max, c.signature.rms.toFixed(5)];
+        return [c.name, number(x.rust), number(x.blood), delta(x), c.signature.frames, c.signature.rust.planes.length - 1];
       })),
     'Each time is a median. Changes are medians of paired Blood / Rust ratios minus one. Brackets give pointwise intervals of at least 95% for the median assuming independent pairs. Lower or higher requires the whole interval to clear ±5%.',
   ].join('\n\n') + '\n';

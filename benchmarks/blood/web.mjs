@@ -30,58 +30,36 @@ async function measure(name, order) {
     output[side] = result;
   }
 
-  // Verify outputs after timing both sides. The native CLI gate is bitwise.
-  // Wasm uses the studio's PCM24 tolerance for different math libraries.
+  // Hash both sides only after the two timers stop. Include every raw
+  // f32 channel. A quiet stem error can disappear in the encoded master.
+  async function digest(bytes) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return 'sha256:' + Array.from(hash, x => x.toString(16).padStart(2, '0')).join('');
+  }
   const signature = {};
   for (const [side, result] of Object.entries(output)) {
-    const {wav, frames, sampleRate, projectHash, pcmHash, diagnostics, notes, grid, timeline, tracks} = result;
-    if (wav.length !== 44 + 6 * frames || wav[34] !== 24 || sampleRate !== 48000 || frames <= 0) {
-      throw Error('Expected non-empty 48 kHz stereo PCM24 output');
-    }
-    const audio = [result.master, ...Object.values(tracks)];
-    if (result.signal) audio.push(result.signal);
-    for (const channels of audio) {
-      if (channels.length !== 2 || channels.some(x => x.length !== frames || !x.every(Number.isFinite))) {
-        throw Error('Invalid planar audio');
+    const {master, wav, tracks, signal, ...metadata} = result;
+    const {frames, sampleRate} = metadata;
+    if (wav.length !== 44 + 6 * frames || wav[34] !== 24 || sampleRate !== 48000 || frames <= 0 ||
+        !wav.subarray(44).some(x => x !== 0)) throw Error('Expected non-silent 48 kHz stereo PCM24 output');
+    const names = Object.keys(tracks).sort();
+    const audio = [['master', master], ...names.map(id => ['track:' + id, tracks[id]])];
+    if (signal) audio.push(['signal', signal]);
+    const planes = [];
+    for (const [name, channels] of audio) {
+      if (channels.length !== 2 || channels.some(x =>
+        !(x instanceof Float32Array) || x.length !== frames || !x.every(Number.isFinite))) {
+        throw Error('Invalid planar audio for ' + name);
       }
+      const raw = new Float32Array(2 * frames);
+      raw.set(channels[0]);
+      raw.set(channels[1], frames);
+      planes.push({name, pcmHash:await digest(raw)});
     }
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', wav));
-    const wavHash = 'sha256:' + Array.from(digest, x => x.toString(16).padStart(2, '0')).join('');
-    signature[side] = {wavHash, pcmHash, projectHash, frames, sampleRate, diagnostics, notes, grid, timeline,
-      tracks: Object.keys(tracks).sort(), signal: Boolean(result.signal), header: [...wav.slice(0, 44)]};
+    if (metadata.pcmHash !== planes[0].pcmHash) throw Error('Master digest disagrees with returned audio');
+    signature[side] = {...metadata, tracks:names, signal:Boolean(signal), wavHash:await digest(wav), planes};
   }
-  const int24 = (bytes, i) => (bytes[i] << 8 | bytes[i + 1] << 16 | bytes[i + 2] << 24) >> 8;
-  const {rust, blood} = output;
-  let max = 0, sum = 0, peak = 0;
-  for (let i = 44; i < rust.wav.length; i += 3) {
-    const sample = int24(rust.wav, i);
-    const error = sample - int24(blood.wav, i);
-    max = Math.max(max, Math.abs(error));
-    peak = Math.max(peak, Math.abs(sample));
-    sum += error * error;
-  }
-  // Check the planar master and every independently auditionable stem as
-  // well. An error in one source could otherwise cancel in the stereo mix.
-  const pcm24 = x => Math.max(-8388608, Math.min(8388607,
-    Math.sign(x) * Math.floor(Math.abs(x) * 8388608 + 0.5)));
-  const planes = [];
-  function comparePlane(name, a, b) {
-    if (!a || !b || a.length !== b.length) throw Error('Missing planar output ' + name);
-    let largest = 0, squares = 0;
-    for (let c = 0; c < a.length; c++) {
-      if (a[c].length !== b[c].length) throw Error('Different plane lengths ' + name);
-      for (let i = 0; i < a[c].length; i++) {
-        const d = pcm24(a[c][i]) - pcm24(b[c][i]);
-        largest = Math.max(largest, Math.abs(d));
-        squares += d * d;
-      }
-    }
-    planes.push({name, max:largest, rms:Math.sqrt(squares / (2 * rust.frames))});
-  }
-  comparePlane('master', rust.master, blood.master);
-  if (rust.signal || blood.signal) comparePlane('signal', rust.signal, blood.signal);
-  for (const name of Object.keys(rust.tracks).sort()) comparePlane(name, rust.tracks[name], blood.tracks[name]);
-  return {pair, signature, peak, max, rms: Math.sqrt(sum / (2 * rust.frames)), planes};
+  return {pair, signature};
 }
 
 export async function browserBench(metadata, filter, rounds) {
@@ -127,16 +105,12 @@ export async function browserBench(metadata, filter, rounds) {
     metadata.browser = await browser('eval', 'navigator.userAgent');
     await rounds(rows, async (row, order, record) => {
       const result = await browser('eval', '(' + measure.toString() + ')(' + JSON.stringify(row.name) + ',' + JSON.stringify(order) + ')');
-      const {pair, signature, peak, max, rms, planes} = result;
-      for (const plane of planes) {
-        assert(plane.max <= 1 && plane.rms <= 0.125, row.name + ' planar mismatch ' + JSON.stringify(plane));
-      }
-      assert(peak > 0 && max <= 1 && rms <= 0.125, row.name + ' PCM24 exceeds web tolerance ' + [peak, max, rms]);
-      const shared = ({pcmHash, wavHash, ...common}) => common;
-      assert.deepEqual(shared(signature.rust), shared(signature.blood), 'Web metadata differs for ' + row.name);
-      const {frames, projectHash, tracks} = signature.rust;
-      const hashes = ({pcmHash, wavHash}) => ({pcmHash, wavHash});
-      const verified = {frames, projectHash, tracks, rust:hashes(signature.rust), blood:hashes(signature.blood), max, rms, planes};
+      const {pair, signature} = result;
+      assert.deepEqual(signature.blood, signature.rust, 'Web output differs for ' + row.name);
+      const {frames, projectHash, tracks, signal} = signature.rust;
+      const hashes = ({pcmHash, wavHash, planes}) => ({pcmHash, wavHash, planes});
+      const verified = {frames, projectHash, tracks, signal,
+        rust:hashes(signature.rust), blood:hashes(signature.blood)};
       row.signature ??= verified;
       assert.deepEqual(verified, row.signature, 'Web output changed across pairs');
       if (record) row.samples.push(pair);
