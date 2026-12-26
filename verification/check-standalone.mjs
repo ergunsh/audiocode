@@ -12,10 +12,13 @@ await using scratch = await scratchDirectory(join(tmpdir(), 'audiocode-blood-'))
 const cwd = scratch.path;
 const at = name => join(cwd, name);
 const web = process.argv.includes('--web');
+const full = process.argv.includes('--full');
 const sources = [
   'LICENSE', 'README.md', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json',
-  'packages', 'consumer', 'stock', 'scripts', 'examples', 'third-party', 'verification/support',
-  'engine/blood', 'engine/native', ...(web ? ['web'] : []),
+  'packages', 'consumer', 'stock', 'scripts', 'examples', 'third-party',
+  'engine/blood', 'engine/native', ...(web || full ? ['web'] : []),
+  ...(full ? ['AGENTS.md', 'SECURITY.md', 'verification', 'benchmarks/blood', 'skills', 'fixtures',
+    'tests', 'engine/tests/fixtures', 'tsconfig.tests.json'] : ['verification/support']),
 ];
 for (const name of sources) {
   await cp(name, at(name), {recursive:true, filter: path =>
@@ -62,6 +65,8 @@ assert(switched.includes('defaultBackend: EngineBackend = "blood"'));
 await writeFile(config, switched);
 delete env.AUDIOCODE_BACKEND;
 run('npm', ['run', 'build']);
+if (web) run('npm', ['run', 'build:web']);
+if (full) run('npm', ['run', 'test:full']);
 run('npm', ['run', 'check:package']);
 checkInstall();
-console.log(JSON.stringify({ok:true, web, native:'blood', checked:['opt-in', 'default'], rustInvocations:0}));
+console.log(JSON.stringify({ok:true, web, full, native:'blood', checked:['opt-in', 'default'], rustInvocations:0}));
