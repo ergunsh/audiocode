@@ -51,6 +51,7 @@
     "test:standalone": "node verification/check-standalone.mjs",
     "test:parity": "node scripts/verify-blood.mjs",
     "bench:blood": "npm run build:sdk && node benchmarks/blood/run.mjs",
+    "bench:blood:matrix": "npm run build:sdk && node benchmarks/blood/matrix.mjs",
     "test:stretch": "cargo test --manifest-path engine/crates/stretch/Cargo.toml --offline",
     "test:e2e": "node scripts/verify.mjs e2e",
     "test:musical-time": "node scripts/verify.mjs musical-time",

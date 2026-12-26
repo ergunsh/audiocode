@@ -1,0 +1,69 @@
+// Independent of installed engine toolchains. Keep the executable evidence,
+// inputs and paired calculations verifiable after a backend is retired.
+import assert from 'node:assert/strict';
+import {compare, workloadTotals} from './stats.mjs';
+
+export function matrixJobs({pairs, rates, web}) {
+  assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0);
+  assert(Array.isArray(rates) && rates.length && new Set(rates).size === rates.length);
+  assert(rates.every(rate => [44100, 48000, 96000].includes(rate)));
+  assert.equal(typeof web, 'boolean');
+  const jobs = [];
+  function add(suite, sampleRate, audit) {
+    const id = [suite, sampleRate, audit ? 'profiled' : 'production'].join('-');
+    jobs.push({id, suite, sampleRate, audit, pairs});
+  }
+  for (const rate of rates) {
+    add('e2e', rate, false);
+    add('live', rate, false);
+    add('pipeline', rate, true);
+    add('routing', rate, true);
+    add('e2e', rate, true);
+    add('live', rate, true);
+  }
+  if (web) add('web', 48000, false);
+  return jobs;
+}
+
+export function checkSamples({metadata, cases, totals}) {
+  assert(cases.length && new Set(cases.map(row => row.name)).size === cases.length);
+  for (const row of cases) {
+    const {samples} = row;
+    assert.equal(samples.length, metadata.pairs, row.name);
+    for (const side of ['rust','blood']) {
+      assert.equal(samples.filter(x => x.first === side).length, metadata.pairs / 2, 'Unbalanced ' + row.name);
+      for (const pair of samples) {
+        assert(pair[side].elapsedMs > 0);
+        if (metadata.suite === 'live') {
+          const {packetTimesMs, packetMedianMs, packetP95Ms, packetTotalMs} = pair[side];
+          assert.equal(packetTimesMs.length, 20);
+          const sorted = packetTimesMs.toSorted((a, b) => a - b);
+          assert.equal(packetMedianMs, (sorted[9] + sorted[10]) / 2);
+          assert.equal(packetP95Ms, sorted[18]);
+          assert.equal(packetTotalMs, packetTimesMs.reduce((a, b) => a + b, 0));
+        }
+      }
+    }
+    const metrics = Object.keys(samples[0].rust).filter(key => key !== 'packetTimesMs');
+    const summary = Object.fromEntries(metrics.map(key => [key, compare(samples, key)]));
+    assert.deepEqual(row.summary, summary, 'Statistics differ for ' + row.name);
+  }
+  assert.deepEqual(totals, workloadTotals(cases), 'Workload sums differ');
+}
+
+// Compare the same job with and without execution counters. Only profiled
+// native renders expose the internal processing extent.
+export function checkPairing(first, report) {
+  const keys = ['revision', 'dirty', 'node', 'arch', 'cpu', 'platform', 'release', 'bloodc', 'rustc',
+    'cxx', 'cpuMax', 'memoryMax', 'parallelism', 'pairs', 'warmups', 'rustFlags', 'bloodCc'];
+  if (report.metadata.suite !== 'web') keys.push('bloodCpu', 'bloodThreads', 'rust', 'blood');
+  for (const key of keys) {
+    assert.equal(report.metadata[key], first.metadata[key], 'Benchmark environment changed at ' + key);
+  }
+  if (report.metadata.suite !== first.metadata.suite || report.metadata.sampleRate !== first.metadata.sampleRate) return;
+  const outputs = ({cases}) => cases.map(({name, input, settings, signature}) => {
+    const {processingStart, processingEnd, ...result} = signature;
+    return {name, input, settings, result};
+  });
+  assert.deepEqual(outputs(first), outputs(report), 'Profiling changed inputs or output');
+}

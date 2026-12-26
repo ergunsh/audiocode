@@ -95,3 +95,32 @@ test('Elapsed totals add matching rounds before taking medians and keep hits sep
   rows[0].samples.pop();
   assert.throws(() => workloadTotals(rows), /Missing benchmark rounds/);
 });
+
+test('Matrix keeps production timings separate, checks balanced pairs and recomputes summaries', async () => {
+  const {checkPairing, checkSamples, matrixJobs} = await import('../benchmarks/blood/matrix-checks.mjs');
+  const jobs = matrixJobs({pairs: 30, rates: [48000, 44100, 96000], web: true});
+  assert.equal(jobs.length, 19);
+  assert.equal(jobs.filter(job => job.suite === 'web').length, 1);
+  assert.equal(jobs.filter(job => job.audit && job.suite === 'live').length, 3);
+  assert.throws(() => matrixJobs({pairs: 11, rates: [48000], web: false}));
+  assert.throws(() => matrixJobs({pairs: 12, rates: [48000, 48000], web: false}));
+  const samples = Array.from({length: 6}, (_, i) => ({
+    first: i % 2 ? 'rust' : 'blood', rust: {elapsedMs: 1}, blood: {elapsedMs: 1.5},
+  }));
+  const report = {metadata: {suite: 'e2e', pairs: 6, rust:'reference', blood:'candidate'}, totals: [],
+    cases: [{name: 'sample', signature: {frames: 1024}, samples, summary: {elapsedMs: compare(samples, 'elapsedMs')}}]};
+  checkSamples(report);
+  const audit = structuredClone(report);
+  audit.metadata.audit = true;
+  audit.cases[0].signature.processingStart = 0;
+  checkPairing(report, audit);
+  audit.cases[0].signature.frames++;
+  assert.throws(() => checkPairing(report, audit), /Profiling changed/);
+  audit.metadata.blood = 'other';
+  assert.throws(() => checkPairing(report, audit), /environment changed/);
+  samples[0].first = 'rust';
+  assert.throws(() => checkSamples(report), /Unbalanced/);
+  samples[0].first = 'blood';
+  samples[1].blood.elapsedMs = 0.1;
+  assert.throws(() => checkSamples(report), /Statistics differ/);
+});

@@ -34,20 +34,31 @@ counters disabled. Add `--audit` for instrumented timings. The native
 `pipeline` and `routing` suites include the audit by default. Use `--no-audit`
 to time them without counters. The web studio has no execution audit.
 
-For the full matrix, compile the SDK once and run the suites sequentially.
+For the full matrix, run all suites sequentially. This takes hours.
+The native runs cover 48, 44.1 and 96 kHz. Each rate has production CLI
+and live runs, separate profiled CLI and live runs, the native pipeline
+and the routing cases. There is one 48 kHz browser run. Use `--rate 48000`
+to select a single native rate or `--no-web` to omit the browser run.
 
 ```sh
-npm run build:sdk
-for rate in 48000 44100 96000; do
-  for suite in e2e live pipeline routing; do
-    node benchmarks/blood/run.mjs --suite "$suite" --rate "$rate" --pairs 20 || exit 1
-  done
-  node benchmarks/blood/run.mjs --suite e2e --audit --rate "$rate" --pairs 20 || exit 1
-done
-node benchmarks/blood/run.mjs --suite web --pairs 20
+npm run bench:blood:matrix -- --pairs 30
 ```
 
-Each successful run prints the path to a new
+The runner prints the new matrix directory before starting. Resume an
+interrupted run with the same build and host settings. Verify a finished
+directory with just Node.js. The verifier checks the per-run file digests,
+recomputes summaries from paired samples, checks the order balance and
+compares inputs and audio between production and instrumented runs.
+
+```sh
+node benchmarks/blood/matrix.mjs --resume .audio/benchmarks/blood/matrix-EXAMPLE
+node benchmarks/blood/matrix.mjs --verify .audio/benchmarks/blood/matrix-EXAMPLE
+```
+
+A complete matrix has a combined `report.html`, a `plan.json`, a digest
+list in `matrix.json` and one subdirectory per run. Keep these files together.
+
+An individual run prints the path to a new
 `.audio/benchmarks/blood/run-*/` directory containing `results.json`, a
 Markdown report and a self-contained HTML report. The JSON retains each
 observation, which backend ran first, input and binary hashes, settings,

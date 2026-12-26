@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {globSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, globSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {arch, availableParallelism, cpus, platform, release} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
@@ -15,9 +15,10 @@ import {dashboard} from './dashboard.mjs';
 
 const {values} = parseArgs({allowNegative: true, options: {
   suite: {type: 'string', default: 'e2e'}, case: {type: 'string'}, audit: {type: 'boolean'},
-  pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
+  output: {type: 'string'}, pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
 }});
 const {suite} = values;
+if (values.output) assert(!existsSync(values.output), 'Choose a new report directory');
 assert(['pipeline', 'routing', 'e2e', 'live', 'web'].includes(suite), 'Use --suite e2e, live, web, pipeline or routing');
 // Primary end-to-end runs use normal production builds and requests.
 // Stage timers and work counters are opt-in for the SDK and CLI.
@@ -182,7 +183,8 @@ for (const row of results) {
     .filter(key => key !== 'packetTimesMs').map(key => [key, compare(row.samples, key)]));
 }
 const report = {metadata, cases: results, totals: workloadTotals(results)};
-const output = mkdtempSync(join(base, 'run-'));
+const output = values.output ? resolve(values.output) : mkdtempSync(join(base, 'run-'));
+if (values.output) mkdirSync(output);
 writeFileSync(join(output, 'results.json'), JSON.stringify(report, null, 2) + '\n');
 const text = markdown(report);
 writeFileSync(join(output, 'report.md'), text);
