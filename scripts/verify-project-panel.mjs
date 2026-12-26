@@ -234,7 +234,7 @@ async function heardRevision(mark){
 }
 
 async function play(recipe,run){
-  session=recipe+"-"+process.pid;
+  session=recipe.replaceAll(/[^a-zA-Z0-9_-]/g,"-")+"-"+process.pid;
   // Each test captures Variation 1. Never inherit a previous session's mix
   // or saved variations when rerunning these checks.
   await using scratch=await scratchDirectory(resolve(out,recipe+"-project-"));
