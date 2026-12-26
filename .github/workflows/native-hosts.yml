@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       blood:
-        description: 'Also build and test opt-in Blood binaries on Linux and Apple silicon'
+        description: 'Also build and test opt-in Blood binaries on all four hosts'
         required: false
         type: boolean
         default: false
@@ -51,7 +51,12 @@ jobs:
           sh "$installer" --version 0.0.23
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           if [[ "$RUNNER_OS" == Linux ]]; then
-            echo "BLOOD_CC=$(command -v clang-18 || command -v clang-17 || command -v clang-16)" >> "$GITHUB_ENV"
+            if ! cc=$(command -v clang-19 || command -v clang-18 || command -v clang-17 || command -v clang-16); then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends clang-16
+              cc=$(command -v clang-16)
+            fi
+            echo "BLOOD_CC=$cc" >> "$GITHUB_ENV"
           fi
       - run: npm run build:engine:blood
         if: inputs.blood && matrix.target != 'darwin-x64'
@@ -69,6 +74,12 @@ jobs:
       - name: Stage optional Blood executable
         if: inputs.blood && matrix.target != 'darwin-x64'
         run: cp engine/target/blood/release/audio-engine native/${{ matrix.target }}/audio-engine-blood
+      - name: Cross-build Intel Blood with the macOS SDK
+        if: inputs.blood && matrix.target == 'darwin-arm64'
+        run: |
+          npm run build:engine:blood -- --target=macos-x64
+          mkdir -p native/darwin-x64
+          cp engine/target/blood/macos-x64/release/audio-engine native/darwin-x64/audio-engine-blood
       - run: npm run check:docs && npm run test:compile
       - run: cargo test --manifest-path engine/crates/stretch/Cargo.toml --offline
       - run: node --test dist-tests/tests/audio-smoke.test.js
@@ -100,12 +111,14 @@ jobs:
       - run: rustup toolchain install 1.91.1 --profile minimal
       - run: rustup default 1.91.1
       - run: cargo fetch --locked --manifest-path engine/Cargo.toml
-      - run: npm ci && npm run build:sdk
+      - run: npm ci
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: native-*
           path: native
           merge-multiple: true
+      # Notice generation must see every staged engine.
+      - run: npm run build:sdk
       - run: chmod +x native/*/audio-engine
       - if: inputs.blood
         run: chmod +x native/*/audio-engine-blood && node scripts/check-package.mjs --all --with-blood
@@ -125,7 +138,7 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.blood && 40 || 10 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -139,7 +152,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: node scripts/verify-host-archive.mjs release/audiocode-$(node -p "require('./package.json').version").tgz
       - name: Verify the installed opt-in engine
-        if: inputs.blood && matrix.runner != 'macos-15-intel'
+        if: inputs.blood
         env:
           AUDIOCODE_BACKEND: blood
-        run: node scripts/verify-host-archive.mjs release/audiocode-$(node -p "require('./package.json').version").tgz
+        run: node scripts/verify-host-archive.mjs release/audiocode-$(node -p "require('./package.json').version").tgz --parity

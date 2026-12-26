@@ -3,19 +3,23 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { localEngineFile } from '../packages/sdk/src/engine-backend.ts';
+import { hostEngineFile, localEngineFile } from '../packages/sdk/src/engine-backend.ts';
 
 export const sha256 = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
 
 // Copy the independently built executables before comparing them. This also
 // prevents a concurrent developer rebuild from changing a running benchmark.
-export function enginePair(directory) {
+export function enginePair(directory, installed) {
   const target = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target');
   const build = backend => {
     const flags = backend === 'rust' ? ['--locked', '--bin', 'audio-engine'] : [];
-    execFileSync(process.execPath, ['scripts/engine.mjs', 'build', '--backend=' + backend, ...flags], { stdio: 'inherit' });
+    if (!installed) {
+      execFileSync(process.execPath, ['scripts/engine.mjs', 'build', '--backend=' + backend, ...flags], { stdio: 'inherit' });
+    }
+    const source = installed ? join(installed, 'native', process.platform + '-' + process.arch, hostEngineFile(backend)) :
+      join(target, localEngineFile(backend));
     const bin = join(directory, backend);
-    copyFileSync(join(target, localEngineFile(backend)), bin);
+    copyFileSync(source, bin);
     return { bin, sha256: sha256(readFileSync(bin)) };
   };
   const rust = build('rust');

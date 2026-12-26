@@ -21,7 +21,7 @@ const targets = process.argv.includes('--all')
 const engines = [];
 const checks = targets.map(target => [target, engineBackend()]);
 if (process.argv.includes('--with-blood')) {
-  for (const target of targets) if (target !== 'darwin-x64') checks.push([target, 'blood']);
+  for (const target of targets) checks.push([target, 'blood']);
 }
 for (const [target, backend] of checks) {
   const [platform, arch] = target.split('-');

@@ -8,7 +8,13 @@ const [action, ...args] = process.argv.slice(2);
 const explicit = args[0]?.startsWith('--backend=') ? args.shift().slice('--backend='.length) : undefined;
 const backend = engineBackend(explicit);
 const target = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target');
-const output = join(target, localEngineFile(backend));
+// The upstream compiler is only distributed for arm64 on macOS, but it
+// can emit Intel executables. Keep this release slice beside the host build.
+const intelMac = backend === 'blood' && args[0] === '--target=macos-x64';
+if (intelMac && (action !== 'build' || process.platform !== 'darwin')) {
+  throw new Error('Building the Intel Mac slice requires a Mac with the macOS 15 SDK');
+}
+const output = join(target, intelMac ? 'blood/macos-x64/release/audio-engine' : localEngineFile(backend));
 const cwd = resolve('engine/blood');
 
 function run(tool, argv, options = {}) {
@@ -33,6 +39,7 @@ function buildHost() {
   const sources = [join(native, 'stretch.cpp'), join(host, 'stretch.cpp'), join(host, 'usage.cpp')];
   const archive = join(host, 'libaudiocode_host.a');
   const flags = ['-std=c++14', '-O3', '-ffp-contract=off', '-fPIC', '-I' + join(native, 'vendor')];
+  if (intelMac) flags.push('--target=x86_64-apple-macosx15.0');
   const key = createHash('sha256').update(execFileSync(cxx, ['--version'])).update(JSON.stringify(flags));
   for (const file of [...sources, ...globSync('vendor/**/*', { cwd: native, withFileTypes: true })
       .filter(file => file.isFile()).map(file => resolve(file.parentPath, file.name)).sort()]) {

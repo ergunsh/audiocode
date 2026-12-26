@@ -33,3 +33,10 @@ assert(wav.length > 100000);
 assert.equal(first.measurements.clipping.samples, 0);
 assert(first.measurements.peak.sample.value.value > -60);
 console.log(JSON.stringify({ ok: true, backend: engineBackend(), host: `${process.platform}-${process.arch}`, nativePcmHash: first.nativePcmHash, bytes: wav.length }));
+
+// Cross-compiled hosts can run the exact same fixture gate on the unpacked
+// package without a compiler or cargo cache on the consuming machine.
+if (process.argv.includes('--parity')) {
+  execFileSync(process.execPath, ['scripts/verify-blood.mjs', '--full', '--installed',
+    join(root, 'node_modules/audiocode')], {stdio:'inherit', env});
+}

@@ -10,9 +10,9 @@ import { verifyErrors } from './verify-blood-errors.mjs';
 import { verifyLivePackets } from './verify-live-packets.mjs';
 import { enginePair, sha256, verifyArtifacts } from './engine-pair.mjs';
 
-const { values } = parseArgs({ options: { full: { type: 'boolean' } } });
+const { values } = parseArgs({ options: { full: { type: 'boolean' }, installed: { type: 'string' } } });
 await using scratch = await scratchDirectory(resolve('.audio/verification/blood-'));
-const engines = enginePair(scratch.path);
+const engines = enginePair(scratch.path, values.installed);
 const fixturePaths = globSync('engine/tests/fixtures/*.ir.json').sort();
 assert(fixturePaths.length > 0);
 const instructions = { range: 'all', quality: 'preview', intent: 'preview', sampleRate: 48000,
