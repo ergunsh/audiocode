@@ -176,21 +176,26 @@ priv fn prepare_clips(p: J, rate: u64, mut bank: Bank, mut cache: Cache)
     if source_kind(p) != "arrangement" || p.field("clips").len() == 0 { return }
     let layout = arrangement_layout(p,musical_clock(p)?,rate)?
     for item in layout.clips {
-        let clip = p.field("clips").field(item.name)
-        let config = clip.field("adaptation")
-        if config.empty() { continue }
-        let name = clip_key(item.name,item.original)
-        if bank.slots.lookup(name) is .Some(_) { continue }
-        let graph = p.field("dspGraphs").field(clip.s("graph"))
-        let node = graph.field("nodes").field(clip.s("root"))
-        let args = node.field("parameters")
-        let key = canonical(args)
-        if node.s("type") == "sample-player" {
-            prepare_buffer(p,args,rate,true,mut bank,mut cache)?
-            key = object([("buffer",canonical(args))])
-        }
-        let slot = bank.find(key)?
-        let audio = cached_clip(bank.samples[slot],config,item.original,rate,mut cache)?
-        let _ = bank.store(name,move audio)
+        prepare_clip(p,item,rate,mut bank,mut cache)?
     }
+}
+
+priv fn prepare_clip(p: J, item: Clip, rate: u64, mut bank: Bank, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    let clip = p.field("clips").field(item.name)
+    let config = clip.field("adaptation")
+    if config.empty() { return }
+    let name = clip_key(item.name,item.original)
+    if bank.slots.lookup(name) is .Some(_) { return }
+    let graph = p.field("dspGraphs").field(clip.s("graph"))
+    let node = graph.field("nodes").field(clip.s("root"))
+    let args = node.field("parameters")
+    let key = canonical(args)
+    if node.s("type") == "sample-player" {
+        prepare_buffer(p,args,rate,true,mut bank,mut cache)?
+        key = object([("buffer",canonical(args))])
+    }
+    let slot = bank.find(key)?
+    let audio = cached_clip(bank.samples[slot],config,item.original,rate,mut cache)?
+    let _ = bank.store(name,move audio)
 }

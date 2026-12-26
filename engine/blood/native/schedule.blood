@@ -17,7 +17,7 @@ pub fn SectionWindow.gain(w: SectionWindow, frame: u64) -> f32 {
 }
 
 pub struct Placement {
-    instance: str = "", offset: f64 = 0.0, cycle: f64 = 0.0, length: f64 = 0.0,
+    instance: str = "", offset: Fraction = Fraction { n:0,d:1 }, cycle: Fraction = Fraction { n:0,d:1 }, length: Fraction = Fraction { n:0,d:1 },
     ghost: bool = false, window: SectionWindow = SectionWindow {},
 }
 
@@ -25,7 +25,7 @@ pub struct ScheduledNote {
     id: str, index: u64, start: u64, off: u64, end: u64, slot: u64 = 0,
     pitch: f64, velocity: f32, midi: f64, glide_from: f64,
     release: u64 = std.u64.MAX, release_level: f64 = 0.0, release_seconds: f64 = 0.0,
-    choked: bool = false, onset: f64, duration: f64, sample_index: u64 = 0,
+    choked: bool = false, onset: Fraction, gate_end: Fraction, sample_index: u64 = 0,
 }
 pub struct Part {
     id: str, instrument: str, graph: str, root_id: str, stream: str, choke: str, steal: str,
@@ -35,7 +35,7 @@ pub struct Part {
 }
 pub struct Performance {
     rate: u64, frames: u64, seed: i64, parts: Vec<Part> = [], latency: u64 = 0,
-    events: u64 = 0,
+    events: u64 = 0, metadata: bool = false,
 }
 
 priv fn instrument_error(message: str) -> EngineError { error("INVALID_INSTRUMENT", message) }
@@ -68,10 +68,6 @@ priv fn part_for(p: J, source: J, window: SectionWindow) -> Part needs { Libm } 
         glide, envelope: env, one_shot, window, latency }
 }
 
-priv fn beat_frame(clock: MusicalClock, beat: f64, rate: u64) -> u64 {
-    round_even(clock.seconds(beat) * rate.to_f64()).to_u64()
-}
-
 priv fn schedule_part(mut perf: Performance, p: J, source: J, clock: MusicalClock, placement: Placement)
     needs { Libm } fails { EngineError } {
     let part = part_for(p, source, placement.window)?
@@ -80,28 +76,31 @@ priv fn schedule_part(mut perf: Performance, p: J, source: J, clock: MusicalCloc
     check(!pattern.missing() && pattern.s("instrument") == part.instrument, "missing or mismatched source pattern")?
     let events = pattern.field("events").items()
     let repeated = placement.instance != "" || placement.ghost
-    if repeated && placement.cycle <= 0.0 { fail invalid("pattern cycle must be positive") }
+    if repeated && placement.cycle.n == 0 { fail invalid("pattern cycle must be positive") }
     let cycle: u64 = 0
     // A synth's lookahead continues beyond a section cut. The window
     // mutes its output, while sample voices retire at the section edge.
     let sample = p.field("dspGraphs").field(part.graph).field("nodes").field(part.root_id).s("type") == "voice-sample-player"
     let limit_frame = if sample { std.num.min(perf.frames, part.window.cut) } else { perf.frames }
     while events.len() > 0 {
-        let offset = cycle.to_f64() * placement.cycle
-        if repeated && offset >= placement.length { break }
+        let offset = whole(cycle).times(placement.cycle)?
+        if placement.ghost {
+            if clock.frame(offset,perf.rate)? >= perf.frames { break }
+        } else if repeated && !offset.before(placement.length) { break }
         if cycle > 1000000 { fail limit("pattern repetition limit exceeded") }
         for index in 0..events.len() {
             let event = events[index]
             let gate = event.f("gate")
             if gate < 0.0 || gate > 1.0 { fail error("INVALID_PATTERN", "note gate must be normalized") }
             if gate == 0.0 { continue }
-            let local = offset + beats(event.field("onset"))?
-            if repeated && local >= placement.length { continue }
-            let onset = placement.offset + local
-            let start = beat_frame(clock, onset, perf.rate)
+            let local = offset.add_time(exact_beat(event.field("onset"))?)?
+            if repeated && !placement.ghost && !local.before(placement.length) { continue }
+            let onset = placement.offset.add_time(local)?
+            let start = clock.frame(onset,perf.rate)?
             if start >= limit_frame { continue }
-            let duration = beats(event.field("duration"))?
-            let off = beat_frame(clock, onset + duration * gate, perf.rate)
+            let duration = exact_beat(event.field("duration"))?
+            let gate_end = onset.add_time(duration.times(decimal_time(event.field("gate"))?)?)?
+            let off = clock.frame(gate_end,perf.rate)?
             let id = if placement.ghost { "ghost:${part.id}:$cycle:${event.s("id")}" }
                 else if repeated { "${placement.instance}:$cycle:${event.s("id")}" } else { event.s("id") }
             let pitch = event.field("pitch").f("frequencyHz").to_f32().to_f64()
@@ -110,14 +109,16 @@ priv fn schedule_part(mut perf: Performance, p: J, source: J, clock: MusicalCloc
             perf.events += 1
             if perf.events > 1000000 { fail limit("too many scheduled notes") }
             part.notes.push(ScheduledNote { id, index, start, off, end: limit_frame, pitch, velocity,
-                midi, glide_from: pitch, onset, duration, sample_index: event.field("sampleIndex").uint() })
+                midi, glide_from: pitch, onset, gate_end, sample_index: event.field("sampleIndex").uint() })
         }
         if !repeated { break }
         cycle += 1
     }
+    if !perf.metadata {
     part.notes.sort_by(|a: ScheduledNote, b: ScheduledNote| -> std.Ordering {
         a.start.cmp(b.start).then(a.id.cmp(b.id))
     })
+    }
     perf.latency = std.num.max(perf.latency, part.latency)
     perf.parts.push(part)
 }
@@ -191,10 +192,10 @@ priv fn set_gates(mut perf: Performance) needs { Libm } {
             let off = perf.parts[i].notes[j].off
             while k < chokes.len() && chokes[k] <= start { k += 1 }
             let choke = if k < chokes.len() { chokes[k] } else { std.u64.MAX }
-            if !one_shot && off > start && off < choke && off < perf.parts[i].notes[j].end {
+            if !one_shot && off < perf.parts[i].window.cut && off > start && off < choke && off < perf.parts[i].notes[j].end {
                 release_note(mut perf.parts[i].notes[j], env, off, env.release, rate)
             }
-            if choke < perf.parts[i].notes[j].end {
+            if choke < perf.parts[i].window.cut && choke < perf.parts[i].notes[j].end {
                 release_note(mut perf.parts[i].notes[j], env, choke, 0.003, rate)
                 perf.parts[i].notes[j].choked = true
             }

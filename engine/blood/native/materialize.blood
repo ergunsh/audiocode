@@ -102,7 +102,7 @@ priv fn materialized_instrument(p: J, record: J, s: Frozen, mut bank: Bank) -> P
     part.stream = s.stream.clone()
     let pitch = if record.field("noteHz").empty() { 440.0 } else { record.f("noteHz").to_f32().to_f64() }
     let note = ScheduledNote { id:"materialization-note", index:0, start:0, off:s.frames, end:s.total,
-        velocity:record.f("velocity").to_f32(), pitch, glide_from:pitch, midi:0.0, onset:0.0, duration:0.0 }
+        velocity:record.f("velocity").to_f32(), pitch, glide_from:pitch, midi:0.0, onset:whole(0), gate_end:whole(0) }
     if !part.one_shot && s.frames < s.total {
         release_note(mut note,part.envelope,s.frames,part.envelope.release,s.rate.to_f64())
     }

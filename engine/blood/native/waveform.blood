@@ -1,0 +1,89 @@
+namespace audiocode
+
+priv fn extrema(points: [f32], count: u64) -> str fails { EngineError } {
+    let bins: Vec<str> = []
+    for i in 0..count {
+        let start = i * points.len() / count
+        let end = (i + 1) * points.len() / count
+        let low = points[start]
+        let high = points[start]
+        for j in start..end {
+            if !points[j].is_finite() { fail error("NON_FINITE_AUDIO","non-finite sample in waveform") }
+            low = std.num.min(low,points[j])
+            high = std.num.max(high,points[j])
+        }
+        bins.push("[${std.json.encode(low)},${std.json.encode(high)}]")
+    }
+    array(bins)
+}
+
+pub struct WaveBudget { placements: u64 = 0, frames: u64 = 0, work: u64 = 0 }
+pub fn WaveBudget.admit(mut b: WaveBudget, count: u64, nodes: u64, rate: u64) fails { EngineError } {
+    b.placements += 1
+    b.frames += count
+    b.work = b.work.saturating_add(count.saturating_mul(nodes))
+    if b.placements > 512 || b.frames > rate * 600 || b.work > 1000000000 {
+        fail limit("waveform exceeds placement, source-history or node work limit")
+    }
+}
+
+// Read only the requested source and the graph history needed by the last
+// bin. A metadata read must not render a master or publish mutable cache state.
+priv fn waveform(p: J, q: J, hash: str, dir: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+    let v = viewport(q,hash,"companion-waveform")?
+    let count = q.field("bins").uint()
+    if count == 0 || count > 2048 || count > v.end - v.start { fail bad_view("invalid waveform bin count") }
+    let kind = q.s("kind")
+    let name = q.s("sourceId")
+    let cache = cache_at(dir,engine_profile(build_digest()?),true)
+    let out = silence(v.rate,v.end - v.start)
+    let bank = Bank {}
+    let budget = WaveBudget {}
+    let ctx = Binding { rate:v.rate.to_f64(), seed:0 }
+    let graphs = p.field("dspGraphs")
+    if kind == "clip" {
+        let definition = p.field("clips").field(name)
+        if definition.missing() { fail bad_view("unknown waveform clip") }
+        admit_clips(p,v.rate)?
+        let layout = arrangement_layout(p,musical_clock(p)?,v.rate)?
+        let ir = graphs.field(definition.s("graph"))
+        let gain = Libm.powf(10.0,definition.f("gainDb").to_f32() / 20.0)
+        for clip in layout.clips {
+            if clip.name != name || clip.start >= v.end || clip.end <= v.start { continue }
+            let a = std.num.max(clip.start,v.start)
+            let b = std.num.min(clip.end,v.end)
+            budget.admit(b - clip.start,ir.field("nodes").len(),v.rate)?
+            prepare_inputs(p,ir,definition.s("root"),v.rate,0,mut bank,mut cache)?
+            prepare_clip(p,clip,v.rate,mut bank,mut cache)?
+            let graph = compile_graph(ir,definition.s("root"),ctx,bank,clip.end - clip.start)?
+            if !definition.field("adaptation").empty() {
+                graph.nodes[0].op = .Player(bank.find(clip_key(name,clip.original))?)
+            }
+            let data = graph.render(bank,a - clip.start,b - clip.start)?
+            for frame in a..b {
+                let scale = gain * clip.window.gain(frame)
+                out.left[frame - v.start] += data.left[frame - a] * scale
+                out.right[frame - v.start] += data.right[frame - a] * scale
+            }
+        }
+    } else if kind == "graph" && name == "main" && !timeline(p) {
+        let ir = graphs.field(name)
+        prepare_inputs(p,ir,ir.s("root"),v.rate,0,mut bank,mut cache)?
+        let duration = if source_kind(p) == "buffer" { bank.duration } else { project_duration(p,ctx.rate,0)? }
+        let frames = round_even(duration * ctx.rate).to_u64()
+        if v.start < frames {
+            let graph = compile_graph(ir,ir.s("root"),ctx,bank,frames)?
+            let end = std.num.min(frames,v.end)
+            budget.admit(end + graph.latency,graph.nodes.len(),v.rate)?
+            let data = graph.render(bank,v.start,end)?
+            out.copy_from(0,data,0,data.frames())
+        }
+    } else { fail bad_view("waveform requires a clip or the standalone main graph") }
+    let signal = quote("authored-source-pre-routing-v1")
+    let key = digest(object([("engineProfileHash",quote(cache.profile_hash)),("query",canonical(q)),("seed","0"),("signal",signal.clone())]))
+    let bins = array([extrema(out.left,count)?,extrema(out.right,count)?])
+    object([("version",quote(q.s("version"))),("projectHash",quote(hash)),("kind",quote(kind)),("sourceId",quote(name)),
+        ("sampleRate","${v.rate}"),("startFrame","${v.start}"),("endFrame","${v.end}"),("bins","$count"),
+        ("signal",signal),("identity",quote(key)),("pcmHash",quote(digest(out.planar()))),("channels",bins)])
+}

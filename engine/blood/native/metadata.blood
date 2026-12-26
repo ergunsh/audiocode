@@ -1,0 +1,240 @@
+namespace audiocode
+
+@derive(Copy)
+pub struct Viewport { start: u64, end: u64, rate: u64, offset: u64, size: u64 }
+pub struct Page { fields: Vec<(str,str)>, found: u64 = 0, index: u64 = 0, rows: Vec<str> = [] }
+
+priv fn bad_view(message: str) -> EngineError { error("INVALID_COMPANION_QUERY",message) }
+priv fn viewport(q: J, hash: str, kind: str) -> Viewport fails { EngineError } {
+    let v = Viewport { rate:q.field("sampleRate").uint(), start:q.field("startFrame").uint(),
+        end:q.field("endFrame").uint(), offset:q.field("offset").uint(), size:q.field("limit").uint() }
+    let grid = kind == "companion-grid"
+    let wave = kind == "companion-waveform"
+    let notes = kind == "companion-notes"
+    if !grid && !wave && !notes && kind != "companion-timeline" { fail bad_view("unsupported metadata query") }
+    let fields: Vec<str> = ["version","projectHash","sampleRate","startFrame","endFrame"]
+    if !grid && !wave { fields.push("offset"); fields.push("limit") }
+    if wave { fields.push("kind"); fields.push("sourceId"); fields.push("bins") }
+    if notes { fields.push("sourceId"); fields.push("sourceIds") }
+    expect_fields(q,fields,"INVALID_COMPANION_QUERY")?
+    for name in fields {
+        if name == "version" || name == "projectHash" || name == "kind" || name == "sourceId" || name == "sourceIds" { continue }
+        let value = q.field(name)
+        if !value.number() || value.num() != value.uint().to_f64() { fail bad_view("expected unsigned $name") }
+    }
+    if q.s("version") != "$kind-v1" || (v.rate != 44100 && v.rate != 48000 && v.rate != 96000) ||
+        v.start >= v.end || v.end > 9007199254740991 ||
+        ((!grid && !wave) && (v.size == 0 || v.size > 2048 || v.offset > 65536)) ||
+        ((wave || notes) && v.end - v.start > v.rate * 60) { fail bad_view("invalid version, rate, page or frame range") }
+    if q.s("projectHash") != hash {
+        if wave { fail bad_view("invalid waveform identity") }
+        fail error("STALE_COMPANION_QUERY","query belongs to another project revision")
+    }
+    v
+}
+
+pub fn Page.include(mut page: Page, v: Viewport, start: u64, end: u64) -> bool fails { EngineError } {
+    page.index += 1
+    if start >= v.end || end <= v.start || end <= start { return false }
+    page.found += 1
+    if page.found > 65536 { fail limit("viewport exceeds 65536 occurrences") }
+    page.found > v.offset && page.rows.len() < v.size
+}
+priv fn optional_id(id: str) -> str { if id == "" { "null" } else { quote(id) } }
+pub fn Page.span(mut page: Page, c: MusicalClock, v: Viewport, kind: str, id: str, instance: str, base: str,
+                 start: Fraction, end: Fraction) fails { EngineError } {
+    let a = c.frame(start,v.rate)?
+    let b = c.frame(end,v.rate)?
+    let ordinal = page.index
+    if !page.include(v,a,b)? { return }
+    page.rows.push(object([("ordinal","$ordinal"),("kind",quote(kind)),("id",quote(id)),
+        ("instanceId",optional_id(instance)),("sectionId",optional_id(base)),("startFrame","$a"),("endFrame","$b"),
+        ("startBeats",start.coordinate()),("endBeats",end.coordinate()),("startBars",c.exact_bar(start)?.coordinate()),
+        ("endBars",c.exact_bar(end)?.coordinate())]))
+}
+priv fn timeline_page(p: J, c: MusicalClock, v: Viewport, mut page: Page) fails { EngineError } {
+    page.fields.push(("graphExtentFromPreparedPlan",std.json.encode(!timeline(p))))
+    if source_kind(p) == "playable" {
+        for source in p.field("standalone").field("playable").field("sources").items() {
+            page.span(c,v,"pattern",source.s("pattern"),"","",whole(0),exact_beat(source.field("durationBeats"))?)?
+        }
+    }
+    if source_kind(p) != "arrangement" { return }
+    let layout = arrangement_layout(p,c,v.rate)?
+    let items = p.field("arrangements").field(p.field("roots").s("arrangement")).field("items").items()
+    let i: u64 = 0
+    for item in items {
+        if item.s("kind") == "clip" { continue }
+        let section = layout.sections[i]
+        page.span(c,v,"section",section.name,section.instance,item.s("section"),section.start,section.end)?
+        i += 1
+    }
+    i = 0
+    let j: u64 = 0
+    for item in items {
+        let count: u64 = 1
+        if item.s("kind") != "clip" {
+            let section = layout.sections[i]
+            let data = p.field("sections").field(section.name)
+            for source in data.field("sources").items() {
+                page.span(c,v,"pattern",source.s("pattern"),section.instance,item.s("section"),section.start,section.end)?
+            }
+            count = data.field("clips").len()
+            i += 1
+        }
+        for _ in 0..count {
+            let clip = layout.clips[j]
+            page.span(c,v,"clip",clip.name,"","",clip.start_beat,clip.end_beat)?
+            j += 1
+        }
+    }
+}
+
+priv fn note_page(p: J, q: J, c: MusicalClock, v: Viewport, mut page: Page) needs { Libm } fails { EngineError } {
+    let selected: Set<str> = Set.new()
+    let batch = q.field("sourceIds")
+    let single = q.field("sourceId")
+    if !single.empty() && batch.empty() {
+        let _ = selected.insert(single.text())
+        page.fields.push(("sourceId",quote(single.text())))
+    } else if single.empty() && batch.array() && batch.len() >= 1 && batch.len() <= 64 {
+        for id in batch.items() {
+            if !selected.insert(id.text()) { fail bad_view("expected distinct note source IDs") }
+        }
+        page.fields.push(("sourceIds",canonical(batch)))
+    } else { fail bad_view("expected one sourceId or one to 64 sourceIds") }
+    for id in selected.items_view() {
+        if id.len() == 0 || id.len() > 128 { fail bad_view("expected bounded note source IDs") }
+        if p.field("patterns").field(id).missing() || !timeline(p) {
+            fail error("NOTE_DATA_UNAVAILABLE","source has no effective note pattern")
+        }
+    }
+    let perf = Performance { rate:v.rate, frames:v.end, seed:0, metadata:true }
+    if source_kind(p) == "arrangement" {
+        let layout = arrangement_layout(p,c,v.rate)?
+        for section in layout.sections {
+            let data = p.field("sections").field(section.name)
+            for source in data.field("sources").items() {
+                if !selected.contains(source.s("pattern")) { continue }
+                let place = Placement { instance:section.instance.clone(), offset:section.start, cycle:exact_beat(source.field("cycleBeats"))?,
+                    length:section.end.minus(section.start)?, window:section.window }
+                schedule_part(mut perf,p,source,c,place)?
+            }
+        }
+    } else {
+        for source in p.field("standalone").field("playable").field("sources").items() {
+            if selected.contains(source.s("pattern")) { schedule_part(mut perf,p,source,c,Placement {})? }
+        }
+    }
+    for part in perf.parts {
+        let cut = part.window.cut
+        for note in part.notes {
+            if !page.include(v,note.start,std.num.min(cut,note.off))? { continue }
+            page.rows.push(object([("sourceId",quote(part.id)),("occurrenceId",quote(note.id)),("instrumentId",quote(part.instrument)),
+                ("midi",num(note.midi)),("frequencyHz",std.json.encode(note.pitch.to_f32())),("velocity",std.json.encode(note.velocity)),
+                ("onsetFrame","${note.start}"),("gateEndFrame","${note.off}"),("sectionCutFrame",if cut == std.u64.MAX { "null" } else { "$cut" }),
+                ("onsetBeats",note.onset.coordinate()),("gateEndBeats",note.gate_end.coordinate()),("onsetBars",c.exact_bar(note.onset)?.coordinate())]))
+        }
+    }
+}
+
+priv fn grid_page(c: MusicalClock, v: Viewport, mut page: Page) fails { EngineError } {
+    let lo: u64 = 0
+    let hi: u64 = 1
+    while c.frame(c.beat_of_bar(whole(hi))?,v.rate)? <= v.start {
+        if hi >= 4294967296 { fail limit("grid exceeds bar limit") }
+        lo = hi
+        hi *= 2
+    }
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if c.frame(c.beat_of_bar(whole(mid))?,v.rate)? <= v.start { lo = mid } else { hi = mid }
+    }
+    let count: u64 = 0
+    loop {
+        let start = c.beat_of_bar(whole(lo))?
+        let end = c.beat_of_bar(whole(lo + 1))?
+        let a = c.frame(start,v.rate)?
+        let b = c.frame(end,v.rate)?
+        let meter = anchor(c.bars,whole(lo),true)
+        count += meter.top
+        if b <= a || page.rows.len() >= 2048 || count > 16384 || lo >= 4294967296 { fail limit("narrow the musical grid viewport") }
+        let ticks: Vec<str> = []
+        for i in 0..meter.top {
+            let at = start.add_time(ratio(i * 4,meter.bottom))?
+            ticks.push(object([("beat","${i+1}"),("frame","${c.frame(at,v.rate)?}"),("quarterBeats",at.coordinate())]))
+        }
+        page.rows.push(object([("bar","$lo"),("startFrame","$a"),("endFrame","$b"),
+            ("startBeats",start.coordinate()),("endBeats",end.coordinate()),("numerator","${meter.top}"),
+            ("denominator","${meter.bottom}"),("beats",array(ticks))]))
+        if b >= v.end { break }
+        lo += 1
+    }
+}
+
+priv fn metadata_page(p: J, q: J, hash: str, kind: str) -> str needs { Libm } fails { EngineError } {
+    let v = viewport(q,hash,kind)?
+    let c = musical_clock(p)?
+    let page = Page { fields:[("version",quote(q.s("version"))),("projectHash",quote(hash)),("sampleRate","${v.rate}"),
+        ("startFrame","${v.start}"),("endFrame","${v.end}")] }
+    let name = match kind {
+        "companion-grid" => { grid_page(c,v,mut page)?; "bars" },
+        "companion-notes" => { note_page(p,q,c,v,mut page)?; "notes" },
+        "companion-timeline" => { timeline_page(p,c,v,mut page)?; "spans" },
+        _ => fail bad_view("unsupported metadata query"),
+    }
+    if kind != "companion-grid" {
+        page.fields.push(("offset","${v.offset}"))
+        page.fields.push(("nextOffset",if page.found > v.offset + v.size { "${v.offset+v.size}" } else { "null" }))
+    }
+    page.fields.push((name,array(page.rows)))
+    let result = object(page.fields)
+    if result.len() > 1048576 { fail limit("companion response exceeds 1 MiB") }
+    result
+}
+
+priv fn metadata_line(p: J, hash: str, line: [u8]) -> str needs { Libm } fails { EngineError } {
+    let query = parse_bytes(line)?
+    let q = root(query)
+    let kind = match q.s("version") {
+        "companion-grid-v1" => "companion-grid",
+        "companion-notes-v1" => "companion-notes",
+        "companion-timeline-v1" => "companion-timeline",
+        _ => fail bad_view("unsupported metadata query"),
+    }
+    metadata_page(p,q,hash,kind)?
+}
+
+// One immutable project per pipe. A bad page can be retried, a truncated
+// frame cannot safely be resynchronized. Never buffer the whole stdin stream.
+priv fn metadata_loop(p: J, hash: str) needs { std.sys.Stdio, Libm } fails { EngineError } {
+    let line = std.bytes.Bytes.new()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        bytes.clear()
+        let count = std.sys.Stdio.read_in_max(mut bytes,16384) catch { _ => fail error("IO_ERROR","cannot read metadata request") }
+        if count == 0 && line.len() == 0 { return }
+        if count == 0 { fail limit("truncated metadata line") }
+        for b in bytes.view_of() {
+            if b == '\n' {
+                let body = metadata_line(p,hash,line.view_of()) catch { e => failure(e) }
+                std.sys.Stdio.write_out("$body\n") catch { _ => return }
+                line.clear()
+            } else {
+                if line.len() >= 16384 { fail limit("metadata line exceeds 16 KiB") }
+                line.push_byte(b)
+            }
+        }
+    }
+}
+
+priv fn metadata_options(file: str) -> std.json.Doc from {} needs { std.sys.Stdio, std.sys.Fs } fails { EngineError } {
+    let bytes = if file == "-" {
+        let stdin = std.sys.Stdio.read_all_bytes(16384) catch { _ => fail limit("metadata request exceeds 16 KiB") }
+        std.bytes.Bytes.into_vec(move stdin)
+    } else { read_file(file)? }
+    if bytes.len() > 16384 { fail limit("metadata request exceeds 16 KiB") }
+    let doc = std.json.Doc.new()
+    doc.parse_bytes_into(bytes) catch { e => fail bad_view(e.format()) }
+    doc
+}

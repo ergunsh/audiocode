@@ -4,7 +4,7 @@ namespace audiocode
 // when a render starts at a range boundary or the host changes block size.
 @derive(Copy)
 pub struct Segment { at: f64, value: f64, slope: f64 }
-pub struct MusicalClock { tempo: Vec<Segment> = [], meter: Vec<Segment> = [] }
+pub struct MusicalClock { tempo: Vec<Segment> = [], meter: Vec<Segment> = [], times: Vec<Anchor> = [], bars: Vec<Anchor> = [] }
 
 priv fn segment(lines: [Segment], position: f64, inverse: bool) -> Segment {
     let lo: u64 = 0
@@ -50,7 +50,12 @@ priv fn musical_clock(v: J) -> MusicalClock fails { EngineError } {
         if p.field("bpm").s("unit") != "bpm" || bpm <= 0.0 {
             fail error("INVALID_TEMPO", "tempo requires positive BPM")
         }
-        let seconds = if previous < 0.0 { 0.0 } else { clock.seconds(at) }
+        let beat = decimal_time(p.field("atBeats"))?
+        let speed = decimal_time(p.field("bpm").field("value"))?
+        let scale = whole(60).times(Fraction { n:speed.d,d:speed.n })?
+        let position = if previous < 0.0 { whole(0) } else { clock.exact_seconds(beat)? }
+        clock.times.push(Anchor { beat,position,scale })
+        let seconds = position.real()
         clock.tempo.push(Segment { at: seconds, value: at, slope: bpm / 60.0 })
         previous = at
     }
@@ -60,10 +65,14 @@ priv fn musical_clock(v: J) -> MusicalClock fails { EngineError } {
         let top = p.field("numerator").uint()
         let bottom = p.field("denominator").uint()
         if !p.field("atBeats").number() || at <= previous || (previous < 0.0 && at != 0.0)
-            || top == 0 || (bottom != 2 && bottom != 4 && bottom != 8 && bottom != 16) {
+            || top == 0 || top > 4294967295 || (bottom != 2 && bottom != 4 && bottom != 8 && bottom != 16) {
             fail error("INVALID_METER_MAP", "invalid meter point")
         }
-        let bar = if previous < 0.0 { 0.0 } else { clock.bar(at) }
+        let beat = decimal_time(p.field("atBeats"))?
+        let position = if previous < 0.0 { whole(0) } else { clock.exact_bar(beat)? }
+        if position.d != 1 { fail error("INVALID_METER_MAP","meter changes must fall on a bar boundary") }
+        clock.bars.push(Anchor { beat,position,scale:ratio(bottom,top * 4),top,bottom })
+        let bar = position.real()
         clock.meter.push(Segment { at, value: bar, slope: bottom.to_f64() / (top.to_f64() * 4.0) })
         previous = at
     }
@@ -71,9 +80,5 @@ priv fn musical_clock(v: J) -> MusicalClock fails { EngineError } {
 }
 
 priv fn beats(v: J) -> f64 fails { EngineError } {
-    if v.number() { return v.num() }
-    let a = std.num.parse_f64(v.s("numerator")) ?? -1.0
-    let b = std.num.parse_f64(v.s("denominator")) ?? -1.0
-    if a < 0.0 || b <= 0.0 || !a.is_finite() || !b.is_finite() { fail invalid("invalid musical time") }
-    a / b
+    exact_beat(v)?.real()
 }

@@ -92,8 +92,8 @@ priv fn project_duration(p: J, rate: f64, buffer_frames: u64) -> f64 fails { Eng
     if timeline(p) {
         let metadata = source.field(source_kind(p))
         let clock = musical_clock(p)?
-        let duration = beats(metadata.field("durationBeats"))?
-        return round_even(clock.seconds(duration) * rate) / rate + metadata.f("tailSeconds")
+        let duration = exact_beat(metadata.field("durationBeats"))?
+        return clock.frame(duration,rate.to_u64())?.to_f64() / rate + metadata.f("tailSeconds")
     }
     if source.field("durationSeconds").number() {
         let seconds = source.f("durationSeconds")
@@ -119,13 +119,13 @@ priv fn range_seconds(p: J, range: J) -> (f64, f64) fails { EngineError } {
     if end <= start { fail bad_range() }
     if unit == "seconds" { return (start, end) }
     let clock = musical_clock(p)?
+    let first = decimal_time(range.field("start").field("value"))?
+    let last = decimal_time(range.field("end").field("value"))?
     if unit == "bars" {
-        let a = segment(clock.meter, start, true)
-        let b = segment(clock.meter, end, true)
-        start = a.at + (start - a.value) / a.slope
-        end = b.at + (end - b.value) / b.slope
+        first = clock.beat_of_bar(first)?
+        last = clock.beat_of_bar(last)?
     }
-    (clock.seconds(start), clock.seconds(end))
+    (clock.exact_seconds(first)?.real(),clock.exact_seconds(last)?.real())
 }
 
 priv fn resolve_range(mut r: Request, p: J, range: J, duration: f64) fails { EngineError } {

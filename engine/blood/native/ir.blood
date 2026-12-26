@@ -163,7 +163,7 @@ priv fn validate_graph(p: J, g: J) fails { EngineError } {
     }
 }
 
-priv fn validate_project(p: J) fails { EngineError } {
+priv fn validate_project(p: J) needs { Libm } fails { EngineError } {
     expect_fields(p, ["schemaVersion","engineProfile","assets","materializations","dspGraphs",
         "instruments","patterns","sections","clips","arrangements","effects","tempoMap",
         "meterMap","buses","masters","roots","aliases","standalone"], "INVALID_IR")?
@@ -171,6 +171,7 @@ priv fn validate_project(p: J) fails { EngineError } {
         fail error("UNSUPPORTED_SCHEMA_VERSION", "engine requires schema 2.28")
     }
     validate_profile(p)?
+    validate_clips(p)?
     check(p.field("masters").len() == 1 && p.field("masters").field(master_id(p)).s("id") == master_id(p), "missing master root")?
     public_id(master_id(p))?
     check(!p.field("buses").field(main_bus_id(p)).missing(), "master input bus is missing")?

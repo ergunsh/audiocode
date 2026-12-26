@@ -25,6 +25,7 @@ pub fn J.string(v: J) -> bool { if v.present { return v.node.is_str() }; false }
 pub fn J.number(v: J) -> bool { if v.present { return v.node.is_number() }; false }
 pub fn J.len(v: J) -> u64 { if v.present { return v.node.len() }; 0 }
 pub fn J.text(v: J) -> str { if v.present { return v.node.as_str() ?? "" }; "" }
+pub fn J.boolean(v: J) -> bool { if v.present { return v.node.is_bool() }; false }
 pub fn J.flag(v: J) -> bool { if v.present { return v.node.as_bool() ?? false }; false }
 pub fn J.uint(v: J) -> u64 { if v.present { return v.node.as_u64() ?? 0 }; 0 }
 pub fn J.int(v: J) -> i64 { if v.present { return v.node.as_i64() ?? 0 }; 0 }

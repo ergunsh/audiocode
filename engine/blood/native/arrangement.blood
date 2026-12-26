@@ -3,13 +3,13 @@ namespace audiocode
 @derive(Copy)
 pub enum Transition { None, Cut, Overlap, Fade }
 @derive(Copy)
-pub struct Boundary { kind: Transition = .None, amount: f64 = 0.0, bars: bool = false }
+pub struct Boundary { kind: Transition = .None, amount: Fraction = Fraction { n:0,d:1 }, bars: bool = false }
 pub struct Section {
-    name: str, instance: str, start: f64, end: f64, window: SectionWindow,
+    name: str, instance: str, start: Fraction, end: Fraction, window: SectionWindow,
 }
 pub struct Clip {
     name: str, instance: str, start: u64, end: u64, original: u64, window: SectionWindow,
-    start_beat: f64, end_beat: f64,
+    start_beat: Fraction, end_beat: Fraction,
 }
 pub struct Layout { sections: Vec<Section> = [], clips: Vec<Clip> = [] }
 
@@ -24,32 +24,30 @@ priv fn boundary(v: J) -> Boundary fails { EngineError } {
         (unit != "bars" && unit != "beats") || duration.value() <= 0.0 {
         fail bad_transition("expected cut, fade or overlap with a positive musical duration")
     }
-    Boundary { kind: if kind == "fade" { .Fade } else { .Overlap }, amount: duration.value(), bars: unit == "bars" }
+    Boundary { kind: if kind == "fade" { .Fade } else { .Overlap }, amount: decimal_time(duration.field("value"))?, bars: unit == "bars" }
 }
 priv fn transition(item: J, base: J, key: str) -> Boundary fails { EngineError } {
     if !item.field(key).missing() { return boundary(item.field(key))? }
     boundary(base.field(key))?
 }
 
-pub fn MusicalClock.at_bar(c: MusicalClock, bar: f64) -> f64 {
-    let line = segment(c.meter, bar, true)
-    line.at + (bar - line.value) / line.slope
-}
-pub fn Boundary.shift(b: Boundary, c: MusicalClock, at: f64, backward: bool) -> f64 {
-    let delta = if backward { -b.amount } else { b.amount }
-    if b.bars { c.at_bar(c.bar(at) + delta) } else { at + delta }
+pub fn Boundary.shift(b: Boundary, c: MusicalClock, at: Fraction, backward: bool) -> Fraction fails { EngineError } {
+    let coordinate = if b.bars { c.exact_bar(at)? } else { at }
+    if backward && coordinate.before(b.amount) { fail bad_transition("transition before project origin") }
+    let shifted = coordinate.change(b.amount,backward)?
+    if b.bars { c.beat_of_bar(shifted)? } else { shifted }
 }
 
-priv fn place_clip(clip: J, instance: str, clock: MusicalClock, rate: u64, offset: f64, section_end: f64,
+priv fn place_clip(clip: J, instance: str, clock: MusicalClock, rate: u64, offset: Fraction, section_end: Fraction,
                    window: SectionWindow) -> Clip fails { EngineError } {
     check(clip.object(), "missing clip definition")?
-    let start = offset + beats(clip.field("timelineStart"))?
-    let end = start + beats(clip.field("timelineDuration"))?
-    let cropped = std.num.min(end, section_end)
-    let first = beat_frame(clock, start, rate)
-    check(start < cropped, "invalid clip extent")?
-    Clip { name: clip.s("id"), instance: instance.clone(), start: first, end: beat_frame(clock, cropped, rate),
-        original: beat_frame(clock, end, rate).saturating_sub(first), window, start_beat: start, end_beat: cropped }
+    let start = offset.add_time(exact_beat(clip.field("timelineStart"))?)?
+    let end = start.add_time(exact_beat(clip.field("timelineDuration"))?)?
+    let cropped = if end.before(section_end) { end } else { section_end }
+    let first = clock.frame(start, rate)?
+    check(start.before(cropped), "invalid clip extent")?
+    Clip { name: clip.s("id"), instance: instance.clone(), start: first, end: clock.frame(cropped, rate)?,
+        original: clock.frame(end, rate)?.saturating_sub(first), window, start_beat: start, end_beat: cropped }
 }
 
 priv fn arrangement_layout(p: J, clock: MusicalClock, rate: u64) -> Layout fails { EngineError } {
@@ -66,12 +64,12 @@ priv fn arrangement_layout(p: J, clock: MusicalClock, rate: u64) -> Layout fails
         if replacement != "" { name = replacement }
         let section = p.field("sections").field(name)
         check(base.object() && section.object(), "missing section definition")?
-        let length = beats(section.field("lengthBeats"))?
-        if length <= 0.0 { fail bad_transition("section length must be positive") }
+        let length = exact_beat(section.field("lengthBeats"))?
+        if length.n == 0 { fail bad_transition("section length must be positive") }
         let incoming = transition(item, base, "transitionIn")?
         let outgoing = transition(item, base, "transitionOut")?
         let n = layout.sections.len()
-        let start = 0.0
+        let start = whole(0)
         if n == 0 {
             if incoming.kind is .Overlap { fail bad_transition("overlap requires an adjacent section") }
         } else {
@@ -81,32 +79,32 @@ priv fn arrangement_layout(p: J, clock: MusicalClock, rate: u64) -> Layout fails
             start = layout.sections[n - 1].end
             let change = if previous.kind is .None { incoming } else { previous }
             if change.kind is .Cut {
-                let cut = beat_frame(clock, start, rate)
+                let cut = clock.frame(start, rate)?
                 layout.sections[n - 1].window.cut = cut
             }
             if change.kind is .Overlap {
                 let before = start
-                start = change.shift(clock, before, true)
-                if start < layout.sections[n - 1].start || start + length < before {
+                start = change.shift(clock, before, true)?
+                if start.before(layout.sections[n - 1].start) || start.add_time(length)?.before(before) {
                     fail bad_transition("overlap exceeds an adjacent section length")
                 }
             }
         }
-        let end = start + length
+        let end = start.add_time(length)?
         let window = SectionWindow {}
         if incoming.kind is .Fade {
-            let last = incoming.shift(clock, start, false)
-            if last > end { fail bad_transition("fade exceeds section length") }
-            window.fade_in_start = beat_frame(clock, start, rate)
-            window.fade_in_end = beat_frame(clock, last, rate)
+            let last = incoming.shift(clock, start, false)?
+            if end.before(last) { fail bad_transition("fade exceeds section length") }
+            window.fade_in_start = clock.frame(start, rate)?
+            window.fade_in_end = clock.frame(last, rate)?
         }
         if outgoing.kind is .Fade {
-            let first = outgoing.shift(clock, end, true)
-            if first < start { fail bad_transition("fade exceeds section length") }
-            window.fade_out_start = beat_frame(clock, first, rate)
-            window.fade_out_end = beat_frame(clock, end, rate)
+            let first = outgoing.shift(clock, end, true)?
+            if first.before(start) { fail bad_transition("fade exceeds section length") }
+            window.fade_out_start = clock.frame(first, rate)?
+            window.fade_out_end = clock.frame(end, rate)?
         }
-        if outgoing.kind is .Fade || outgoing.kind is .Cut { window.cut = beat_frame(clock, end, rate) }
+        if outgoing.kind is .Fade || outgoing.kind is .Cut { window.cut = clock.frame(end, rate)? }
         layout.sections.push(Section { name, instance, start, end, window })
         previous = outgoing
     }
@@ -117,7 +115,7 @@ priv fn arrangement_layout(p: J, clock: MusicalClock, rate: u64) -> Layout fails
     for item in song.field("items").items() {
         if item.s("kind") == "clip" {
             let clip = p.field("clips").field(item.s("clip"))
-            layout.clips.push(place_clip(clip, item.s("instanceId"), clock, rate, 0.0, std.f64.INFINITY, SectionWindow {})?)
+            layout.clips.push(place_clip(clip, item.s("instanceId"), clock, rate, whole(0), whole(std.u64.MAX), SectionWindow {})?)
         } else {
             let section = p.field("sections").field(layout.sections[i].name)
             for key in section.field("clips").items() {
@@ -138,7 +136,7 @@ priv fn arrangement(p: J, rate: u64, frames: u64, seed: i64, layout: Layout, clo
         let section = p.field("sections").field(entry.name)
         for source in section.field("sources").items() {
             let placement = Placement { instance: entry.instance.clone(), offset: entry.start,
-                cycle: beats(source.field("cycleBeats"))?, length: beats(section.field("lengthBeats"))?,
+                cycle: exact_beat(source.field("cycleBeats"))?, length: exact_beat(section.field("lengthBeats"))?,
                 window: entry.window }
             schedule_part(mut perf, p, source, clock, placement)?
         }
@@ -157,8 +155,8 @@ priv fn ghost_patterns(p: J, rate: u64, frames: u64, seed: i64, clock: MusicalCl
         if detector.s("kind") != "ghost-pattern" { continue }
         for source in detector.field("sources").items() {
             if !used.insert(source.s("pattern")) { continue }
-            let placement = Placement { cycle: beats(source.field("cycleBeats"))?,
-                length: clock.beat(frames.to_f64() / rate.to_f64()), ghost: true }
+            let placement = Placement { cycle: exact_beat(source.field("cycleBeats"))?,
+                ghost: true }
             schedule_part(mut perf, p, source, clock, placement)?
         }
     }

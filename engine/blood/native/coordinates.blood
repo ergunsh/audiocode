@@ -1,0 +1,118 @@
+namespace audiocode
+
+// Event placement and grid/viewport coordinates use rational beats. The
+// audio-rate control clock is the matching f64 projection. Integrate every
+// tempo step before rounding, with one ties-to-even operation per endpoint.
+priv fn clock_limit() -> EngineError { error("PATTERN_RESOURCE_LIMIT","musical coordinate exceeds its rational range") }
+
+priv fn whole(n: u64) -> Fraction { Fraction { n, d:1 } }
+pub fn Fraction.real(x: Fraction) -> f64 { x.n.to_f64() / x.d.to_f64() }
+pub fn Fraction.coordinate(x: Fraction) -> str {
+    object([("numerator",quote("${x.n}")),("denominator",quote("${x.d}"))])
+}
+pub fn Fraction.before(a: Fraction, b: Fraction) -> bool {
+    let x = std.u64.mul_wide(a.n,b.d)
+    let y = std.u64.mul_wide(b.n,a.d)
+    x.hi < y.hi || (x.hi == y.hi && x.lo < y.lo)
+}
+priv fn clock_mul(a: u64, b: u64) -> u64 fails { EngineError } {
+    let product = std.u64.mul_wide(a,b)
+    if product.hi != 0 { fail clock_limit() }
+    product.lo
+}
+pub fn Fraction.times(a: Fraction, b: Fraction) -> Fraction fails { EngineError } {
+    let x = gcd(a.n,b.d)
+    let y = gcd(a.d,b.n)
+    Fraction { n:clock_mul(a.n/x,b.n/y)?, d:clock_mul(a.d/y,b.d/x)? }
+}
+pub fn Fraction.change(a: Fraction, b: Fraction, subtract: bool) -> Fraction fails { EngineError } {
+    if b.n == 0 { return a }
+    let g = gcd(a.d,b.d)
+    let left = clock_mul(a.n,b.d/g)?
+    let right = clock_mul(b.n,a.d/g)?
+    let numerator = if subtract {
+        if right > left { fail error("INVALID_TIME_RANGE","musical position precedes project origin") }
+        left - right
+    } else {
+        if left > std.u64.MAX - right { fail clock_limit() }
+        left + right
+    }
+    let common = gcd(numerator,g)
+    Fraction { n:numerator/common, d:clock_mul(a.d/common,b.d/g)? }
+}
+pub fn Fraction.add_time(a: Fraction, b: Fraction) -> Fraction fails { EngineError } { a.change(b,false)? }
+pub fn Fraction.minus(a: Fraction, b: Fraction) -> Fraction fails { EngineError } { a.change(b,true)? }
+pub fn Fraction.frames(x: Fraction, rate: u64) -> u64 fails { EngineError } {
+    let (n,r) = mul_div(x.n,rate,x.d)?
+    if n > 9007199254740991 { fail clock_limit() }
+    if r > x.d - r || (r == x.d - r && n % 2 == 1) { n + 1 } else { n }
+}
+priv fn decimal_time(v: J) -> Fraction fails { EngineError } {
+    if !v.number() || v.num() < 0.0 { fail invalid("expected nonnegative musical time") }
+    if v.num() == 0.0 { return whole(0) }
+    let text = num(v.num())
+    let digits: [u8] = text
+    let n: u64 = 0
+    let scale: i64 = 0
+    let after_dot = false
+    for i in 0..digits.len() {
+        let c = digits[i]
+        if c == '.' { after_dot = true; continue }
+        if c == 'e' || c == 'E' {
+            let at = i + 1
+            if at < digits.len() && digits[at] == '+' { at += 1 }
+            let exponent = std.num.parse_i64_bytes(digits[at..]) catch { _ => fail clock_limit() }
+            scale -= exponent
+            break
+        }
+        if c < '0' || c > '9' { fail clock_limit() }
+        let scaled = clock_mul(n,10)?
+        if scaled > std.u64.MAX - (c - '0').to_u64() { fail clock_limit() }
+        n = scaled + (c - '0').to_u64()
+        if after_dot { scale += 1 }
+    }
+    let f = whole(n)
+    while scale > 0 { f = f.times(Fraction { n:1, d:10 })?; scale -= 1 }
+    while scale < 0 { f = f.times(whole(10))?; scale += 1 }
+    f
+}
+priv fn exact_beat(v: J) -> Fraction fails { EngineError } {
+    if v.number() { return decimal_time(v)? }
+    let n = std.num.parse_u64(v.s("numerator")) catch { _ => fail invalid("invalid musical numerator") }
+    let d = std.num.parse_u64(v.s("denominator")) ?? 0
+    if d == 0 || n > 9223372036854775807 { fail invalid("invalid musical coordinate") }
+    ratio(n,d)
+}
+
+@derive(Copy)
+pub struct Anchor {
+    beat: Fraction, position: Fraction, scale: Fraction, top: u64 = 0, bottom: u64 = 0,
+}
+
+priv fn anchor(lines: [Anchor], key: Fraction, inverse: bool) -> Anchor {
+    let lo: u64 = 0
+    let hi = lines.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        let point = if inverse { lines[mid].position } else { lines[mid].beat }
+        if key.before(point) { hi = mid } else { lo = mid }
+    }
+    lines[lo]
+}
+priv fn convert_time(lines: [Anchor], beat: Fraction) -> Fraction fails { EngineError } {
+    let a = anchor(lines,beat,false)
+    a.position.add_time(beat.minus(a.beat)?.times(a.scale)?)?
+}
+pub fn MusicalClock.exact_seconds(c: MusicalClock, beat: Fraction) -> Fraction fails { EngineError } {
+    convert_time(c.times,beat)?
+}
+pub fn MusicalClock.frame(c: MusicalClock, beat: Fraction, rate: u64) -> u64 fails { EngineError } {
+    c.exact_seconds(beat)?.frames(rate)?
+}
+pub fn MusicalClock.exact_bar(c: MusicalClock, beat: Fraction) -> Fraction fails { EngineError } {
+    convert_time(c.bars,beat)?
+}
+pub fn MusicalClock.beat_of_bar(c: MusicalClock, bar: Fraction) -> Fraction fails { EngineError } {
+    let a = anchor(c.bars,bar,true)
+    a.beat.add_time(bar.minus(a.position)?.times(Fraction { n:a.scale.d, d:a.scale.n })?)?
+}

@@ -62,13 +62,20 @@ pub fn Command.dir(c: Command, key: str) -> str fails { EngineError } {
     path
 }
 
-priv fn run(c: Command) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
+priv fn run(c: Command) -> str needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, Libm } fails { EngineError } {
     let started = std.sys.Clock.now()
     if c.cmd == "import" { return import_sample(c)? }
-    if c.cmd == "build" || c.cmd == "render" || c.cmd == "estimate" || c.cmd == "dev-prepare" || query_method(c.cmd) != "" || c.cmd == "source-info" || c.cmd == "source-slices" {
+    if c.cmd.starts_with("companion-") || c.cmd == "build" || c.cmd == "render" || c.cmd == "estimate" || c.cmd == "dev-prepare" || query_method(c.cmd) != "" || c.cmd == "source-info" || c.cmd == "source-slices" {
         let doc = read_doc(c.arg("--ir")?)?
         let p = root(doc)
         validate_project(p)?
+        if c.cmd.starts_with("companion-") {
+            let hash = digest(canonical(p))
+            if c.cmd == "companion-metadata" { metadata_loop(p,hash)?; return "" }
+            let options = metadata_options(c.arg("--options")?)?
+            if c.cmd == "companion-waveform" { return waveform(p,root(options),hash,c.dir("--artifact-root")?)? }
+            return metadata_page(p,root(options),hash,c.cmd)?
+        }
         if c.cmd == "source-info" || c.cmd == "source-slices" { return source_info(c,p)? }
         if c.cmd == "build" { return summarize(p, digest(canonical(p))) }
         let options = read_doc(c.arg("--options")?)?
@@ -85,6 +92,7 @@ pub fn main() -> u8 {
             .Ok(text) => (text, 0u8),
             .Err(e) => (failure(e), 1u8),
         }
+        if output == "" { return status }
         std.sys.Stdio.write_out("$output\n") catch { _ => return 1 }
         status
     }

@@ -1,0 +1,102 @@
+namespace audiocode
+
+// Validate the finite source and the *original* destination duration. Section
+// cuts only shorten playback. The transform and its fades still span the
+// complete clip window, even if the last frame is never audible.
+priv fn validate_clips(p: J) needs { Libm } fails { EngineError } {
+    let clips = p.field("clips")
+    if clips.len() == 0 { return }
+    check(source_kind(p) == "arrangement","clips require an arrangement")?
+    let clock = musical_clock(p)?
+    for id in clips.keys() {
+        let v = clips.field(id)
+        let g = p.field("dspGraphs").field(v.s("graph"))
+        let scope = v.s("coordinateScope")
+        check(v.s("id") == id && (scope == "arrangement" || scope == "section") && g.object() &&
+            g.s("root") == v.s("root") && v.field("gainDb").number(), "invalid clip identity, scope, gain or graph")?
+        let offset = beats(v.field("timelineStart"))?
+        let len = beats(v.field("timelineDuration"))?
+        check(offset >= 0.0 && len > 0.0,"invalid clip start or duration")?
+        let a = v.field("adaptation")
+        let m = p.field("materializations").field(v.s("materialization"))
+        let asset = p.field("assets").field(v.s("asset"))
+        let buffer = v.s("sourceKind") == "buffer"
+        let signal = v.s("sourceKind") == "signal"
+        if signal {
+            check(a.empty() && offset == 0.0 && scope == "arrangement" && v.field("asset").empty() &&
+                v.field("materialization").empty() && len == beats(p.field("standalone").field("arrangement").field("durationBeats"))?,
+                "continuous signal must cover the project extent from zero")?
+        } else if buffer {
+            check(asset.object() && v.field("materialization").empty(),"missing clip asset")?
+        } else {
+            check(v.s("sourceKind") == "materialization" && m.object() && v.field("asset").empty(),"invalid clip source")?
+        }
+        if a.empty() { continue }
+        expect_fields(a,["sourceRangeMs","reverse","rate","stretch","transpose","quality","fadeInMs","fadeOutMs"],"INVALID_CLIP")?
+        for key in ["rate","transpose","fadeInMs","fadeOutMs"] {
+            if !a.field(key).number() { fail invalid_clip("expected numeric clip $key") }
+        }
+        for key in ["reverse","stretch"] {
+            if !a.field(key).boolean() { fail invalid_clip("expected boolean clip $key") }
+        }
+        if a.f("rate") <= 0.0 || a.f("fadeInMs") < 0.0 || a.f("fadeOutMs") < 0.0 ||
+            (a.s("quality") != "preview" && a.s("quality") != "final") || g.field("nodes").len() != 1 {
+            fail invalid_clip("invalid clip adaptation")
+        }
+        let pitch = Libm.pow(2.0,a.f("transpose") / 12.0)
+        if !pitch.is_finite() || pitch <= 0.0 { fail limit("clip pitch exceeds its finite workspace") }
+        let range = a.field("sourceRangeMs")
+        if !range.empty() {
+            let duration = if buffer {
+                asset.f("frames") / asset.f("sampleRate") * 1000.0
+            } else { m.f("durationMs") + m.f("tailMs") }
+            if !range.array() || range.len() != 2 || !range.at(0).number() || !range.at(1).number() ||
+                range.at(0).num() < 0.0 || range.at(0).num() >= range.at(1).num() || range.at(1).num() > duration {
+                fail bad_range()
+            }
+        }
+    }
+    let layout = arrangement_layout(p,clock,48000)?
+    for item in layout.clips {
+        let v = clips.field(item.name)
+        let a = v.field("adaptation")
+        let end = item.start_beat.add_time(exact_beat(v.field("timelineDuration"))?)?
+        let length = (clock.exact_seconds(end)?.real() - clock.exact_seconds(item.start_beat)?.real()) * 1000.0 + 0.0000001
+        if a.f("fadeInMs") > length || a.f("fadeOutMs") > length { fail invalid_clip("fade exceeds clip duration") }
+    }
+}
+
+// Bound the working set before fetching a sample or rendering a frozen graph.
+// Selection and resampling also allocate when pitch and stretch are disabled.
+priv fn admit_clips(p: J, rate: u64) needs { Libm } fails { EngineError } {
+    if p.field("clips").len() == 0 { return }
+    let layout = arrangement_layout(p,musical_clock(p)?,rate)?
+    for item in layout.clips {
+        let v = p.field("clips").field(item.name)
+        let a = v.field("adaptation")
+        if a.empty() { continue }
+        let m = p.field("materializations").field(v.s("materialization"))
+        let asset = p.field("assets").field(v.s("asset"))
+        let buffer = v.s("sourceKind") == "buffer"
+        let channels = if buffer { asset.field("channels").uint() } else { 2u64 }
+        let source_rate = if buffer { asset.f("sampleRate") } else { rate.to_f64() }
+        let frames = if buffer { asset.f("frames") } else { round_even((m.f("durationMs") + m.f("tailMs")) / 1000.0 * source_rate) }
+        if frames <= 0.0 || item.original == 0 || source_rate <= 0.0 || channels < 1 || channels > 2 {
+            fail invalid_clip("clip preparation requires nonempty source geometry")
+        }
+        let n = clip_extent(frames)?
+        let window = clip_extent(item.original.to_f64())?
+        let range = a.field("sourceRangeMs")
+        let selection = if range.empty() { n } else {
+            std.num.min(n,clip_extent(((range.at(1).num() - range.at(0).num()) / 1000.0 * source_rate).ceil() + 1.0)?)
+        }
+        let rated = clip_extent(selection.to_f64() * rate.to_f64() / source_rate / a.f("rate"))?
+        let work = (n + selection + rated + window) * channels * 4 + 1048576
+        if a.field("stretch").flag() || a.f("transpose") != 0.0 {
+            let natural = if a.field("stretch").flag() { window } else { rated }
+            let shifted = clip_extent(natural.to_f64() * Libm.pow(2.0,a.f("transpose") / 12.0))?
+            work += 33554432 + (rated + 2 * shifted) * channels * 4
+        }
+        if work > 268435456 { fail limit("clip preparation exceeds 256 MiB") }
+    }
+}
