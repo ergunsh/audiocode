@@ -123,26 +123,52 @@ pub fn BandFrames.values(g: BandFrames, wave: u32, weights: [f64]) -> [f32;4] ne
     }
     let count = if !weights.is_empty() { weights.len() } else if min_step == 0.0 { 4096 }
         else { std.num.clamp((0.49/min_step).ceil(),1.0,4096.0).to_u64() }
-    let s = std.simd.f64x4.from_array(a)
-    let c = std.simd.f64x4.from_array(b)
-    let ws = std.simd.f64x4.from_array(wa)
-    let wc = std.simd.f64x4.from_array(wb)
+    let seed = Harmonics {
+        s:std.simd.f64x4.from_array(a), c:std.simd.f64x4.from_array(b),
+        ws:std.simd.f64x4.from_array(wa), wc:std.simd.f64x4.from_array(wb),
+        offset:std.simd.f64x4.from_array(offset), min_step, max_step,
+    }
+    // A literal frequency already has a guard-band table. Specialize that
+    // loop per waveform, keeping width and phase independent for each lane.
+    let sum = if weights.is_empty() { seed.sum(g,wave,weights,count,false) }
+    else if wave == 1 { seed.sum(g,1,weights,count,true) }
+    else if wave == 2 { seed.sum(g,2,weights,count,true) }
+    else { seed.sum(g,3,weights,count,true) }
+    let v = std.simd.f64x4.to_array(sum)
+    [v[0].to_f32(),v[1].to_f32(),v[2].to_f32(),v[3].to_f32()]
+}
+
+priv struct Harmonics {
+    s: simd<f64,4>, c: simd<f64,4>, ws: simd<f64,4>, wc: simd<f64,4>,
+    offset: simd<f64,4>, min_step: f64, max_step: f64,
+}
+
+// All callers cap a table at 4096 entries. Keep the integer-to-double
+// conversion narrow and the division in the same order as the scalar wave.
+@inline(always)
+priv fn Harmonics.sum(seed: Harmonics, g: BandFrames, wave: u32, weights: [f64], count: u64,
+                      fixed_weights: bool) -> simd<f64,4> needs { Libm } {
+    let square = wave == 2
+    let s = seed.s
+    let c = seed.c
+    let ws = seed.ws
+    let wc = seed.wc
     let sin = s
     let cos = c
     let shifted_sin = ws
     let shifted_cos = wc
-    let sum = std.simd.f64x4.from_array(offset)
+    let sum = seed.offset
     let coefficient = std.simd.f64x4.splat(match wave {
         1 => -2.0/std.f64.PI, 2 => 2.0/std.f64.PI, _ => -8.0/(std.f64.PI*std.f64.PI),
     })
     for k in 1..=count {
         if wave != 3 || k%2 == 1 {
-            let h = k.to_f64()
+            let h = k.to_u32().to_f64()
             let term = coefficient * (if square { sin-shifted_sin } else if wave == 1 { sin } else { cos }) /
                 std.simd.f64x4.splat(if wave == 3 { h*h } else { h })
-            if !weights.is_empty() { sum = sum + std.simd.f64x4.splat(weights[k-1])*term }
-            else if h*max_step <= 0.45 || k == 1 { sum = sum + term }
-            else if min_step == max_step { sum = sum + std.simd.f64x4.splat(harmonic_weight(k,min_step))*term }
+            if fixed_weights { sum = sum + std.simd.f64x4.splat(weights[k-1])*term }
+            else if h*seed.max_step <= 0.45 || k == 1 { sum = sum + term }
+            else if seed.min_step == seed.max_step { sum = sum + std.simd.f64x4.splat(harmonic_weight(k,seed.min_step))*term }
             else {
                 let w: [f64;4] = [0.0,0.0,0.0,0.0]
                 for j in 0u64..4 { w[j] = harmonic_weight(k,g.step[j]) }
@@ -158,8 +184,7 @@ pub fn BandFrames.values(g: BandFrames, wave: u32, weights: [f64]) -> [f32;4] ne
             shifted_sin = other
         }
     }
-    let v = std.simd.f64x4.to_array(sum)
-    [v[0].to_f32(),v[1].to_f32(),v[2].to_f32(),v[3].to_f32()]
+    sum
 }
 
 test "parallel harmonics preserve scalar bits through the raised-cosine band" {
@@ -168,6 +193,11 @@ test "parallel harmonics preserve scalar bits through the raised-cosine band" {
             let g = BandFrames { phase:[0.011,0.2,0.47,0.927],width:[0.05,0.4,0.65,0.90] }
             for step in [0.0f64,0.00431,0.23,0.489] {
                 for j in 0u64..4 { g.step[j] = std.num.min(0.49,step+j.to_f64()*0.00121) }
+                let table = harmonic_table(step*48000.0,48000.0)
+                let y = g.values(wave,table)
+                for j in 0u64..4 {
+                    assert y[j].to_bits() == partials(wave,g.phase[j],step,g.width[j],table).to_bits()
+                }
                 let x = g.values(wave,[])
                 for j in 0u64..4 {
                     assert x[j].to_bits() == partials(wave,g.phase[j],g.step[j],g.width[j],[]).to_bits()
