@@ -218,7 +218,7 @@ priv fn metadata_loop(p: J, hash: str) needs { std.sys.Stdio, Libm } fails { Eng
         for b in bytes.view_of() {
             if b == '\n' {
                 let body = metadata_line(p,hash,line.view_of()) catch { e => failure(e) }
-                std.sys.Stdio.write_out("$body\n") catch { _ => return }
+                std.sys.Stdio.write_out("$body\n") catch { std.sys.IoError { .. } => return }
                 line.clear()
             } else {
                 if line.len() >= 16384 { fail limit("metadata line exceeds 16 KiB") }

@@ -26,7 +26,7 @@ priv fn prepare_job(job: Prepare) -> Prepared needs { std.tasks.Tasks, std.sys.F
 
 priv fn prepare_worker(inbox: std.sync.Channel<Prepare>, results: std.sync.Channel<Prepared>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.os.Libc, NativeStretch, Libm } {
     loop {
-        let job = inbox.recv() catch { _ => return }
+        let job = inbox.recv() catch { std.sync.ChannelClosed { .. } => return }
         if inbox.is_closed() { return }
         let item = prepare_job(job)
         if inbox.len() > 0 { continue }

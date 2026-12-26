@@ -28,7 +28,7 @@ pub fn Cache.record(mut c: Cache, key: str, hit: bool) {
     while i < c.hits.len() {
         if c.hits[i] == key {
             if hit { return }
-            let _ = c.hits.swap_remove(i) catch { _ => return }
+            let _ = c.hits.swap_remove(i) catch { std.NotFound { .. } => return }
             break
         }
         i += 1

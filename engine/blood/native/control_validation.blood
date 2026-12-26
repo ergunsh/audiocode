@@ -203,8 +203,10 @@ priv fn control_shape(c: J) -> bool needs { Libm } fails { EngineError } {
             for name in ["input","output"] {
                 let pair = p.field(name)
                 require_control(pair.array() && pair.len() == 2,"expected two mapping endpoints")?
+                let input_unit = first.s("unit")
                 for value in pair.items() {
-                    let _ = tagged(value,if name == "input" { first.s("unit") } else { u.clone() })?
+                    if name == "input" { let _ = tagged(value,input_unit)? }
+                    else { let _ = tagged(value,u)? }
                 }
             }
             require_control(p.s("curve") == "linear" || p.s("curve") == "exponential","invalid mapping curve")?

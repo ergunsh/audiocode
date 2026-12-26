@@ -51,7 +51,8 @@ priv fn audition_gain(mut audio: Pcm, db: f64) needs { Libm } fails { EngineErro
 
 priv fn write_new(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path,.CreateNew)?
-    errdefer { std.sys.Fs.remove(path) catch { _ => {} } }
+    // Keep the original write error if best-effort cleanup also fails.
+    errdefer { let _ = try { std.sys.Fs.remove(path)? } }
     {
         errdefer std.sys.Fs.close_quiet(move file)
         std.sys.Fs.write_all(file,data)?

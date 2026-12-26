@@ -97,7 +97,7 @@ pub fn main() -> u8 {
             .Err(e) => (failure(e), 1u8),
         }
         if output == "" { return status }
-        std.sys.Stdio.write_out("$output\n") catch { _ => return 1 }
+        std.sys.Stdio.write_out("$output\n") catch { std.sys.IoError { .. } => return 1 }
         status
     }
 }

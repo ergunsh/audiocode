@@ -29,7 +29,7 @@ priv fn schema_directory(name: str) -> bool {
     digit
 }
 priv fn real_directory(path: str) -> bool needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch { _ => return false }
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
     st.kind is .Dir
 }
 priv fn directories(parent: str) -> Vec<str> needs { std.sys.Fs } fails { EngineError } {
@@ -51,16 +51,16 @@ priv fn recognized(kind: str, files: [str]) -> bool {
     files.len() == 2 && files[0] == "manifest.json" && files[1] == "native.pcm"
 }
 priv fn disk_entry(path: str, lock: str, kind: str) -> Option<CacheEntry> needs { std.sys.Fs } {
-    let guard = std.sys.Fs.stat(lock) catch { _ => return .None }
-    let stamp = std.sys.Fs.stat(path) catch { _ => return .None }
+    let guard = std.sys.Fs.stat(lock) catch { std.sys.IoError { .. } => return .None }
+    let stamp = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
     if !(guard.kind is .File) || !(stamp.kind is .Dir) { return .None }
-    let list = std.sys.Fs.list_lossless(path) catch { _ => return .None }
+    let list = std.sys.Fs.list_lossless(path) catch { std.sys.IoError { .. } => return .None }
     if list.invalid.len() != 0 || list.entries.len() > 3 { return .None }
     let files: Vec<str> = []
     let size: u64 = 0
     for entry in list.entries {
         if !(entry.kind is .File) { return .None }
-        let st = std.sys.Fs.stat("$path/${entry.name}") catch { _ => return .None }
+        let st = std.sys.Fs.stat("$path/${entry.name}") catch { std.sys.IoError { .. } => return .None }
         if !(st.kind is .File) { return .None }
         size = size.saturating_add(st.len)
         files.push(entry.name.clone())
@@ -102,14 +102,14 @@ priv fn inventory(root_dir: str, renders_only: bool) -> Inventory needs { std.sy
     out
 }
 priv fn evict(entry: CacheEntry, dry: bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { EngineError } {
-    let lock = std.os.lock_file(entry.lock) catch { _ => return false }
+    let lock = std.os.lock_file(entry.lock) catch { std.os.Errno { .. } => return false }
     defer std.os.close_quiet(move lock)
     if disk_entry(entry.path,entry.lock,entry.kind) is .Some(current) {
         if current.stamp != entry.stamp || current.size != entry.size { return false }
         if dry { return true }
         let retired = "${entry.path}.tmp-evict-${std.sys.Clock.now()}"
         if exists(retired) { return false }
-        std.sys.Fs.rename(entry.path,retired) catch { _ => return false }
+        std.sys.Fs.rename(entry.path,retired) catch { std.sys.IoError { .. } => return false }
         std.sys.Fs.remove_tree(retired) catch { _ => fail error("IO_ERROR","cannot remove retired cache object") }
         return true
     }
