@@ -3,23 +3,30 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { globSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { scratchDirectory } from '../verification/support/workspace.mjs';
 import { verifyErrors } from './verify-blood-errors.mjs';
-import { verifyLivePackets } from './verify-live-packets.mjs';
-import { enginePair, sha256, verifyArtifacts } from './engine-pair.mjs';
+import { livePackets } from './verify-live-packets.mjs';
+import { renderReference } from './render-reference.mjs';
+import { enginePair, engineSnapshot, sha256, verifyArtifacts } from './engine-pair.mjs';
 
-const { values } = parseArgs({ options: { full: { type: 'boolean' }, installed: { type: 'string' } } });
+const { values } = parseArgs({ options: {
+  full: { type:'boolean' }, installed: { type:'string' }, record: { type:'string' }, replay: { type:'string' },
+} });
+const reference = renderReference(values);
+const full = values.full || values.record || values.replay;
 await using scratch = await scratchDirectory(resolve('.audio/verification/blood-'));
-const engines = enginePair(scratch.path, values.installed);
+const engines = values.replay ? { blood:engineSnapshot('blood',scratch.path,values.installed) } :
+  enginePair(scratch.path,values.installed);
+const sides = Object.keys(engines);
 const fixturePaths = globSync('engine/tests/fixtures/*.ir.json').sort();
 assert(fixturePaths.length > 0);
 const instructions = { range: 'all', quality: 'preview', intent: 'preview', sampleRate: 48000,
   encoding: 'wav-f32', seed: 0, tail: 'truncate' };
 const profiles = [instructions];
 const seconds = value => ({ unit: 'seconds', value });
-if (values.full) profiles.push(
+if (full) profiles.push(
   { ...instructions, sampleRate: 44100, encoding: 'wav-pcm24', seed: 1337, tail: 'auto' },
   { ...instructions, sampleRate: 96000, encoding: 'wav-pcm24', seed: 1337,
     range: { kind: 'time-range', start: seconds(0.00213), end: seconds(0.069241) } },
@@ -68,60 +75,58 @@ function audio(side, root, result) {
   return { manifest, taps, diagnostics: result.diagnostics };
 }
 
-const rejectedProjects = verifyErrors(invoke, scratch.path);
+const rejectedProjects = verifyErrors(invoke, scratch.path, sides);
 const totals = { rejectedProjects, projects: 0, coldEstimates: 0, warmEstimates: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0, livePackets: 0 };
 for (const path of fixturePaths) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
-  const rust = invoke('rust', args);
-  assert(!rust.error, path);
-  assert.deepEqual(invoke('blood', args), rust, path);
+  const name = basename(path, '.ir.json');
+  const build = reference.verify(name + '/build', side => invoke(side, args));
+  assert(!build.error, path);
   totals.projects++;
   if (totals.projects % 10 === 0) console.log(totals.projects + '/' + fixturePaths.length + ' projects');
-  for (const options of profiles) {
+  for (const [index,options] of profiles.entries()) {
+    const key = name + '/' + index;
     await using workspace = await scratchDirectory(join(scratch.path, 'case-'));
     const opts = join(workspace.path, 'options.json');
     writeFileSync(opts, JSON.stringify(options));
     const roots = {};
     const render = (side, command = 'render') => invoke(side, [command, '--ir', path, '--target', ir.roots.master,
       '--project-root', process.cwd(), '--artifact-root', roots[side], '--options', opts]);
-    for (const side of ['rust', 'blood']) mkdirSync(roots[side] = join(workspace.path, side));
-    const verifyEstimate = () => {
-      const expected = render('rust', 'estimate');
-      const actual = render('blood', 'estimate');
-      if (expected.error) assert.equal(actual.error?.code, expected.error.code);
-      else assert.deepEqual(actual, expected, 'Estimate mismatch');
-    };
+    for (const side of sides) mkdirSync(roots[side] = join(workspace.path, side));
+    const estimate = label => reference.verify(key + '/' + label, side => {
+      const result = render(side, 'estimate');
+      return result.error ? { error:result.error.code } : result;
+    });
     try {
-      verifyEstimate();
+      estimate('cold');
       for (const root of Object.values(roots)) assert.deepEqual(readdirSync(root), [], 'Estimate wrote cache files');
       totals.coldEstimates++;
-      const expected = render('rust');
-      const actual = render('blood');
-      if (expected.error) {
+      const results = {};
+      const output = reference.verify(key + '/render', side => {
+        const result = results[side] = render(side);
+        return result.error ? { error:result.error.code } : audio(side, roots[side], result);
+      });
+      if (output.error) {
         // Some build fixtures intentionally refer to uninstalled samples.
         assert(Object.keys(ir.assets).length > 0);
-        assert.equal(actual.error?.code, expected.error.code);
         if (typeof options.range === 'object' && typeof ir.standalone.durationSeconds === 'number' &&
             options.range.end.value > ir.standalone.durationSeconds) {
-          assert.equal(expected.error.code, 'INVALID_TIME_RANGE');
+          assert.equal(output.error, 'INVALID_TIME_RANGE');
           totals.invalidRangePairs++;
         } else {
-          assert.equal(expected.error.code, 'MISSING_SAMPLE');
+          assert.equal(output.error, 'MISSING_SAMPLE');
           totals.missingAssetPairs++;
         }
         continue;
       }
-      assert(!actual.error, JSON.stringify(actual.error));
-      assert.notEqual(expected.renderHash, actual.renderHash, 'Cache namespaces must differ');
-      const reference = audio('rust', roots.rust, expected);
-      assert.deepEqual(audio('blood', roots.blood, actual), reference);
-      totals.taps += reference.taps.length;
+      if (results.rust) assert.notEqual(results.rust.renderHash, results.blood.renderHash, 'Cache namespaces must differ');
+      totals.taps += output.taps.length;
       totals.renders++;
-      verifyEstimate();
+      estimate('warm');
       totals.warmEstimates++;
       if (options === instructions) {
-        for (const [side, first] of [['rust', expected], ['blood', actual]]) {
+        for (const [side, first] of Object.entries(results)) {
           const wavStat = lstatSync(first.path, { bigint: true });
           const manifestStat = lstatSync(first.manifestPath, { bigint: true });
           const hit = render(side);
@@ -154,8 +159,9 @@ for (const path of fixturePaths) {
           }
         }
         totals.verifiedHits++;
-        totals.livePackets += verifyLivePackets(engines, roots, path, ir.roots.master,
-          opts, options, reference.manifest.range.endFrame);
+        const live = reference.verify(key + '/live', side => livePackets(engines[side], roots[side],
+          path, ir.roots.master, opts, options, output.manifest.range.endFrame));
+        totals.livePackets += live.packets.length;
       }
     } catch (error) {
       console.error(path, options);
@@ -164,5 +170,6 @@ for (const path of fixturePaths) {
   }
 }
 assert(totals.renders > 0);
-if (values.full) assert(totals.taps > 0);
-console.log(JSON.stringify({ ok: true, profiles: profiles.length, ...totals }));
+if (full) assert(totals.taps > 0);
+const evidence = reference.finish(engines.rust?.sha256, profiles);
+console.log(JSON.stringify({ ok: true, profiles: profiles.length, ...totals, ...evidence }));

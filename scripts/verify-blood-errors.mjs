@@ -16,14 +16,14 @@ function setFrequency(project, update) {
   }
 }
 
-export function verifyErrors(invoke, directory) {
+export function verifyErrors(invoke, directory, sides = ['rust', 'blood']) {
   const path = join(directory, 'invalid.ir.json');
   let tested = 0;
   function rejects(name, fixture, code, change) {
     const ir = JSON.parse(readFileSync('engine/tests/fixtures/' + fixture + '.ir.json'));
     change(ir);
     writeFileSync(path, JSON.stringify(ir));
-    for (const side of ['rust', 'blood']) {
+    for (const side of sides) {
       const { error } = invoke(side, ['build', '--ir', path]);
       assert.equal(error?.code, code, side + ' accepted or misclassified ' + name + ' ' + JSON.stringify(error));
     }

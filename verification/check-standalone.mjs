@@ -5,20 +5,23 @@ import { execFileSync } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 import { scratchDirectory } from './support/workspace.mjs';
 
 await using scratch = await scratchDirectory(join(tmpdir(), 'audiocode-blood-'));
 const cwd = scratch.path;
 const at = name => join(cwd, name);
-const web = process.argv.includes('--web');
-const full = process.argv.includes('--full');
+const {values:{web = false, full = false, replay}} = parseArgs({options:{
+  web:{type:'boolean'}, full:{type:'boolean'}, replay:{type:'string'},
+}});
 const sources = [
   'LICENSE', 'README.md', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json',
   'packages', 'consumer', 'stock', 'scripts', 'examples', 'third-party',
   'engine/blood', 'engine/native', ...(web || full ? ['web'] : []),
-  ...(full ? ['AGENTS.md', 'SECURITY.md', 'verification', 'benchmarks/blood', 'skills', 'fixtures',
-    'tests', 'engine/tests/fixtures', 'tsconfig.tests.json'] : ['verification/support']),
+  ...(full ? ['AGENTS.md', 'SECURITY.md', 'verification', 'benchmarks', 'skills', 'fixtures',
+    'tests', 'tsconfig.tests.json'] : ['verification/support']),
+  ...(full || replay ? ['engine/tests/fixtures'] : []),
 ];
 for (const name of sources) {
   await cp(name, at(name), {recursive:true, filter: path =>
@@ -67,6 +70,7 @@ delete env.AUDIOCODE_BACKEND;
 run('npm', ['run', 'build']);
 if (web) run('npm', ['run', 'build:web']);
 if (full) run('npm', ['run', 'test:full']);
+if (replay) run('npm', ['run', 'test:parity', '--', '--replay', resolve(replay)]);
 run('npm', ['run', 'check:package']);
 checkInstall();
-console.log(JSON.stringify({ok:true, web, full, native:'blood', checked:['opt-in', 'default'], rustInvocations:0}));
+console.log(JSON.stringify({ok:true, web, full, replay:Boolean(replay), native:'blood', checked:['opt-in', 'default'], rustInvocations:0}));

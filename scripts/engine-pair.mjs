@@ -9,21 +9,22 @@ export const sha256 = bytes => 'sha256:' + createHash('sha256').update(bytes).di
 
 // Copy the independently built executables before comparing them. This also
 // prevents a concurrent developer rebuild from changing a running benchmark.
-export function enginePair(directory, installed) {
+export function engineSnapshot(backend, directory, installed) {
   const target = resolve(process.env.CARGO_TARGET_DIR ?? 'engine/target');
-  const build = backend => {
-    const flags = backend === 'rust' ? ['--locked', '--bin', 'audio-engine'] : [];
-    if (!installed) {
-      execFileSync(process.execPath, ['scripts/engine.mjs', 'build', '--backend=' + backend, ...flags], { stdio: 'inherit' });
-    }
-    const source = installed ? join(installed, 'native', process.platform + '-' + process.arch, hostEngineFile(backend)) :
-      join(target, localEngineFile(backend));
-    const bin = join(directory, backend);
-    copyFileSync(source, bin);
-    return { bin, sha256: sha256(readFileSync(bin)) };
-  };
-  const rust = build('rust');
-  const blood = build('blood');
+  const flags = backend === 'rust' ? ['--locked', '--bin', 'audio-engine'] : [];
+  if (!installed) {
+    execFileSync(process.execPath, ['scripts/engine.mjs', 'build', '--backend=' + backend, ...flags], { stdio: 'inherit' });
+  }
+  const source = installed ? join(installed, 'native', process.platform + '-' + process.arch, hostEngineFile(backend)) :
+    join(target, localEngineFile(backend));
+  const bin = join(directory, backend);
+  copyFileSync(source, bin);
+  return { bin, sha256: sha256(readFileSync(bin)) };
+}
+
+export function enginePair(directory, installed) {
+  const rust = engineSnapshot('rust', directory, installed);
+  const blood = engineSnapshot('blood', directory, installed);
   assert.notEqual(rust.sha256, blood.sha256, 'Expected independent executables');
   return { rust, blood };
 }

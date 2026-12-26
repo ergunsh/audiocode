@@ -63,7 +63,7 @@ function read(bytes, requests) {
     firstAdvanceFrames, routeLatencyFrames, routeTailFrames, packets };
 }
 
-export function verifyLivePackets(engines, roots, path, master, opts, options, frames) {
+export function livePackets(engine, root, path, master, opts, options, frames) {
   const { sampleRate: hz } = options;
   writeFileSync(opts, JSON.stringify({ ...options, tail: 'auto' }));
   const requests = [];
@@ -77,16 +77,11 @@ export function verifyLivePackets(engines, roots, path, master, opts, options, f
   }
   add({ type: 'close' });
   const input = Buffer.concat(requests.map(frame));
-  const run = side => {
-    const result = spawnSync(engines[side].bin, ['dev-session', '--ir', path, '--target', master,
-      '--project-root', process.cwd(), '--artifact-root', roots[side], '--options', opts,
-      '--playback-mode', 'interactive', '--playback-profile', 'interactive-audition-v3',
-      '--resource-budget-bytes', String(256 << 20)], { input, timeout: 30000, maxBuffer: 8 << 20 });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, side + ' live session failed ' + result.stderr);
-    return read(result.stdout, requests);
-  };
-  const expected = run('rust');
-  assert.deepEqual(run('blood'), expected, 'Live playback differs for ' + path);
-  return expected.packets.length;
+  const result = spawnSync(engine.bin, ['dev-session', '--ir', path, '--target', master,
+    '--project-root', process.cwd(), '--artifact-root', root, '--options', opts,
+    '--playback-mode', 'interactive', '--playback-profile', 'interactive-audition-v3',
+    '--resource-budget-bytes', String(256 << 20)], { input, timeout: 30000, maxBuffer: 8 << 20 });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, 'Live session failed ' + result.stderr);
+  return read(result.stdout, requests);
 }

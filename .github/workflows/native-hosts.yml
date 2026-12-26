@@ -155,4 +155,11 @@ jobs:
         if: inputs.blood
         env:
           AUDIOCODE_BACKEND: blood
-        run: node scripts/verify-host-archive.mjs release/audiocode-$(node -p "require('./package.json').version").tgz --parity
+        run: node scripts/verify-host-archive.mjs release/audiocode-$(node -p "require('./package.json').version").tgz --record release/render-reference.json
+      - name: Save per-host render checks for testing after cutover
+        if: inputs.blood
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: render-reference-${{ matrix.runner }}
+          path: release/render-reference.json
+          if-no-files-found: error

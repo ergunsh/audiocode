@@ -4,8 +4,12 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { scratchDirectory } from '../verification/support/workspace.mjs';
+import { parseArgs } from 'node:util';
 import { engineBackend } from '../packages/sdk/src/engine-backend.ts';
 
+const {values:{parity,record}} = parseArgs({args:process.argv.slice(3),options:{
+  parity:{type:'boolean'}, record:{type:'string'},
+}});
 const archive = resolve(process.argv[2]);
 await using scratch = await scratchDirectory(join(tmpdir(), 'audiocode-host-'));
 const root = scratch.path;
@@ -36,7 +40,7 @@ console.log(JSON.stringify({ ok: true, backend: engineBackend(), host: `${proces
 
 // Cross-compiled hosts can run the exact same fixture gate on the unpacked
 // package without a compiler or cargo cache on the consuming machine.
-if (process.argv.includes('--parity')) {
+if (parity || record) {
   execFileSync(process.execPath, ['scripts/verify-blood.mjs', '--full', '--installed',
-    join(root, 'node_modules/audiocode')], {stdio:'inherit', env});
+    join(root, 'node_modules/audiocode'), ...(record ? ['--record',record] : [])], {stdio:'inherit', env});
 }
