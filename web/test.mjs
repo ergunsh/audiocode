@@ -353,7 +353,7 @@ async function checkLaunch() {
       const grid=alternate && index>0;
       assert.equal(await evaluate("document.querySelector('[data-editor]').dataset.editor"),grid?(index===1?'PianoRoll':'Steps'):['Knobs','Pad','Curve'][index]);
       const chart="document.querySelector('#scope .visual-plot path')?.getAttribute('d')";
-      const measured="document.querySelector('#scope .visual[aria-busy=false] .visual-plot path')";
+      const measured="!!document.querySelector('#scope .visual[aria-busy=false] .visual-plot path')";
       const peak=()=>evaluate("parseFloat(document.querySelector('.visual-scale span:nth-child(2)').textContent)");
       if(grid){
         for(const width of [320,390,768,1440]){
