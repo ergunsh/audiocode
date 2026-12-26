@@ -7,7 +7,7 @@ namespace audiocode
 priv struct WaveKey { wave: u32, hz: u64, width: u64 }
 @derive(Copy)
 priv struct WaveUse { key: WaveKey, frames: u64, uses: u64 = 1 }
-priv struct Band { key: WaveKey, samples: Vec<f32> }
+priv struct Band { key: WaveKey, samples: Vec<f32>, phase: f64 = 0.0 }
 priv struct BandCache { bands: Vec<Band> = [], frames: u64 = 0 }
 
 priv fn wave_key(src: Partial) -> Option<WaveKey> {
@@ -22,22 +22,26 @@ priv fn synthesize_band(item: WaveUse, rate: f64) -> Band needs { Libm } {
     let key = item.key
     let hz = std.f64.from_bits(key.hz)
     let weights = harmonic_table(hz,rate)
-    let step = std.num.clamp(hz/rate,0.0,0.49)
-    let width = std.f64.from_bits(key.width)
+    let band = Band { key,samples:Vec.with_capacity<f32>(item.frames) }
+    extend_prefix(mut band,rate,weights,item.frames)
+    band
+}
+
+// Advance only through the requested samples. Partial SIMD lanes cannot
+// advance the stored phase across a packet split.
+priv fn extend_prefix(mut band: Band, rate: f64, weights: [f64], frames: u64) needs { Libm } {
+    let step = std.num.clamp(std.f64.from_bits(band.key.hz)/rate,0.0,0.49)
+    let width = std.f64.from_bits(band.key.width)
     let group = BandFrames { step:[step,step,step,step],width:[width,width,width,width] }
-    let phase = 0.0
-    let out = Vec.filled<f32>(item.frames,0.0)
-    let i: u64 = 0
-    while i < item.frames {
+    while band.samples.len() < frames {
+        let n = std.num.min(4,frames-band.samples.len())
         for j in 0u64..4 {
-            group.phase[j] = phase
-            phase = (phase+step).fract()
+            group.phase[j] = band.phase
+            if j < n { band.phase = (band.phase+step).fract() }
         }
-        let samples = group.values(key.wave,weights)
-        for j in 0..std.num.min(4,item.frames-i) { out[i+j] = samples[j] }
-        i += 4
+        let samples = group.values(band.key.wave,weights)
+        for j in 0..n { band.samples.push(samples[j]) }
     }
-    Band { key,samples:out }
 }
 
 priv fn cached_index(cache: BandCache, key: WaveKey) -> u64 {
@@ -140,35 +144,51 @@ priv fn prepare_bands(p: J, part: Part, rate: u64, seed: i64, stop: u64, mut cac
     for b in move built { cache.bands.push(move b) }
 }
 
-// Each offline voice starts at zero and is consumed exactly once. Never
-// substitute these prefixes into a live oscillator or a quietest-voice probe.
-priv fn fill_note(mut s: Synth, start: u64, rate: f64, mut out: [f32], cache: BandCache)
-    needs { Libm } fails { EngineError } {
+// A hit still applies this note's modulation, noise stream, decay and
+// filter. Requiring all band-limited partials avoids changing the summation
+// order or dropping back to scalar synthesis for the expensive ones.
+priv fn fill_from_bands(mut s: Synth, start: u64, first: u64, offset: u64, rate: f64, mut out: [f32],
+                        cache: BandCache, streaming: bool) -> bool needs { Libm } fails { EngineError } {
+    if cache.bands.is_empty() { return false }
     let slots: Vec<u64> = []
     let reuse = false
-    if !cache.bands.is_empty() {
-        for src in s.parts {
-            let index = std.u64.MAX
-            if wave_key(src) is .Some(key) {
-                index = cached_index(cache,key)
-                if index != std.u64.MAX && cache.bands[index].samples.len() < out.len() { index = std.u64.MAX }
-            }
-            if index != std.u64.MAX { reuse = true }
-            else if src.antialias && src.wave > 0 && src.wave < 4 { reuse = false; break }
-            slots.push(index)
+    for src in s.parts {
+        let index = std.u64.MAX
+        if src.antialias && src.wave > 0 && src.wave < 4 {
+            let .Some(key) = wave_key(src) else { return false }
+            index = cached_index(cache,key)
+            if index == std.u64.MAX || cache.bands[index].samples.len() < offset+out.len() { return false }
+            reuse = true
+        }
+        slots.push(index)
+    }
+    if !reuse { return false }
+    if streaming {
+        for j in 0..s.parts.len() {
+            if slots[j] == std.u64.MAX { continue }
+            let hz = std.f64.from_bits(cache.bands[slots[j]].key.hz)
+            advance_phase(mut s.parts[j].band_phase,std.num.clamp(hz/rate,0.0,0.49),out.len())
         }
     }
-    if !reuse { s.fill(start,start,rate,mut out)?; return }
     for i in 0..out.len() {
         let sum: f32 = 0.0
+        let age = first+i-start
         for j in 0..s.parts.len() {
             if slots[j] != std.u64.MAX {
-                sum += s.parts[j].modulate(cache.bands[slots[j]].samples[i],start+i,i,rate)?
+                sum += s.parts[j].modulate(cache.bands[slots[j]].samples[offset+i],first+i,age,rate)?
             } else {
-                sum += s.parts[j].sample(start+i,i,rate,mut s.noise)?
+                sum += s.parts[j].sample(first+i,age,rate,mut s.noise)?
             }
         }
-        out[i] = s.tone(sum,start+i,rate)?
+        out[i] = s.tone(sum,first+i,rate)?
+    }
+    true
+}
+
+priv fn fill_note(mut s: Synth, start: u64, rate: f64, mut out: [f32], cache: BandCache)
+    needs { Libm } fails { EngineError } {
+    if !fill_from_bands(mut s,start,start,0,rate,mut out,cache,false)? {
+        s.fill(start,start,rate,mut out)?
     }
 }
 

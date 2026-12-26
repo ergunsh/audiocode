@@ -1,0 +1,154 @@
+namespace audiocode
+
+// A session can share raw oscillator samples across repeated notes. Fill
+// these prefixes lazily, never evaluating a future packet. A voice that
+// outlives the prefix or survives a revision retains its own exact phase.
+priv const LIVE_BAND_FRAMES: u64 = 32768
+priv const LIVE_BAND_BYTES: u64 = 4*LIVE_BAND_FRAMES+256
+priv struct LiveWaves { limit: u64 = 0, cache: BandCache = BandCache {} }
+
+priv fn live_band_count(p: J, perf: Performance) -> u64 {
+    let count: u64 = 0
+    for part in perf.parts {
+        if part.notes.len() < 2 { continue }
+        let nodes = p.field("dspGraphs").field(part.graph).field("nodes")
+        for key in nodes.keys() {
+            let node = nodes.field(key)
+            let spec = node.field("parameters")
+            if node.s("type") == "oscillator" && spec.field("antialias").flag() && spec.s("wave") != "sine" {
+                count += if spec.field("frequency").s("kind") == "control-v1" { 6 } else { 1 }
+                if count >= 32 { return 32 }
+            }
+        }
+    }
+    count
+}
+
+priv fn live_waves(p: J, plan: RenderPlan, mut mem: LiveReservation, active: u64) -> LiveWaves {
+    let slots = std.num.min(32,live_band_count(p,plan.performance)+live_band_count(p,plan.ghosts))
+    // The optimization must fit alongside the active session and the
+    // prospective listener state. Keep tight listener budgets cache-free.
+    if slots == 0 || mem.budget < 64*MIB || mem.budget.saturating_sub(active+mem.total()) < 2*slots*LIVE_BAND_BYTES {
+        return LiveWaves {}
+    }
+    mem.state += slots*LIVE_BAND_BYTES
+    LiveWaves { limit:slots }
+}
+
+priv fn LiveWaves.ensure(mut waves: LiveWaves, key: WaveKey, first: u64, end: u64, rate: f64, weights: [f64])
+    -> u64 needs { Libm } {
+    if end > LIVE_BAND_FRAMES || waves.limit == 0 { return std.u64.MAX }
+    let slot = cached_index(waves.cache,key)
+    if slot == std.u64.MAX {
+        if first != 0 || waves.cache.bands.len() >= waves.limit { return std.u64.MAX }
+        slot = waves.cache.bands.len()
+        waves.cache.bands.push(Band { key,samples:Vec.with_capacity<f32>(LIVE_BAND_FRAMES) })
+    }
+    let available = waves.cache.bands[slot].samples.len()
+    if first > available { return std.u64.MAX }
+    if end > available { extend_prefix(mut waves.cache.bands[slot],rate,weights,end) }
+    slot
+}
+
+priv fn advance_phase(mut phase: f64, step: f64, count: u64) {
+    for _ in 0..count { phase = (phase+step).fract() }
+}
+
+priv fn live_synth(mut synth: Synth, start: u64, first: u64, origin: u64, rate: f64,
+                   mut data: [f32], mut waves: LiveWaves) needs { Libm } fails { EngineError } {
+    let a = first-origin
+    let b = a+data.len()
+    if waves.limit != 0 && b <= LIVE_BAND_FRAMES {
+        let found = false
+        for part in synth.parts {
+            let .Some(key) = wave_key(part) else { continue }
+            if waves.ensure(key,a,b,rate,part.weights) != std.u64.MAX { found = true }
+        }
+        if found && fill_from_bands(mut synth,start,first,a,rate,mut data,waves.cache,true)? { return }
+    }
+    synth.fill(first,start,rate,mut data)?
+}
+
+// Only replace a node for the current call. No borrowed index persists
+// across a seek, a voice migration, or a revision of the score.
+priv fn live_graph(mut g: Graph, bank: Bank, a: u64, b: u64, origin: u64, mut waves: LiveWaves)
+    -> Pcm needs { Libm } fails { EngineError } {
+    let stop = b+g.latency
+    if waves.limit == 0 || stop-origin > LIVE_BAND_FRAMES { return g.render(bank,a,b)? }
+    let rate = g.rate.to_f64()
+    let bound = false
+    for i in 0..g.nodes.len() {
+        let .Oscillator(wave,enabled) = g.nodes[i].op else { continue }
+        if enabled == 0 { continue }
+        let .Some(key) = graph_wave(wave,g.nodes[i].a,g.nodes[i].b) else { continue }
+        let slot = waves.ensure(key,g.cursor-origin,stop-origin,rate,g.nodes[i].weights)
+        if slot == std.u64.MAX { continue }
+        g.nodes[i].op = .Band(slot,origin)
+        let step = std.num.clamp(std.f64.from_bits(key.hz)/rate,0.0,0.49)
+        advance_phase(mut g.nodes[i].phase[0],step,stop-g.cursor)
+        bound = true
+    }
+    let result = g.render(bank,a,b,waves.cache)?
+    if bound {
+        for i in 0..g.nodes.len() {
+            if g.nodes[i].op is .Band(slot,_) {
+                g.nodes[i].op = .Oscillator(waves.cache.bands[slot].key.wave,1)
+            }
+        }
+    }
+    result
+}
+
+test "live oscillator prefixes preserve phase across odd packets, seeks and capacity limits" {
+    provide { Libm } {
+        let doc = std.json.Doc.parse(r#"{"nodes":{"o":{"id":"o","inputs":[],"type":"oscillator","parameters":{"wave":"square","antialias":true,"frequency":{"unit":"hz","value":1234.25},"width":{"unit":"norm","value":0.44}}}}}"#)?
+        let bank = Bank {}
+        let ctx = Binding { rate:48000.0 }
+        let waves = LiveWaves { limit:1 }
+        for start in [0u64,313,7401] {
+            let count = LIVE_BAND_FRAMES+73
+            let reference = compile_graph(root(doc),"o",ctx,bank,start+count)?
+            reference.cursor = start
+            let expected = reference.render(bank,start,start+count)?
+            let graph = compile_graph(root(doc),"o",ctx,bank,start+count)?
+            graph.cursor = start
+            let offset: u64 = 0
+            for stop in [7u64,18,538,1803,LIVE_BAND_FRAMES-1,count] {
+                let actual = live_graph(mut graph,bank,start+offset,start+stop,start,mut waves)?
+                for i in offset..stop { assert actual.left[i-offset].to_bits() == expected.left[i].to_bits() }
+                assert graph.nodes[0].op is .Oscillator(_,_)
+                offset = stop
+            }
+        }
+        assert waves.cache.bands.len() == 1
+        assert waves.cache.bands[0].samples.len() == LIVE_BAND_FRAMES-1
+        let key = WaveKey { wave:2,hz:871.0f64.to_bits(),width:0.44f64.to_bits() }
+        assert waves.ensure(key,0,400,48000.0,[]) == std.u64.MAX
+    }
+}
+
+test "streaming harmonic reuse leaves modulation age, filter and noise state independent" {
+    provide { Libm } {
+        let rate = 96000.0
+        let waves = LiveWaves { limit:2 }
+        let count = LIVE_BAND_FRAMES+613
+        for first in [17u64,2118] {
+            let expected = Vec.filled<f32>(count,0.0)
+            for pass in 0u64..2 {
+                let src = Partial { wave:1,frequency:fixed(251.75),width:fixed(0.5),antialias:true,
+                    weights:harmonic_table(251.75,rate),gains:[fixed(-5.0)],decay:0.36 }
+                let s = Synth { parts:[src,Partial { wave:4,kind:1,level:0.1 }],filtered:true,cutoff:fixed(3245.0),q:fixed(1.0) }
+                if pass == 0 { s.fill(first,17,rate,mut expected)?; continue }
+                let actual = Vec.filled<f32>(count,0.0)
+                let offset: u64 = 0
+                for stop in [1u64,602,701,8192,LIVE_BAND_FRAMES,count] {
+                    live_synth(mut s,17,first+offset,first,rate,mut actual[offset..stop],mut waves)?
+                    offset = stop
+                }
+                for i in 0..count { assert actual[i].to_bits() == expected[i].to_bits() }
+            }
+        }
+        assert waves.cache.bands.len() == 1
+        assert waves.cache.bands[0].samples.len() == LIVE_BAND_FRAMES
+    }
+}

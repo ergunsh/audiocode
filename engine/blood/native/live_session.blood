@@ -115,12 +115,13 @@ priv fn session_open(ir: str, options: str, target: str, artifact: str, profile:
                 ("pendingPcmBytesBound","${mem.pending}")]) }
     }
     mem.check_budget(active)?
+    let waves = live_waves(p,plan,mut mem,active)
     let voices = Voices { layers:live_layers(p,mut plan.performance,bank)?,ghosts:live_layers(p,mut plan.ghosts,bank)? }
     let engine = cache.profile_hash.clone()
     let identity = digest(object([("auditionAlgorithm",quote(LIVE_PROFILE)),("engineProfileHash",quote(engine)),
         ("kind",quote("dev-playback-profile")),("playbackMode",quote("interactive")),("version",quote("1"))]))
     let take = digest("interactive-reset-v3:${r.project_hash}:$identity:${r.rate}:${o.field("seed").int()}:initialize")
-    let live = Playback { voices,mixer,listening:listen,take }
+    let live = Playback { voices,waves,mixer,listening:listen,take }
     Session { identity:revision_identity(p),ir:bytes,request:r,plan,bank,live,engine,profile:identity,capability,mem }
 }
 

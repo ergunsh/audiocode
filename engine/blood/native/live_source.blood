@@ -3,7 +3,7 @@ namespace audiocode
 // The source clock includes its own compensation prefix. Timeline voices
 // expose project-time blocks, so a partially overlapping block is padded on
 // the left. Retain the tap only for the current routing pass.
-priv fn live_parts(p: J, perf: Performance, mut parts: [PlayingPart], bank: Bank,
+priv fn live_parts(p: J, perf: Performance, mut parts: [PlayingPart], bank: Bank, mut waves: LiveWaves,
                    mix: Listening, first: u64, a: u64, b: u64, offset: u64, mut tracks: Bank, mut sum: Pcm, mut peak: u64)
     needs { Libm } fails { EngineError } {
     if a >= b { return }
@@ -14,7 +14,7 @@ priv fn live_parts(p: J, perf: Performance, mut parts: [PlayingPart], bank: Bank
         let name = if part.ghost { "ghost:${part.id}" } else { "pattern:${part.id}" }
         let sounding = parts[i].voices.len()
         let next = parts[i].next
-        let data = parts[i].block(p,part,perf.rate,perf.seed,bank,a,b)?
+        let data = parts[i].block(p,part,perf.rate,perf.seed,bank,a,b,mut waves)?
         active += sounding + parts[i].next - next
         if part.ghost { tracks.accumulate(name,offset,data,sum.frames()); continue }
         let j = mix.indices.get(name) catch { _ => fail invalid("missing pattern tap") }
@@ -26,7 +26,7 @@ priv fn live_parts(p: J, perf: Performance, mut parts: [PlayingPart], bank: Bank
     peak = std.num.max(peak,active)
 }
 
-priv fn live_tracks(p: J, r: Request, mut plan: RenderPlan, bank: Bank, mut voices: Voices, mut mix: Listening,
+priv fn live_tracks(p: J, r: Request, mut plan: RenderPlan, bank: Bank, mut voices: Voices, mut waves: LiveWaves, mut mix: Listening,
                     first: u64, n: u64, mut work: LiveWork) -> Bank needs { Libm } fails { EngineError } {
     let tracks = Bank {}
     let sum = silence(r.rate,n)
@@ -42,8 +42,8 @@ priv fn live_tracks(p: J, r: Request, mut plan: RenderPlan, bank: Bank, mut voic
         let a = std.num.max(voices.origin,first.saturating_sub(latency))
         let b = std.num.max(voices.origin,(first+count).saturating_sub(latency))
         let offset = (voices.origin+latency).saturating_sub(first)
-        live_parts(p,plan.performance,mut voices.layers,bank,mix,first,a,b,offset,mut tracks,mut sum,mut work.playable_peak)?
-        live_parts(p,plan.ghosts,mut voices.ghosts,bank,mix,first,a,b,offset,mut tracks,mut sum,mut work.ghost_peak)?
+        live_parts(p,plan.performance,mut voices.layers,bank,mut waves,mix,first,a,b,offset,mut tracks,mut sum,mut work.playable_peak)?
+        live_parts(p,plan.ghosts,mut voices.ghosts,bank,mut waves,mix,first,a,b,offset,mut tracks,mut sum,mut work.ghost_peak)?
         for i in 0..plan.layout.clips.len() {
             let clip = plan.layout.clips[i]
             let from = std.num.max(clip.start,a)
@@ -81,7 +81,7 @@ priv fn live_tracks(p: J, r: Request, mut plan: RenderPlan, bank: Bank, mut voic
 }
 
 pub struct Playback {
-    voices: Voices, mixer: LiveMix, listening: Listening, cursor: u64 = 0, processing: u64 = 0,
+    voices: Voices, waves: LiveWaves, mixer: LiveMix, listening: Listening, cursor: u64 = 0, processing: u64 = 0,
     take: str, initialization: str = "null",
 }
 
@@ -93,7 +93,7 @@ pub fn Playback.advance(mut live: Playback, p: J, r: Request, mut plan: RenderPl
     while live.processing < stop {
         let first = live.processing
         let n = std.num.min(BLOCK,stop-first)
-        let tracks = live_tracks(p,r,mut plan,bank,mut live.voices,mut live.listening,first,n,mut work)?
+        let tracks = live_tracks(p,r,mut plan,bank,mut live.voices,mut live.waves,mut live.listening,first,n,mut work)?
         work.retained = 0
         work.limiter_retained = 0
         let block = live.mixer.render_mix(p,plan,mut tracks,mut live.listening,first,r.rate,n,mut work)?

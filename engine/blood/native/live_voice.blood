@@ -2,10 +2,10 @@ namespace audiocode
 
 // The timeline is scheduled once. Synth, filter and resampler state belongs
 // to the sounding voice and crosses packet boundaries, including a partial
-// 512-frame block. No note samples or full-song stems are retained.
+// 512-frame block. Only constant raw oscillator prefixes are reusable.
 pub enum LiveProgram { Synthesizer(Synth,Shaper), Ordered(Graph), Sampler(SampleEvent,u64), Idle }
 pub struct Sounding {
-    note: ScheduledNote, program: LiveProgram, envelope: Envelope, one_shot: bool, cursor: u64,
+    note: ScheduledNote, program: LiveProgram, envelope: Envelope, one_shot: bool, cursor: u64, origin: u64,
 }
 pub struct PlayingPart { next: u64 = 0, voices: Vec<Sounding> = [], longest: u64 = 0 }
 pub struct Voices { origin: u64 = 0, layers: Vec<PlayingPart> = [], ghosts: Vec<PlayingPart> = [] }
@@ -40,16 +40,16 @@ priv fn sound_note(p: J, part: Part, note: ScheduledNote, rate: u64, seed: i64, 
             program = .Synthesizer(synth,shape)
         }
     }
-    Sounding { note:active,program,envelope:part.envelope,one_shot:part.one_shot,cursor:start }
+    Sounding { note:active,program,envelope:part.envelope,one_shot:part.one_shot,cursor:start,origin:start }
 }
 
 priv fn synth_block(mut synth: Synth, mut shape: Shaper, note: ScheduledNote, rate: u64, first: u64,
-                    end: u64, mut cursor: u64, mut out: Pcm) needs { Libm } fails { EngineError } {
+                    end: u64, mut cursor: u64, mut out: Pcm, origin: u64, mut waves: LiveWaves) needs { Libm } fails { EngineError } {
     let hz = rate.to_f64()
     let wet = synth.saturation > 0.0
     if !wet {
         let n = end-first
-        synth.fill(first,note.start,hz,mut out.left[0..n])?
+        live_synth(mut synth,note.start,first,origin,hz,mut out.left[0..n],mut waves)?
         for j in 0..n { out.right[j] = out.left[j] }
         cursor = end
         return
@@ -79,7 +79,7 @@ priv fn synth_block(mut synth: Synth, mut shape: Shaper, note: ScheduledNote, ra
         cursor += count
     }
 }
-pub fn Sounding.render_voice(mut voice: Sounding, rate: u64, bank: Bank, first: u64, end: u64, mut output: Pcm)
+pub fn Sounding.render_voice(mut voice: Sounding, rate: u64, bank: Bank, first: u64, end: u64, mut output: Pcm, mut waves: LiveWaves)
     needs { Libm } fails { EngineError } {
     let a = std.num.max(first,voice.note.start)
     let b = std.num.min(end,voice.note.end)
@@ -94,12 +94,12 @@ pub fn Sounding.render_voice(mut voice: Sounding, rate: u64, bank: Bank, first: 
             .Sampler(event,table)
         },
         .Ordered(g) => {
-            out = g.render(bank,a,b)?
+            out = live_graph(mut g,bank,a,b,voice.origin,mut waves)?
             .Ordered(g)
         },
         .Synthesizer(synth,shape) => {
             out = silence(rate,b-a)
-            synth_block(mut synth,mut shape,voice.note,rate,a,b,mut voice.cursor,mut out)?
+            synth_block(mut synth,mut shape,voice.note,rate,a,b,mut voice.cursor,mut out,voice.origin,mut waves)?
             .Synthesizer(synth,shape)
         },
         .Idle => fail invalid("missing active voice"),
@@ -140,7 +140,7 @@ pub fn PlayingPart.position(mut live: PlayingPart, part: Part, frame: u64, chase
 }
 
 pub fn PlayingPart.block(mut live: PlayingPart, p: J, part: Part, rate: u64, seed: i64, bank: Bank,
-                         first: u64, end: u64) -> Pcm needs { Libm } fails { EngineError } {
+                         first: u64, end: u64, mut waves: LiveWaves) -> Pcm needs { Libm } fails { EngineError } {
     let out = silence(rate,end-first)
     let changed = false
     while live.next < part.notes.len() && part.notes[live.next].start < end {
@@ -156,7 +156,7 @@ pub fn PlayingPart.block(mut live: PlayingPart, p: J, part: Part, rate: u64, see
             x.note.slot.cmp(y.note.slot).then(x.note.start.cmp(y.note.start))
         })
     }
-    for i in 0..live.voices.len() { live.voices[i].render_voice(rate,bank,first,end,mut out)? }
+    for i in 0..live.voices.len() { live.voices[i].render_voice(rate,bank,first,end,mut out,mut waves)? }
     live.voices.retain(|voice: Sounding| -> bool { voice.note.end > end })
     for i in 0..out.frames() {
         let envelope = part.window.gain(first + i)
