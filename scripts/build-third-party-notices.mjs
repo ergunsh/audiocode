@@ -94,8 +94,8 @@ if (rust) {
 for (const [label, file] of [
   ['shadcn/ui (adapted companion components)', 'third-party/shadcn-ui-LICENSE'],
   ['Versilian Community Sample Library (see stock/README.md)', 'stock/CC0.txt'],
-  ['Signalsmith Stretch', 'engine/crates/stretch/native/vendor/LICENSE-stretch.txt'],
-  ['Signalsmith Linear', 'engine/crates/stretch/native/vendor/signalsmith-linear/LICENSE.txt'],
+  ['Signalsmith Stretch', 'engine/native/stretch/vendor/LICENSE-stretch.txt'],
+  ['Signalsmith Linear', 'engine/native/stretch/vendor/signalsmith-linear/LICENSE.txt'],
 ]) sections.push(`## ${label}\n\n${await readFile(file, 'utf8')}`);
 await writeFile(web ? 'web/dist/THIRD_PARTY_NOTICES.txt' : 'dist/THIRD_PARTY_NOTICES.txt', 'AudioCode bundled third-party notices\n\nDependency licenses apply to their respective components.\n\n' + sections.join('\n\n---\n\n') + '\n');
 console.log(JSON.stringify({ ok: true, notices: sections.length }));

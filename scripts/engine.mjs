@@ -21,7 +21,14 @@ function run(tool, argv, options = {}) {
 // slice adapter without Cargo and publish a complete archive atomically.
 function buildHost() {
   const cxx = process.env.CXX || 'c++';
-  const native = resolve('engine/crates/stretch/native');
+  const native = resolve('engine/native/stretch');
+  const vendor = join(native, 'vendor');
+  const lock = JSON.parse(readFileSync(join(native, 'vendor-lock.json'), 'utf8'));
+  for (const [file, digest] of Object.entries(lock.sha256)) {
+    if (createHash('sha256').update(readFileSync(join(vendor, file))).digest('hex') !== digest) {
+      throw new Error('Signalsmith source differs from vendor-lock.json: ' + file);
+    }
+  }
   const host = join(cwd, 'host');
   const sources = [join(native, 'stretch.cpp'), join(host, 'stretch.cpp')];
   const archive = join(host, 'libaudiocode_host.a');

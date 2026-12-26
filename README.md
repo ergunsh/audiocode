@@ -212,7 +212,7 @@ Keep local preview links and the contents of `.audio` private.
 
 [MIT](LICENSE). Third-party licenses are collected in
 `dist/THIRD_PARTY_NOTICES.txt` at build time. See the [sample credits](stock/README.md)
-for the CC0 recordings and the [stretch adapter](engine/crates/stretch/README.md)
+for the CC0 recordings and the [stretch adapter](engine/native/stretch/README.md)
 for Signalsmith acknowledgements.
 
 For AudioCode 0.1.0 through 0.1.2, see the
