@@ -165,10 +165,16 @@ priv fn render_command(c: Command, p: J, o: J, started: u64) -> str
     let cache = cache_at(artifact, engine_profile(build_digest()?), c.cmd != "render")
     if !cache.readonly { cache.budget = render_budget()? }
     admit_clips(p,r.rate)?
+    // A non-buffer duration is already known. Reject a bad range before
+    // opening assets or publishing any materialized dependencies.
+    let buffer = source_kind(p) == "buffer"
+    if !buffer {
+        let duration = project_duration(p,r.hz(),0)?
+        resolve_range(mut r,p,o.field("range"),duration)?
+    }
     let bank = prepare_bank(p,r,mut cache)?
+    if buffer { resolve_range(mut r,p,o.field("range"),bank.duration)? }
     prepare_clips(p,r.rate,mut bank,mut cache)?
-    let duration = if source_kind(p) == "buffer" { bank.duration } else { project_duration(p, r.hz(), 0)? }
-    resolve_range(mut r, p, o.field("range"), duration)?
     let source = prepare_render(p, mut r, bank)?
     audit.global = source.mix.result.global
     let tail = source.mix.result.tail

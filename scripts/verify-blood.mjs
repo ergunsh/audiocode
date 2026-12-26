@@ -66,7 +66,7 @@ function audio(side, root, result) {
   return { manifest, taps, diagnostics: result.diagnostics };
 }
 
-const totals = { projects: 0, renders: 0, taps: 0, missingAssetPairs: 0, verifiedHits: 0 };
+const totals = { projects: 0, renders: 0, taps: 0, missingAssetPairs: 0, invalidRangePairs: 0, verifiedHits: 0 };
 for (const path of fixturePaths) {
   const ir = JSON.parse(readFileSync(path));
   const args = ['build', '--ir', path];
@@ -74,6 +74,7 @@ for (const path of fixturePaths) {
   assert(!rust.error, path);
   assert.deepEqual(invoke('blood', args), rust, path);
   totals.projects++;
+  if (totals.projects % 10 === 0) console.log(totals.projects + '/' + fixturePaths.length + ' projects');
   for (const options of profiles) {
     await using workspace = await scratchDirectory(join(scratch.path, 'case-'));
     const opts = join(workspace.path, 'options.json');
@@ -88,9 +89,14 @@ for (const path of fixturePaths) {
       if (expected.error) {
         // Some build fixtures intentionally refer to uninstalled samples.
         assert(Object.keys(ir.assets).length > 0);
-        assert.equal(expected.error.code, 'MISSING_SAMPLE');
         assert.equal(actual.error?.code, expected.error.code);
-        totals.missingAssetPairs++;
+        if (typeof options.range === 'object' && options.range.end.value > ir.standalone.durationSeconds) {
+          assert.equal(expected.error.code, 'INVALID_TIME_RANGE');
+          totals.invalidRangePairs++;
+        } else {
+          assert.equal(expected.error.code, 'MISSING_SAMPLE');
+          totals.missingAssetPairs++;
+        }
         continue;
       }
       assert(!actual.error, JSON.stringify(actual.error));
