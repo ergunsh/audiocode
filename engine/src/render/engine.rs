@@ -2218,6 +2218,7 @@ fn finish_execution_audit(
         finalization_scope,
         work: work.unwrap_or_default(),
         stages,
+        process_cpu_ms: audit::process_cpu_ms(),
         peak_rss_bytes: audit::peak_rss_bytes(),
     })
 }
@@ -9702,6 +9703,7 @@ pub(crate) fn render(
     DSP_EXECUTIONS.set(DSP_EXECUTIONS.get() + 1);
 
     let planning_and_cache_ms = planning_started.elapsed().as_secs_f64() * 1000.0;
+    let cpu_start = audit_enabled.then(audit::process_cpu_ms).flatten();
     let dsp_started = std::time::Instant::now();
     let mut processing_start = 0_usize;
     let processed_from_frame = restored_checkpoint_frame;
@@ -10023,6 +10025,7 @@ pub(crate) fn render(
         ));
     }
     let dsp_ms = dsp_started.elapsed().as_secs_f64() * 1000.0;
+    let dsp_cpu_ms = cpu_start.and_then(|start| Some(audit::process_cpu_ms()? - start));
     let measurement_started = std::time::Instant::now();
     let emitted_start = start_frame as usize - processing_start + target_latency;
     let emitted_end = emitted_end_frame - processing_start + target_latency;
@@ -10173,6 +10176,7 @@ pub(crate) fn render(
             command_setup_ms,
             planning_and_cache_ms,
             dsp_ms,
+            dsp_cpu_ms,
             measurement_and_encoding_ms,
             publication_ms,
         },

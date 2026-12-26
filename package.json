@@ -47,6 +47,7 @@
     "test:sdk": "node scripts/verify.mjs sdk",
     "test:engine": "cargo test --manifest-path engine/Cargo.toml --offline",
     "test:engine:blood": "cd engine/blood && blood test && cd ../.. && node scripts/verify-blood.mjs && npm run test:engine -- --features blood",
+    "bench:blood": "npm run test:compile && node benchmarks/blood/run.mjs",
     "test:stretch": "cargo test --manifest-path engine/crates/stretch/Cargo.toml --offline",
     "test:e2e": "node scripts/verify.mjs e2e",
     "test:musical-time": "node scripts/verify.mjs musical-time",

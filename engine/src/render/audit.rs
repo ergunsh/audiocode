@@ -36,6 +36,9 @@ pub(crate) struct StageTimings {
     pub command_setup_ms: f64,
     pub planning_and_cache_ms: f64,
     pub dsp_ms: f64,
+    /// CPU across all threads during DSP. Overlaps dsp_ms and may exceed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dsp_cpu_ms: Option<f64>,
     pub measurement_and_encoding_ms: f64,
     pub publication_ms: f64,
 }
@@ -58,6 +61,9 @@ pub(crate) struct ExecutionAudit {
     pub stages: StageTimings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peak_rss_bytes: Option<u64>,
+    /// Cumulative process CPU at publication, including any earlier requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_cpu_ms: Option<f64>,
 }
 
 thread_local! {
@@ -196,24 +202,60 @@ pub(crate) fn finish() -> Option<WorkCounters> {
     ACTIVE.with(|active| active.borrow_mut().take())
 }
 
-pub(crate) fn peak_rss_bytes() -> Option<u64> {
+#[cfg(unix)]
+fn usage() -> Option<libc::rusage> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: getrusage initializes the supplied rusage on success.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: the successful call above initialized the value.
+    Some(unsafe { usage.assume_init() })
+}
+
+pub(crate) fn process_cpu_ms() -> Option<f64> {
     #[cfg(unix)]
     {
-        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-        // SAFETY: `getrusage` initializes the supplied `rusage` on success,
-        // and the pointer is valid for the duration of the call.
-        if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
-            return None;
-        }
-        // SAFETY: the successful call above initialized the value.
-        let maximum = unsafe { usage.assume_init() }.ru_maxrss;
-        if maximum < 0 {
-            return None;
-        }
+        let u = usage()?;
+        let millis = |t: libc::timeval| t.tv_sec as f64 * 1000.0 + t.tv_usec as f64 / 1000.0;
+        Some(millis(u.ru_utime) + millis(u.ru_stime))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn high_water_bytes(status: &str) -> Option<u64> {
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?;
+    line.trim()
+        .strip_suffix(" kB")?
+        .trim()
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1024)
+}
+
+pub(crate) fn peak_rss_bytes() -> Option<u64> {
+    // Linux ru_maxrss may retain the launcher's pre-exec high-water mark.
+    // VmHWM describes just the current executable's address space.
+    #[cfg(target_os = "linux")]
+    if let Some(bytes) = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| high_water_bytes(&status))
+    {
+        return Some(bytes);
+    }
+    #[cfg(unix)]
+    {
+        let maximum = u64::try_from(usage()?.ru_maxrss).ok()?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        return Some(maximum as u64);
+        return Some(maximum);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        return Some((maximum as u64).saturating_mul(1024));
+        return maximum.checked_mul(1024);
     }
     #[cfg(not(unix))]
     {
@@ -224,6 +266,25 @@ pub(crate) fn peak_rss_bytes() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_peak_uses_kib_and_rejects_missing_or_invalid_fields() {
+        assert_eq!(
+            high_water_bytes("VmRSS: 4 kB\nVmHWM:\t  12 kB\n"),
+            Some(12288)
+        );
+        assert_eq!(high_water_bytes("VmRSS: 4 kB"), None);
+        assert_eq!(high_water_bytes("VmHWM: 12 MB"), None);
+        assert_eq!(high_water_bytes("VmHWM: 18446744073709551615 kB"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_cpu_is_nonnegative_and_monotonic() {
+        let start = process_cpu_ms().unwrap();
+        assert!(start >= 0.0 && process_cpu_ms().unwrap() >= start);
+    }
 
     #[test]
     fn nested_job_counters_restore_parent_context_even_on_unwind() {
