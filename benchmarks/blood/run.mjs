@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, mkdirSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {arch, availableParallelism, cpus, platform, release} from 'node:os';
 import {join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
@@ -18,7 +18,7 @@ const {values} = parseArgs({options: {
   pairs: {type: 'string', default: '20'}, rate: {type: 'string', default: '48000'},
 }});
 const {suite} = values;
-assert(['pipeline', 'routing', 'e2e', 'live'].includes(suite), 'Use --suite e2e, live, pipeline or routing');
+assert(['pipeline', 'routing', 'e2e', 'live', 'web'].includes(suite), 'Use --suite e2e, live, web, pipeline or routing');
 const pairs = Number(values.pairs);
 const sampleRate = Number(values.rate);
 assert(Number.isInteger(pairs) && pairs >= 6 && pairs <= 200 && pairs % 2 === 0,
@@ -33,95 +33,110 @@ const base = resolve('.audio/benchmarks/blood');
 mkdirSync(base, {recursive: true});
 await using scratch = await scratchDirectory(join(base, 'build-'));
 
-const engines = enginePair(scratch.path);
-const {rust, blood} = engines;
+function readLimit(file) {
+  try { return readFileSync('/sys/fs/cgroup/' + file, 'utf8').trim(); }
+  catch { return null; } // Linux cgroup v2 is optional.
+}
 const metadata = {
-  comparison: 'standalone', entry: suite === 'live' ? 'Node NativeDevSession' : suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
+  comparison: 'standalone', entry: suite === 'web' ? 'AudioCode Web renderScore' : suite === 'live' ? 'Node NativeDevSession' : suite === 'e2e' ? 'node dist/cli.js render' : 'audio-engine render',
   date: new Date().toISOString(), revision: command('git', 'rev-parse', 'HEAD'),
   dirty: Boolean(command('git', 'status', '--porcelain')),
-  rust: rust.sha256, blood: blood.sha256, rustc: command('rustc', '--version'),
+  cpuMax: readLimit('cpu.max'), memoryMax: readLimit('memory.max'), rustc: command('rustc', '--version'),
   bloodc: execFileSync('blood', ['--version'], {...options, cwd: 'engine/blood'}).trim(),
   platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model,
   parallelism: availableParallelism(), node: process.version, suite, sampleRate, pairs, warmups,
-  rustFlags: process.env.RUSTFLAGS ?? null, bloodCpu: process.env.BLOOD_CPU || 'generic',
+  rustFlags: process.env.RUSTFLAGS ?? null, bloodCpu: suite === 'web' ? 'wasm32' : process.env.BLOOD_CPU || 'generic',
 };
-const importImpulse = (bin, file, root) => JSON.parse(command(bin, 'import', '--source', file,
-  '--as', 'bench/ir', '--project-root', root, '--artifact-root', root));
-
-const all = suite === 'live' ? liveProjects() : suite === 'e2e' ? projects() : suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
-const scenarios = all.filter(item => !values.case || item.name === values.case);
-assert(scenarios.length, 'Unknown benchmark case for this suite');
-const rows = new Map();
-for (const item of scenarios) {
-  item.settings = {range: 'all', quality: 'preview', intent: 'preview', seed: 0,
-    sampleRate, encoding: 'wav-f32', tail: 'truncate', ...item.options};
-  if (item.source) item.files = projectFiles(item.source);
-  else {
-    item.irPath = join(scratch.path, item.name + '.json');
-    item.optionsPath = join(scratch.path, item.name + '-options.json');
-    writeFileSync(item.irPath, item.ir);
-    writeFileSync(item.optionsPath, JSON.stringify(item.settings));
-  }
-  for (const hit of item.hit ? [false, true] : [false]) {
-    const name = item.name + (hit ? '-hit' : '');
-    rows.set(name, {name, hit, settings: item.settings, input: item.source ?
-      {source: item.source, files: item.files, edit: item.edit} : {irHash: hash(item.ir)}, work: {}, samples: []});
-  }
-}
-
-function live(item, side, {path, env}) {
-  const args = ['benchmarks/blood/live.mjs', path, String(sampleRate), ...item.edit];
-  const start = process.hrtime.bigint();
-  const stdout = execFileSync(process.execPath, [...args, String(start)], {...renderOptions, env});
-  const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
-  const {signature, metrics, packetTimesMs} = JSON.parse(stdout);
-  assert.equal(signature.packets.length, 23);
-  assert.equal(packetTimesMs.length, 20);
-  assert(packetTimesMs.every(ms => Number.isFinite(ms) && ms > 0));
-  const row = rows.get(item.name);
-  row.signature ??= signature;
-  assert.deepEqual(signature, row.signature, 'Playback changed for ' + row.name + ' (' + side + ')');
-  return {...metrics, elapsedMs, packetTimesMs};
-}
-
-function render(item, side, job, hit) {
-  const {root, path, env} = job;
-  const args = path ? cliRequest(item, path) : ['render', '--ir', item.irPath, '--options', item.optionsPath,
-    '--project-root', root, '--artifact-root', root, '--target', 'master'];
-  const bin = path ? process.execPath : engines[side].bin;
-  const start = performance.now();
-  const stdout = execFileSync(bin, args, {...renderOptions, env});
-  const elapsedMs = performance.now() - start;
-  const result = JSON.parse(stdout);
-  const manifest = verifyArtifacts(result, side);
-  const {work, ...audio} = checkRender(result, hit);
-  const signature = {...audio, projectHash: manifest.projectHash, latency: manifest.latency,
-    range: manifest.range, tail: manifest.tail, diagnostics: result.diagnostics,
-    analysis: result.analysisTaps.map(tap => [tap.address, tap.measurements ?? JSON.parse(tap.measurementsJson)])};
-  const row = rows.get(item.name + (hit ? '-hit' : ''));
-  row.signature ??= signature;
-  assert.deepEqual(signature, row.signature, 'Output changed for ' + row.name + ' (' + side + ')');
-  // The standalone scheduler can skip idle voices and dispatch different
-  // numbers of blocks. Actual work must be stable within each engine.
-  row.work[side] ??= work;
-  assert.deepEqual(work, row.work[side], 'Inconsistent work for ' + row.name + ' (' + side + ')');
-  if (hit) {
-    const cold = rows.get(item.name).signature;
-    assert.equal(signature.nativePcmHash, cold.nativePcmHash);
-    assert.equal(signature.encodedFileHash, cold.encodedFileHash);
-  }
-  const {stages, peakRssBytes, processCpuMs} = result.executionAudit;
-  return {elapsedMs, ...stages, dspCpuMs: stages.dspCpuMs ?? null,
-    processCpuMs: processCpuMs ?? null, peakRssBytes: peakRssBytes ?? null};
-}
-
 // Rotate workload order and balance AB/BA within every case. Warm-ups use
 // independent roots too. Only the explicit hit requests reuse artifacts.
-for (let round = -warmups; round < pairs; round++) {
-  for (let i = 0; i < scenarios.length; i++) {
-    const index = (i + round + warmups) % scenarios.length;
-    const item = scenarios[index];
-    const order = (round + index) % 2 ? ['blood', 'rust'] : ['rust', 'blood'];
+async function rounds(scenarios, run) {
+  for (let round = -warmups; round < pairs; round++) {
+    for (let i = 0; i < scenarios.length; i++) {
+      const index = (i + round + warmups) % scenarios.length;
+      const item = scenarios[index];
+      const order = (round + index) % 2 ? ['blood', 'rust'] : ['rust', 'blood'];
+      await run(item, order, round >= 0);
+    }
+    console.log(round < 0 ? 'Warm-up complete' : `Pair ${round + 1}/${pairs} complete`);
+  }
+}
+
+async function nativeBench() {
+  const engines = enginePair(scratch.path);
+  const {rust, blood} = engines;
+  metadata.rust = rust.sha256;
+  metadata.blood = blood.sha256;
+  const importImpulse = (bin, file, root) => JSON.parse(command(bin, 'import', '--source', file,
+    '--as', 'bench/ir', '--project-root', root, '--artifact-root', root));
+
+  const all = suite === 'live' ? liveProjects() : suite === 'e2e' ? projects() : suite === 'routing' ? routingCases() : cases(scratch.path, (file, root) => importImpulse(rust.bin, file, root));
+  const scenarios = all.filter(item => !values.case || item.name === values.case);
+  assert(scenarios.length, 'Unknown benchmark case for this suite');
+  const rows = new Map();
+  for (const item of scenarios) {
+    item.settings = {range: 'all', quality: 'preview', intent: 'preview', seed: 0,
+      sampleRate, encoding: 'wav-f32', tail: 'truncate', ...item.options};
+    if (item.source) item.files = projectFiles(item.source);
+    else {
+      item.irPath = join(scratch.path, item.name + '.json');
+      item.optionsPath = join(scratch.path, item.name + '-options.json');
+      writeFileSync(item.irPath, item.ir);
+      writeFileSync(item.optionsPath, JSON.stringify(item.settings));
+    }
+    for (const hit of item.hit ? [false, true] : [false]) {
+      const name = item.name + (hit ? '-hit' : '');
+      rows.set(name, {name, hit, settings: item.settings, input: item.source ?
+        {source: item.source, files: item.files, edit: item.edit} : {irHash: hash(item.ir)}, work: {}, samples: []});
+    }
+  }
+
+  function live(item, side, {path, env}) {
+    const args = ['benchmarks/blood/live.mjs', path, String(sampleRate), ...item.edit];
+    const start = process.hrtime.bigint();
+    const stdout = execFileSync(process.execPath, [...args, String(start)], {...renderOptions, env});
+    const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
+    const {signature, metrics, packetTimesMs} = JSON.parse(stdout);
+    assert.equal(signature.packets.length, 23);
+    assert.equal(packetTimesMs.length, 20);
+    assert(packetTimesMs.every(ms => Number.isFinite(ms) && ms > 0));
+    const row = rows.get(item.name);
+    row.signature ??= signature;
+    assert.deepEqual(signature, row.signature, 'Playback changed for ' + row.name + ' (' + side + ')');
+    return {...metrics, elapsedMs, packetTimesMs};
+  }
+
+  function render(item, side, job, hit) {
+    const {root, path, env} = job;
+    const args = path ? cliRequest(item, path) : ['render', '--ir', item.irPath, '--options', item.optionsPath,
+      '--project-root', root, '--artifact-root', root, '--target', 'master'];
+    const bin = path ? process.execPath : engines[side].bin;
+    const start = performance.now();
+    const stdout = execFileSync(bin, args, {...renderOptions, env});
+    const elapsedMs = performance.now() - start;
+    const result = JSON.parse(stdout);
+    const manifest = verifyArtifacts(result, side);
+    const {work, ...audio} = checkRender(result, hit);
+    const signature = {...audio, projectHash: manifest.projectHash, latency: manifest.latency,
+      range: manifest.range, tail: manifest.tail, diagnostics: result.diagnostics,
+      analysis: result.analysisTaps.map(tap => [tap.address, tap.measurements ?? JSON.parse(tap.measurementsJson)])};
+    const row = rows.get(item.name + (hit ? '-hit' : ''));
+    row.signature ??= signature;
+    assert.deepEqual(signature, row.signature, 'Output changed for ' + row.name + ' (' + side + ')');
+    // The standalone scheduler can skip idle voices and dispatch different
+    // numbers of blocks. Actual work must be stable within each engine.
+    row.work[side] ??= work;
+    assert.deepEqual(work, row.work[side], 'Inconsistent work for ' + row.name + ' (' + side + ')');
+    if (hit) {
+      const cold = rows.get(item.name).signature;
+      assert.equal(signature.nativePcmHash, cold.nativePcmHash);
+      assert.equal(signature.encodedFileHash, cold.encodedFileHash);
+    }
+    const {stages, peakRssBytes, processCpuMs} = result.executionAudit;
+    return {elapsedMs, ...stages, dspCpuMs: stages.dspCpuMs ?? null,
+      processCpuMs: processCpuMs ?? null, peakRssBytes: peakRssBytes ?? null};
+  }
+
+  await rounds(scenarios, async (item, order, record) => {
     await using workspace = await scratchDirectory(join(scratch.path, 'pair-'));
     const jobs = {};
     for (const side of order) {
@@ -134,16 +149,20 @@ for (let round = -warmups; round < pairs; round++) {
     for (const hit of item.hit ? [false, true] : [false]) {
       const pair = {first: order[0]};
       for (const side of order) pair[side] = suite === 'live' ? live(item, side, jobs[side]) : render(item, side, jobs[side], hit);
-      if (round >= 0) rows.get(item.name + (hit ? '-hit' : '')).samples.push(pair);
+      if (record) rows.get(item.name + (hit ? '-hit' : '')).samples.push(pair);
     }
-  }
-  console.log(round < 0 ? 'Warm-up complete' : `Pair ${round + 1}/${pairs} complete`);
+  });
+  return [...rows.values()];
 }
-for (const row of rows.values()) {
+
+const results = suite === 'web' ?
+  await (await import('./web.mjs')).browserBench(metadata, values.case, rounds) :
+  await nativeBench();
+for (const row of results) {
   row.summary = Object.fromEntries(Object.keys(row.samples[0].rust)
     .filter(key => key !== 'packetTimesMs').map(key => [key, compare(row.samples, key)]));
 }
-const report = {metadata, cases: [...rows.values()]};
+const report = {metadata, cases: results};
 const output = mkdtempSync(join(base, 'run-'));
 writeFileSync(join(output, 'results.json'), JSON.stringify(report, null, 2) + '\n');
 const text = markdown(report);

@@ -8,6 +8,7 @@ function table(headers, rows) {
 }
 
 export function markdown({metadata: m, cases}) {
+  if (m.suite === 'web') return webMarkdown(m, cases);
   if (m.suite === 'live') return liveMarkdown(m, cases);
   const context = m.suite === 'routing' ?
     'The routing graph is followed by two-second chains of 24 nodes of a single type. Each chain includes the source and graph dispatch.' :
@@ -78,4 +79,23 @@ function liveMarkdown(m, cases) {
       cases.map(c => [c.name, c.signature.revision.classification, 20 * m.pairs, overruns(c, 'rust'), overruns(c, 'blood')])),
     'Packet p95 uses nearest rank within each session. These are service times on this machine. A slow call need not cause an audible dropout if the client queued enough audio. The intervals assume independent pairs and are exploratory across multiple workloads.');
   return sections.join('\n\n') + '\n';
+}
+
+function webMarkdown(m, cases) {
+  return [
+    '# AudioCode Web score render',
+    [m.cpu, m.platform, m.arch, m.sampleRate + ' Hz stereo', m.rustc, m.bloodc,
+      m.browser, m.revision + (m.dirty ? ' with local changes' : '')].join(' · '),
+    'Elapsed milliseconds from the studio renderScore call through a fresh sandbox, worker, TypeScript compilation, Wasm initialization and rendering to returned PCM, WAV and editor metadata. ' +
+    'Runtime assets are already loaded. Browser navigation, UI drawing, Web Audio buffering and output checks are outside the timer.',
+    [m.warmups + ' warm-up pairs', m.pairs + ' measured pairs', 'balanced AB/BA order'].join(' · ') + '. ' +
+    'WAV and PCM hashes must repeat within each backend. The two WebAssembly math libraries can round differently. ' +
+    'Each pair must match project and timeline data and stay within the web tests’ 24-bit error bounds of one step maximum and 0.125 steps RMS.',
+    table(['Score', 'Rust ms', 'Blood ms', 'Paired change [interval]', 'Max error', 'RMS error'],
+      cases.map(c => {
+        const x = c.summary.elapsedMs;
+        return [c.name, number(x.rust), number(x.blood), delta(x), c.signature.max, c.signature.rms.toFixed(5)];
+      })),
+    'Each time is a median. Changes are medians of paired Blood / Rust ratios minus one. Brackets give pointwise intervals of at least 95% for the median assuming independent pairs. Lower or higher requires the whole interval to clear ±5%.',
+  ].join('\n\n') + '\n';
 }
