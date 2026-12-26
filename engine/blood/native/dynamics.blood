@@ -15,9 +15,14 @@ priv fn width(mut audio: Pcm, w: J, ctx: Binding, latency_frames: u64) needs { L
     let split = !w.field("monoBelowHz").empty()
     let cutoff = std.num.clamp(w.f("monoBelowHz"), 1.0, ctx.rate * 0.499)
     let alpha = if split { 1.0 - Libm.exp(-std.f64.TAU * cutoff / ctx.rate) } else { 0.0 }
-    let low: f64 = 0.0
+    let low = 0.0
+    process_width(mut audio,mut amount,split,alpha,mut low,latency_frames,0)?
+}
+
+priv fn process_width(mut audio: Pcm, mut amount: Param, split: bool, alpha: f64, mut low: f64,
+                      latency_frames: u64, first: u64) needs { Libm } fails { EngineError } {
     for i in 0..audio.frames() {
-        let scale = amount.sample(i.saturating_sub(latency_frames), ctx.rate)?
+        let scale = amount.sample((first + i).saturating_sub(latency_frames),audio.rate.to_f64())?
         if scale < 0.0 || scale > 1.0 { fail bad_value("width must be normalized") }
         if !split && scale == 1.0 { continue }
         let l = audio.left[i].to_f64()

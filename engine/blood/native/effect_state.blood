@@ -1,0 +1,106 @@
+namespace audiocode
+
+priv fn finite_f64(v: J) -> f64 fails { EngineError } {
+    let n = std.num.parse_u64(v.text()) catch { _ => fail bad_state() }
+    let value = std.f64.from_bits(n)
+    state_shape(value.is_finite() && v.text() == "$n")?
+    value
+}
+priv fn finite_f32(v: J) -> f32 fails { EngineError } {
+    let n = v.uint()
+    let value = std.f32.from_bits(n.to_u32())
+    state_shape(v.number() && n <= 4294967295 && value.is_finite() && v.raw() == "$n")?
+    value
+}
+priv fn biquad_state(memory: FilterMemory) -> str {
+    object([("z1Bits",quote("${memory.z1.to_bits()}")),("z2Bits",quote("${memory.z2.to_bits()}"))])
+}
+priv fn read_biquad(v: J) -> FilterMemory fails { EngineError } {
+    FilterMemory { z1:finite_f64(v.field("z1Bits"))?,z2:finite_f64(v.field("z2Bits"))? }
+}
+priv fn line_state(line: DelayLine) -> str {
+    let bytes = std.bytes.Bytes.new()
+    save_floats(mut bytes,line.samples)
+    object([("dampedBits","${line.damped.to_bits()}"),("index","${line.at}"),("samples",packed(bytes))])
+}
+priv fn restore_line(mut line: DelayLine, data: J, frame: u64) fails { EngineError } {
+    let index = data.field("index").uint()
+    state_shape(index == frame % std.num.max(1,line.samples.len()))?
+    line.at = index
+    line.damped = finite_f32(data.field("dampedBits"))?
+    let b = unpack_state(data.field("samples"))?
+    b.floats(mut line.samples)?
+    b.done()?
+}
+priv fn room_state(room: Room) -> str {
+    let channels: Vec<str> = []
+    for c in 0u64..2 {
+        let lines: Vec<str> = []
+        for i in 0..6 { lines.push(line_state(room.lines[c * 6 + i])) }
+        channels.push(object([("stages",array(lines))]))
+    }
+    object([("combs",array(channels)),("decayBits",quote("${room.decay_state.to_bits()}")),
+        ("predelay",array([line_state(room.left),line_state(room.right)])),("sizeBits",quote("${room.size_state.to_bits()}"))])
+}
+priv fn restore_room(mut room: Room, state: J, frame: u64, rate: u64) needs { Libm } fails { EngineError } {
+    room.initialize(rate.to_f64())?
+    for i in 0..12 {
+        let item = state.field("combs").at(i / 6).field("stages").at(i % 6)
+        restore_line(mut room.lines[i],item,frame)?
+    }
+    restore_line(mut room.left,state.field("predelay").at(0),frame)?
+    restore_line(mut room.right,state.field("predelay").at(1),frame)?
+    room.size_state = finite_f64(state.field("sizeBits"))?
+    room.decay_state = finite_f64(state.field("decayBits"))?
+    state_shape(room.size_state >= 0.0 && room.size_state <= 1.0 && room.decay_state > 0.0 && room.decay_state <= 1800000.0)?
+}
+
+pub fn Stage.snapshot(s: Stage) -> str {
+    if s.bypass { return r#"{"bypass":true}"# }
+    match s.insert {
+        .Delay(e) => {
+            let bytes = std.bytes.Bytes.new()
+            save_floats(mut bytes,e.ring.left)
+            save_floats(mut bytes,e.ring.right)
+            object([("delayFrames","${e.length}"),("index","${e.at}"),("leftBits","${e.left.to_bits()}"),
+                ("rightBits","${e.right.to_bits()}"),("samples",packed(bytes))])
+        },
+        .Equalizer(bands) => {
+            let states: Vec<str> = []
+            for band in bands { states.push(object([("left",biquad_state(band.left)),("right",biquad_state(band.right))])) }
+            object([("bands",array(states))])
+        },
+        .Reverb(room) => room_state(room),
+        .Width(_,_,low) => object([("lowSideBits",quote("${low.to_bits()}"))]),
+    }
+}
+
+pub fn Stage.restore(mut s: Stage, state: J, frame: u64, rate: u64) needs { Libm } fails { EngineError } {
+    if s.bypass { state_shape(state.field("bypass").flag())?; return }
+    let insert = std.mem.replace(mut s.insert,.Equalizer([]))
+    s.insert = match move insert {
+        .Delay(e) => {
+            state_shape(e.length == state.field("delayFrames").uint() && state.field("index").uint() == frame % e.length)?
+            e.at = frame % e.length
+            e.left = finite_f32(state.field("leftBits"))?
+            e.right = finite_f32(state.field("rightBits"))?
+            let b = unpack_state(state.field("samples"))?
+            e.ring = silence(rate,e.length)
+            b.floats(mut e.ring.left)?
+            b.floats(mut e.ring.right)?
+            b.done()?
+            .Delay(e)
+        },
+        .Equalizer(bands) => {
+            let data = state.field("bands")
+            state_shape(data.len() == bands.len())?
+            for i in 0..bands.len() {
+                bands[i].left = read_biquad(data.at(i).field("left"))?
+                bands[i].right = read_biquad(data.at(i).field("right"))?
+            }
+            .Equalizer(bands)
+        },
+        .Reverb(room) => { restore_room(mut room,state,frame,rate)?; .Reverb(room) },
+        .Width(amount,alpha,_) => .Width(amount,alpha,finite_f64(state.field("lowSideBits"))?),
+    }
+}

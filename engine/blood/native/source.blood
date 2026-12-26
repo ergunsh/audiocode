@@ -1,7 +1,7 @@
 namespace audiocode
 
 pub struct RenderPlan {
-    graph: Graph, performance: Performance, ghosts: Performance, layout: Layout = Layout {},
+    graph: Graph, graph_snapshots: bool = false, performance: Performance, ghosts: Performance, layout: Layout = Layout {},
     clock: MusicalClock, mix: Mixer, clips: Vec<Graph> = [],
 }
 

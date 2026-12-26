@@ -1,0 +1,42 @@
+namespace audiocode
+
+pub enum Insert { Delay(Echo), Reverb(Room), Equalizer(Vec<EqBand>), Width(Param, f64, f64) }
+
+pub struct Stage {
+    insert: Insert, kind: str, identity: str, tail: u64, bypass: bool = false,
+}
+pub fn Stage.run_effect(mut s: Stage, mut audio: Pcm, clock: MusicalClock, latency_frames: u64,
+                        first: u64, active: u64) needs { Libm } fails { EngineError } {
+    if !s.bypass {
+        let insert = std.mem.replace(mut s.insert,.Equalizer([]))
+        s.insert = match move insert {
+            .Delay(e) => { e.process_echo(mut audio,clock,latency_frames,first)?; .Delay(e) },
+            .Reverb(room) => { room.process_room(mut audio,latency_frames,first)?; .Reverb(room) },
+            .Equalizer(bands) => { process_eq(mut audio,mut bands,latency_frames,first)?; .Equalizer(bands) },
+            .Width(amount,alpha,low) => {
+                process_width(mut audio,mut amount,true,alpha,mut low,latency_frames,first)?
+                .Width(amount,alpha,low)
+            },
+        }
+    }
+    truncate_pcm(mut audio,active.saturating_sub(first))
+}
+
+priv fn effect_stage(e: J, ctx: Binding, clock: MusicalClock) -> Stage needs { Libm } fails { EngineError } {
+    let identity = e.s("structuralHash")
+    let bypass = static_zero(e.field("mix"))
+    match e.s("type") {
+        "delay" => {
+            let effect = echo_config(e,ctx,clock)?
+            let tail = effect.tail
+            Stage { insert:.Delay(effect),kind:"delay-effect",identity,tail }
+        },
+        "reverb" => {
+            let effect = room_config(e,ctx)?
+            let tail = effect.tail
+            Stage { insert:.Reverb(effect),kind:"reverb-effect",identity,tail,bypass }
+        },
+        "eq" => Stage { insert:.Equalizer(eq_plan(e,ctx)?),kind:"eq-effect",identity,tail:0 },
+        _ => fail error("INVALID_EFFECT","unsupported checkpoint processor"),
+    }
+}

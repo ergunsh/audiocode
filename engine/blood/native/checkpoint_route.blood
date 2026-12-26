@@ -1,0 +1,333 @@
+namespace audiocode
+
+// Keep the scope of each checkpoint explicit. A child fader feeds a parent
+// insert, while the fader after the last insert can change independently.
+// Parallel sends bind their own input prefix and the exact pre/post tap.
+pub struct Rack { bus: str, stages: Vec<Stage> = [] }
+pub struct Branch { racks: Vec<Rack> = [], input: Pcm = Pcm {}, bus: str = "", tag: str = "" }
+pub struct EffectRoute {
+    scope: str = "", parallel: bool = false, serial: bool = false, post: str = "",
+    branches: Vec<Branch> = [], frame: u64 = 0, signature: str = "",
+}
+pub fn EffectRoute.enabled(route: EffectRoute) -> bool { route.scope != "" }
+
+priv fn clean_bus(b: J) -> bool { b.object() && b.field("width").empty() && b.field("duck").empty() }
+priv fn direct_bus(b: J, kind: str) -> bool {
+    b.field("inputs").len() == 1 && b.field("inputs").at(0).s("kind") == kind
+}
+
+priv fn effect_rack(p: J, chain: J, bus: str, ctx: Binding, clock: MusicalClock) -> Rack
+    needs { Libm } fails { EngineError } {
+    let rack = Rack { bus:bus.clone() }
+    for id in chain.items() {
+        let e = p.field("effects").field(id.text())
+        rack.stages.push(effect_stage(e,ctx,clock)?)
+    }
+    rack
+}
+priv fn can_restore(p: J, chain: J) -> bool {
+    for id in chain.items() {
+        let kind = p.field("effects").field(id.text()).s("type")
+        if kind != "delay" && kind != "eq" && kind != "reverb" { return false }
+    }
+    true
+}
+
+priv fn route_scope(p: J, r: Request, clock: MusicalClock) -> EffectRoute needs { Libm } fails { EngineError } {
+    let none = EffectRoute {}
+    if source_kind(p) != "arrangement" || r.analysis() || r.frames > r.rate * 10 || r.stop() + r.latency <= r.rate { return none }
+    let master = p.field("masters").field(master_id(p))
+    let buses = p.field("buses")
+    let name = main_bus_id(p)
+    let bus = buses.field(name)
+    let root_target = r.target == name || r.target == master_id(p)
+    let ctx = Binding { rate:r.hz(),seed:r.seed }
+    if !bus.field("duck").empty() { return none }
+    if direct_bus(bus,"arrangement") && clean_bus(bus) {
+        let master_chain = master.field("chain")
+        let bus_chain = bus.field("chain")
+        if r.target == master_id(p) && master_chain.len() > 0 && bus_chain.len() == 0 && can_restore(p,master_chain) {
+            let rack = effect_rack(p,master_chain,"",ctx,clock)?
+            return EffectRoute { scope:"master",branches:[Branch { racks:[rack] }] }
+        }
+        if root_target && bus_chain.len() > 0 && master_chain.len() == 0 && can_restore(p,bus_chain) {
+            let rack = effect_rack(p,bus_chain,name,ctx,clock)?
+            return EffectRoute { scope:"root",branches:[Branch { racks:[rack] }] }
+        }
+        return none
+    }
+    if master.field("chain").len() != 0 { return none }
+    let inputs = bus.field("inputs")
+    if direct_bus(bus,"bus") && clean_bus(bus) {
+        let id = inputs.at(0).s("bus")
+        let child = buses.field(id)
+        if !direct_bus(child,"arrangement") || !clean_bus(child) || (!root_target && r.target != id) { return none }
+        if !can_restore(p,child.field("chain")) || (root_target && !can_restore(p,bus.field("chain"))) { return none }
+        let branch = Branch { racks:[effect_rack(p,child.field("chain"),id,ctx,clock)?] }
+        if root_target { branch.racks.push(effect_rack(p,bus.field("chain"),name,ctx,clock)?) }
+        return EffectRoute { scope:if root_target { "serial-root" } else { "serial-child" },serial:true,branches:[branch] }
+    }
+    if inputs.len() != 2 || bus.field("chain").len() != 0 || inputs.at(0).s("kind") != "bus" ||
+        inputs.at(1).s("kind") != "bus" || inputs.at(0).s("bus") == inputs.at(1).s("bus") { return none }
+    let width = bus.field("width")
+    let children = [inputs.at(0).s("bus"),inputs.at(1).s("bus")]
+    let patterns: Set<str> = Set.new()
+    let send = false
+    for i in 0u64..2 {
+        let child = buses.field(children[i])
+        if !clean_bus(child) { return none }
+        let source = child.field("inputs").at(0)
+        if direct_bus(child,"playable") && source.field("patterns").len() > 0 {
+            for id in source.field("patterns").items() {
+                if !patterns.insert(id.text()) { return none }
+            }
+        } else if direct_bus(child,"send") && !send && source.s("source") == children[1-i] {
+            if child.field("chain").len() == 0 || buses.field(children[1-i]).field("chain").len() != 0 { return none }
+            send = true
+        } else { return none }
+    }
+    if !width.empty() {
+        if width.field("monoBelowHz").empty() || !root_target || send { return none }
+        for id in children { if buses.field(id).field("chain").len() != 0 { return none } }
+        let cutoff = std.num.clamp(width.f("monoBelowHz"),1.0,ctx.rate * 0.499)
+        let alpha = 1.0 - Libm.exp(-std.f64.TAU * cutoff / ctx.rate)
+        let stage = Stage { kind:"width",identity:digest(canonical(width)),tail:0,insert:.Width(param(width.field("amount"),ctx)?,alpha,0.0) }
+        return EffectRoute { scope:"width",branches:[Branch { racks:[Rack { bus:name,stages:[stage] }] }] }
+    }
+    let route = EffectRoute { parallel:true,scope:if root_target { "parallel-root" } else { "parallel-branch" },
+        post:if root_target { name.clone() } else { "" } }
+    if send { route.scope = if root_target { "send-root" } else { "send-return" } }
+    for id in children {
+        if !root_target && r.target != id { continue }
+        let child = buses.field(id)
+        if !can_restore(p,child.field("chain")) { return none }
+        let rack = effect_rack(p,child.field("chain"),id,ctx,clock)?
+        let input = child.field("inputs").at(0)
+        let tag = if input.s("kind") == "send" {
+            object([("levelDb",canonical(input.field("levelDb"))),("preFader",canonical(input.field("preFader")))])
+        } else { quote("source") }
+        route.branches.push(Branch { bus:id.clone(),racks:[rack],tag })
+    }
+    route
+}
+
+priv fn checkpoint_route(p: J, r: Request, clock: MusicalClock) -> EffectRoute needs { Libm } fails { EngineError } {
+    let route = route_scope(p,r,clock)?
+    if !route.enabled() { return route }
+    let bytes: u64 = 12288
+    let count: u64 = 0
+    let signature: Vec<str> = []
+    for path in route.branches {
+        let operations: Vec<str> = []
+        operations.push(if path.tag == "" { "null" } else { path.tag.clone() })
+        for i in 0..path.racks.len() {
+            let rack = path.racks[i]
+            for stage in rack.stages {
+                let tempo = "null"
+                match stage.insert {
+                    .Delay(e) => {
+                        if e.length > r.rate + (if e.moving { 2 } else { 0 }) { return EffectRoute {} }
+                        bytes += 4096 + 22 * e.length
+                        tempo = canonical(p.field("tempoMap"))
+                    },
+                    .Reverb(room) => {
+                        bytes += 32768 + 22 * room.predelay
+                        for tap in room.taps { bytes += 11 * tap.length }
+                    },
+                    .Equalizer(bands) => { bytes += 4096 + 1024 * bands.len() },
+                    .Width(_,_,_) => { bytes += 4096 },
+                }
+                if bytes > 16777216 { return EffectRoute {} }
+                operations.push(object([("hash",quote(stage.identity)),("kind",quote(stage.kind)),("tempo",tempo)]))
+                count += 1
+            }
+            if i + 1 < path.racks.len() && !path.racks[i+1].stages.is_empty() {
+                let bus = p.field("buses").field(rack.bus)
+                operations.push(object([("gainDb",canonical(bus.field("gainDb"))),("pan",canonical(bus.field("pan")))]))
+            }
+        }
+        signature.push(array(operations))
+    }
+    if count == 0 { return EffectRoute {} }
+    route.signature = digest(array(signature))
+    route
+}
+
+priv fn branch_input(p: J, bus: J, tracks: Bank, r: Request, n: u64) -> Pcm needs { Libm } fails { EngineError } {
+    let v = bus.field("inputs").at(0)
+    let tapped = v.s("kind") == "send"
+    let source = if tapped { p.field("buses").field(v.s("source")) } else { bus }
+    let audio = silence(r.rate,n)
+    for pattern in source.field("inputs").at(0).field("patterns").items() {
+        let index = tracks.find("pattern:${pattern.text()}")?
+        audio.add(0,tracks.samples[index],0,n)
+    }
+    if tapped {
+        if !v.field("preFader").flag() { fader(mut audio,source,r.seed,0,r.latency)? }
+        send_level(mut audio,v.field("levelDb"),Binding { rate:r.hz(),seed:r.seed },r.latency)?
+    }
+    audio
+}
+
+priv fn route_inputs(p: J, r: Request, bank: Bank, mut plan: RenderPlan, mut route: EffectRoute)
+    needs { Libm } fails { EngineError } {
+    // Bind only active source samples. Tail padding is implicit silence.
+    let frames = std.num.min(r.frames,r.stop()) + r.latency
+    let tracks = render_tracks(p,r,bank,mut plan,frames)?
+    let buses = p.field("buses")
+    let bus = buses.field(main_bus_id(p))
+    if route.parallel {
+        for i in 0..route.branches.len() {
+            let item = buses.field(route.branches[i].bus)
+            route.branches[i].input = branch_input(p,item,tracks,r,frames)?
+        }
+    } else if route.scope == "width" {
+        let sum = silence(r.rate,frames)
+        for v in bus.field("inputs").items() {
+            let child = buses.field(v.s("bus"))
+            let layer = branch_input(p,child,tracks,r,frames)?
+            fader(mut layer,child,r.seed,0,r.latency)?
+            sum.add(0,layer,0,frames)
+        }
+        route.branches[0].input = move sum
+    } else {
+        let input = tracks.take("sum")?
+        if route.scope == "master" { fader(mut input,bus,r.seed,0,r.latency)? }
+        route.branches[0].input = move input
+    }
+}
+
+pub fn EffectRoute.key(route: EffectRoute, r: Request, cache: Cache, frame: u64) -> BoundaryKey {
+    let inputs: Vec<str> = []
+    for path in route.branches {
+        let bytes = std.bytes.Bytes.with_capacity(frame * 8)
+        save_floats(mut bytes,path.input.left[0..frame])
+        save_floats(mut bytes,path.input.right[0..frame])
+        inputs.push(quote(digest(bytes.view_of())))
+    }
+    let dependency = digest(object([("inputPcmHashes",array(inputs)),("latency","${r.latency}"),("stages",quote(route.signature))]))
+    boundary_key(r,cache,frame,route.scope,dependency)
+}
+pub fn EffectRoute.single(route: EffectRoute) -> bool {
+    !route.serial && !route.parallel && route.branches[0].racks[0].stages.len() == 1
+}
+pub fn EffectRoute.snapshot(route: EffectRoute) -> str {
+    if route.single() { return route.branches[0].racks[0].stages[0].snapshot() }
+    let paths: Vec<str> = []
+    for i in 0..route.branches.len() {
+        let items: Vec<str> = []
+        let position: u64 = 0
+        for rack in route.branches[i].racks {
+            for stage in rack.stages {
+                let key = if route.serial { "operationIndex" } else { "stageIndex" }
+                items.push(object([(key,"$position"),("processorKind",quote(stage.kind)),
+                    ("structuralHash",quote(stage.identity)),("state",stage.snapshot())]))
+                position += 1
+            }
+            if route.serial { position += 1 }
+        }
+        if !route.parallel { return object([(if route.serial { "effects" } else { "stages" },array(items))]) }
+        paths.push(object([("branchIndex","$i"),("stages",array(items))]))
+    }
+    object([("branches",array(paths))])
+}
+
+pub fn EffectRoute.restore(mut route: EffectRoute, key: BoundaryKey, rate: u64)
+    needs { std.sys.Fs, Libm } fails { EngineError } {
+    let doc = key.read()?
+    let body = root(doc).field("state")
+    let single = route.single()
+    for i in 0..route.branches.len() {
+        let path = if route.parallel { body.field("branches").at(i) } else { body }
+        let items = path.field(if route.serial { "effects" } else { "stages" })
+        let n: u64 = 0
+        for j in 0..route.branches[i].racks.len() {
+            for k in 0..route.branches[i].racks[j].stages.len() {
+                let data = if single { body } else { items.at(n).field("state") }
+                route.branches[i].racks[j].stages[k].restore(data,key.frame,rate)?
+                n += 1
+            }
+        }
+    }
+    // Re-encode validated state to check every shape and stage/branch link,
+    // including unknown or reordered fields, even with a recomputed checksum.
+    state_shape(route.snapshot() == body.raw())?
+    route.frame = key.frame
+}
+
+pub fn Branch.run(mut path: Branch, p: J, r: Request, clock: MusicalClock, first: u64, n: u64)
+    -> Pcm needs { Libm } fails { EngineError } {
+    let block = path.input.excerpt(first,n)
+    let active = r.frames + r.latency
+    for i in 0..path.racks.len() {
+        for j in 0..path.racks[i].stages.len() {
+            active += path.racks[i].stages[j].tail
+            path.racks[i].stages[j].run_effect(mut block,clock,r.latency,first,active)?
+        }
+        let id = path.racks[i].bus
+        if id != "" { fader(mut block,p.field("buses").field(id),r.seed,first,r.latency)? }
+    }
+    block
+}
+pub fn EffectRoute.advance(mut route: EffectRoute, p: J, r: Request, clock: MusicalClock, end: u64)
+    -> Pcm needs { Libm } fails { EngineError } {
+    let first = route.frame
+    let n = end - first
+    let out = route.branches[0].run(p,r,clock,first,n)?
+    for i in 1..route.branches.len() {
+        let next = route.branches[i].run(p,r,clock,first,n)?
+        out.add(0,next,0,n)
+    }
+    if route.post != "" { fader(mut out,p.field("buses").field(route.post),r.seed,first,r.latency)? }
+    route.frame = end
+    out
+}
+
+priv fn recover_route(p: J, mut r: Request, clock: MusicalClock, mut route: EffectRoute, mut cache: Cache)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let frame = r.start / r.rate * r.rate
+    let key = route.key(r,cache,frame)
+    let guard = key.guard(cache)?
+    defer std.os.close_quiet(move guard)
+    if exists(key.dir) {
+        let read = try { route.restore(key,r.rate)? }
+        match move read {
+            .Ok(_) => {
+                r.checkpoint = quote(key.hash)
+                r.processed_from = frame
+                cache.record(key.key,true)
+                return
+            },
+            .Err(e) => {
+                cache.corrupt(key.dir,key.key,e.message)?
+                let fresh = checkpoint_route(p,r,clock)?
+                for i in 0..route.branches.len() {
+                    std.mem.swap(mut route.branches[i].racks,mut fresh.branches[i].racks)
+                }
+            },
+        }
+    }
+    cache.record(key.key,false)
+    let _ = route.advance(p,r,clock,frame)?
+    key.publish_state(route.snapshot())?
+}
+
+priv fn checkpoint_effects(p: J, r: Request, mut route: EffectRoute, clock: MusicalClock, mut cache: Cache)
+    -> Pcm needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Libm } fails { EngineError } {
+    let out = silence(r.rate,r.stop() - r.start)
+    let first = r.start + r.latency
+    let stop = r.stop() + r.latency
+    let all = route.frame == 0
+    while route.frame < stop {
+        let previous = route.frame
+        let next = if all { std.num.min(previous + r.rate,stop) } else { stop }
+        let block = route.advance(p,r,clock,next)?
+        let begin = std.num.max(previous,first)
+        if next > begin { out.copy_from(begin - first,block,begin - previous,next - begin) }
+        if next < stop && next < r.frames + r.latency {
+            let key = route.key(r,cache,next)
+            publish_boundary(key,route.snapshot(),mut cache)?
+        }
+    }
+    out
+}

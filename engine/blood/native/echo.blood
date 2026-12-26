@@ -16,6 +16,7 @@ priv fn repeats(feedback: f64) -> f64 needs { Libm } {
 pub struct Echo {
     length: u64, tail: u64, mapped: bool, moving: bool, ping: bool,
     damping: f32, time: Param, feedback: Param, mix: Param,
+    at: u64 = 0, ring: Pcm = Pcm {}, left: f32 = 0.0, right: f32 = 0.0,
 }
 
 priv fn echo_config(e: J, ctx: Binding, clock: MusicalClock) -> Echo needs { Libm } fails { EngineError } {
@@ -72,33 +73,41 @@ priv fn blend(dry: f32, wet: f32, mix: f32) -> f32 {
     if mix == 1.0 { wet } else { dry * (1.0 - mix) + wet * mix }
 }
 priv fn echo(mut audio: Pcm, mut e: Echo, clock: MusicalClock, upstream: u64) needs { Libm } fails { EngineError } {
+    e.process_echo(mut audio,clock,upstream,0)?
+}
+
+pub fn Echo.process_echo(mut e: Echo, mut audio: Pcm, clock: MusicalClock, upstream: u64, first: u64)
+    needs { Libm } fails { EngineError } {
     let rate = audio.rate.to_f64()
-    let ring = silence(audio.rate, e.length)
+    if e.ring.frames() == 0 { e.ring = silence(audio.rate,e.length) }
     let alpha = 1.0 - e.damping * 0.98
-    let dl: f32 = 0.0
-    let dr: f32 = 0.0
-    let at: u64 = 0
+    let dl = e.left
+    let dr = e.right
+    let at = e.at
     for i in 0..audio.frames() {
-        let frame = i.saturating_sub(upstream)
+        let frame = (first + i).saturating_sub(upstream)
         let mix = e.mix.sample(frame, rate)?.to_f32()
         let feedback = e.feedback.sample(frame, rate)?.to_f32()
-        let l = ring.left[at]
-        let r = ring.right[at]
+        let l = e.ring.left[at]
+        let r = e.ring.right[at]
         if e.moving {
             let time = e.time.sample(frame, rate)?
             let seconds = frame.to_f64() / rate
             let distance = if e.mapped { (seconds - clock.seconds(clock.beat(seconds) - time)) * rate } else { time * 0.001 * rate }
             distance = std.num.clamp(distance, 1.0, (e.length - 2).to_f64())
-            l = read_fractional(ring.left, at, distance)
-            r = read_fractional(ring.right, at, distance)
+            l = read_fractional(e.ring.left, at, distance)
+            r = read_fractional(e.ring.right, at, distance)
         }
         dl += (l - dl) * alpha
         dr += (r - dr) * alpha
-        ring.left[at] = audio.left[i] + (if e.ping { dr } else { dl }) * feedback
-        ring.right[at] = audio.right[i] + (if e.ping { dl } else { dr }) * feedback
+        e.ring.left[at] = audio.left[i] + (if e.ping { dr } else { dl }) * feedback
+        e.ring.right[at] = audio.right[i] + (if e.ping { dl } else { dr }) * feedback
         audio.left[i] = blend(audio.left[i], l, mix)
         audio.right[i] = blend(audio.right[i], r, mix)
         at += 1
         if at == e.length { at = 0 }
     }
+    e.left = dl
+    e.right = dr
+    e.at = at
 }

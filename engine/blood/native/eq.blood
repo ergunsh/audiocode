@@ -51,6 +51,9 @@ pub fn Biquad.apply(b: Biquad, input: f64, mut memory: FilterMemory) -> f64 {
 priv fn fixed_band(mut audio: Pcm, b: Biquad) {
     let l = FilterMemory {}
     let r = FilterMemory {}
+    filter_block(mut audio,b,mut l,mut r)
+}
+priv fn filter_block(mut audio: Pcm, b: Biquad, mut l: FilterMemory, mut r: FilterMemory) {
     for i in 0..audio.frames() {
         audio.left[i] = b.apply(audio.left[i].to_f64(), mut l).to_f32()
         audio.right[i] = b.apply(audio.right[i].to_f64(), mut r).to_f32()
@@ -89,32 +92,55 @@ pub fn MovingBand.apply(b: MovingBand, value: f32, mut state: FilterMemory) -> f
     (b.m0 * x + b.m1 * v1 + b.m2 * v2).to_f32()
 }
 
-priv fn equalize(mut audio: Pcm, effect: J, ctx: Binding, latency_frames: u64) needs { Libm } fails { EngineError } {
+pub struct EqBand {
+    kind: BandKind, hz: Param, db: Param, q: Param,
+    left: FilterMemory = FilterMemory {}, right: FilterMemory = FilterMemory {},
+}
+priv fn eq_plan(effect: J, ctx: Binding) -> Vec<EqBand> fails { EngineError } {
+    let filters: Vec<EqBand> = []
     for band in effect.field("bands").items() {
         let kind = band_kind(band.s("type"))?
         let hz = param(band.field("frequency"), ctx)?
         let db = if band.field("gain").empty() { fixed(0.0) } else { param(band.field("gain"), ctx)? }
         let q = if band.field("q").empty() { fixed(0.7071067811865476) } else { param(band.field("q"), ctx)? }
-        if hz.literal() && db.literal() && q.literal() {
-            fixed_band(mut audio, eq_fixed(kind, hz.constant(), db.constant(), q.constant(), ctx.rate))
-            continue
+        filters.push(EqBand { kind,hz,db,q })
+    }
+    filters
+}
+
+priv fn equalize(mut audio: Pcm, effect: J, ctx: Binding, latency_frames: u64) needs { Libm } fails { EngineError } {
+    let filters = eq_plan(effect,ctx)?
+    process_eq(mut audio,mut filters,latency_frames,0)?
+}
+
+priv fn process_eq(mut audio: Pcm, mut filters: [EqBand], latency_frames: u64, first: u64)
+    needs { Libm } fails { EngineError } {
+    let rate = audio.rate.to_f64()
+    for index in 0..filters.len() {
+        filters[index].process_filter(mut audio,rate,latency_frames,first)?
+    }
+}
+pub fn EqBand.process_filter(mut band: EqBand, mut audio: Pcm, rate: f64, latency_frames: u64, first: u64)
+    needs { Libm } fails { EngineError } {
+    let kind = band.kind
+    if band.hz.literal() && band.db.literal() && band.q.literal() {
+        let b = eq_fixed(kind,band.hz.constant(),band.db.constant(),band.q.constant(),rate)
+        filter_block(mut audio,b,mut band.left,mut band.right)
+        return
+    }
+    let last = (0.0f64, 0.0f64, 0.0f64)
+    let coeff = eq_moving(kind, 1.0, 0.0, 1.0, rate)
+    for i in 0..audio.frames() {
+        let frame = (first + i).saturating_sub(latency_frames)
+        let f = band.hz.sample(frame, rate)?
+        let g = band.db.sample(frame, rate)?
+        let resonance = band.q.sample(frame, rate)?
+        if f != last.0 || g != last.1 || resonance != last.2 {
+            if resonance <= 0.0 || f <= 0.0 { fail bad_value("EQ frequency and resonance must be positive") }
+            coeff = eq_moving(kind, f, g, resonance, rate)
+            last = (f, g, resonance)
         }
-        let l = FilterMemory {}
-        let r = FilterMemory {}
-        let last = (0.0f64, 0.0f64, 0.0f64)
-        let coeff = eq_moving(kind, 1.0, 0.0, 1.0, ctx.rate)
-        for i in 0..audio.frames() {
-            let frame = i.saturating_sub(latency_frames)
-            let f = hz.sample(frame, ctx.rate)?
-            let g = db.sample(frame, ctx.rate)?
-            let resonance = q.sample(frame, ctx.rate)?
-            if f != last.0 || g != last.1 || resonance != last.2 {
-                if resonance <= 0.0 || f <= 0.0 { fail bad_value("EQ frequency and resonance must be positive") }
-                coeff = eq_moving(kind, f, g, resonance, ctx.rate)
-                last = (f, g, resonance)
-            }
-            audio.left[i] = coeff.apply(audio.left[i], mut l)
-            audio.right[i] = coeff.apply(audio.right[i], mut r)
-        }
+        audio.left[i] = coeff.apply(audio.left[i], mut band.left)
+        audio.right[i] = coeff.apply(audio.right[i], mut band.right)
     }
 }

@@ -18,6 +18,8 @@ pub struct RoomTap {
 pub struct Room {
     taps: Vec<RoomTap> = [], predelay: u64, tail: u64 = 0, moving: bool, damping: f32,
     size: Param, decay: Param, mix: Param,
+    lines: Vec<DelayLine> = [], left: DelayLine = DelayLine {}, right: DelayLine = DelayLine {},
+    size_state: f64 = 0.0, decay_state: f64 = 0.0,
 }
 
 priv fn room_config(e: J, ctx: Binding) -> Room needs { Libm } fails { EngineError } {
@@ -66,7 +68,7 @@ priv fn room_config(e: J, ctx: Binding) -> Room needs { Libm } fails { EngineErr
 }
 
 pub struct DelayLine {
-    samples: Vec<f32>, at: u64 = 0, damped: f32 = 0.0,
+    samples: Vec<f32> = [], at: u64 = 0, damped: f32 = 0.0,
 }
 pub fn DelayLine.write(mut line: DelayLine, sample: f32) {
     line.samples[line.at] = sample
@@ -104,23 +106,35 @@ priv fn room_channel(mut lines: [DelayLine], mut pre: DelayLine, taps: [RoomTap]
     blend(dry,wet,mix)
 }
 priv fn reverberate(mut audio: Pcm, mut room: Room, upstream: u64) needs { Libm } fails { EngineError } {
-    let lines: Vec<DelayLine> = []
-    for tap in room.taps { lines.push(DelayLine { samples: Vec.filled<f32>(tap.length, 0.0) }) }
-    let left = DelayLine { samples: Vec.filled<f32>(room.predelay, 0.0) }
-    let right = DelayLine { samples: Vec.filled<f32>(room.predelay, 0.0) }
+    room.process_room(mut audio,upstream,0)?
+}
+
+pub fn Room.initialize(mut room: Room, rate: f64) needs { Libm } fails { EngineError } {
+    if !room.lines.is_empty() { return }
+    for tap in room.taps { room.lines.push(DelayLine { samples: Vec.filled<f32>(tap.length,0.0) }) }
+    room.left.samples = Vec.filled<f32>(room.predelay,0.0)
+    room.right.samples = Vec.filled<f32>(room.predelay,0.0)
+    room.size_state = room.size.sample(0,rate)?
+    room.decay_state = room.decay.sample(0,rate)?
+}
+pub fn Room.process_room(mut room: Room, mut audio: Pcm, upstream: u64, first: u64)
+    needs { Libm } fails { EngineError } {
+    room.initialize(audio.rate.to_f64())?
     let rate = audio.rate.to_f64()
     let alpha = 1.0 - Libm.exp(-1.0 / (0.01 * rate))
     let damping: f32 = 1.0 - room.damping * 0.98
-    let size = room.size.sample(0,rate)?
-    let decay = room.decay.sample(0,rate)?
+    let size = room.size_state
+    let decay = room.decay_state
     for i in 0..audio.frames() {
-        let frame = i.saturating_sub(upstream)
+        let frame = (first + i).saturating_sub(upstream)
         if room.moving && frame > 0 {
             size += alpha * (room.size.sample(frame,rate)? - size)
             decay += alpha * (room.decay.sample(frame,rate)? - decay)
         }
         let mix = room.mix.sample(frame, rate)?.to_f32()
-        audio.left[i] = room_channel(mut lines[0..6],mut left,room.taps[0..6],audio.left[i],room.moving,size,decay * 0.001,rate,damping,mix)
-        audio.right[i] = room_channel(mut lines[6..12],mut right,room.taps[6..12],audio.right[i],room.moving,size,decay * 0.001,rate,damping,mix)
+        audio.left[i] = room_channel(mut room.lines[0..6],mut room.left,room.taps[0..6],audio.left[i],room.moving,size,decay * 0.001,rate,damping,mix)
+        audio.right[i] = room_channel(mut room.lines[6..12],mut room.right,room.taps[6..12],audio.right[i],room.moving,size,decay * 0.001,rate,damping,mix)
     }
+    room.size_state = size
+    room.decay_state = decay
 }
