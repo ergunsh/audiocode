@@ -196,6 +196,7 @@ priv fn metadata_page(p: J, q: J, hash: str, kind: str) -> str needs { Libm } fa
 priv fn metadata_line(p: J, hash: str, line: [u8]) -> str needs { Libm } fails { EngineError } {
     let query = parse_bytes(line)?
     let q = root(query)
+    check(q.field("version").string(),"expected metadata version")?
     let kind = match q.s("version") {
         "companion-grid-v1" => "companion-grid",
         "companion-notes-v1" => "companion-notes",
@@ -203,6 +204,18 @@ priv fn metadata_line(p: J, hash: str, line: [u8]) -> str needs { Libm } fails {
         _ => fail bad_view("unsupported metadata query"),
     }
     metadata_page(p,q,hash,kind)?
+}
+
+// This reader reports invalid snapshots and truncated input as a final
+// page. Fatal command-line errors are outside the page protocol.
+priv fn metadata_error(e: EngineError) -> str {
+    object([("ok","false"),("error",object([("code",quote(e.code)),("message",quote(e.message))]))])
+}
+priv fn serve_metadata(path: str) needs { std.sys.Stdio, std.sys.Fs, Libm } fails { EngineError } {
+    let doc = companion_doc(path)?
+    let p = root(doc)
+    validate_project(p)?
+    metadata_loop(p,digest(canonical(p)))?
 }
 
 // One immutable project per pipe. A bad page can be retried, a truncated
@@ -217,7 +230,7 @@ priv fn metadata_loop(p: J, hash: str) needs { std.sys.Stdio, Libm } fails { Eng
         if count == 0 { fail limit("truncated metadata line") }
         for b in bytes.view_of() {
             if b == '\n' {
-                let body = metadata_line(p,hash,line.view_of()) catch { e => failure(e) }
+                let body = metadata_line(p,hash,line.view_of()) catch { e => metadata_error(e) }
                 std.sys.Stdio.write_out("$body\n") catch { std.sys.IoError { .. } => return }
                 line.clear()
             } else {

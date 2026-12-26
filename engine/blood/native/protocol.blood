@@ -3,28 +3,6 @@ namespace audiocode
 pub struct Packet { header: str, payload: Vec<u8> = [] }
 
 priv fn session_frame_error() -> EngineError { error("INVALID_SESSION_FRAME","invalid native session frame") }
-priv fn wire_read(length: u64, eof: bool) -> Vec<u8> needs { std.sys.Stdio } fails { EngineError } {
-    let b = std.bytes.Bytes.with_capacity(length)
-    while b.len() < length {
-        let remain = length-b.len()
-        let count = std.sys.Stdio.read_in_max(mut b,remain) catch { _ => fail session_frame_error() }
-        if count == 0 {
-            if eof && b.len() == 0 { return [] }
-            fail session_frame_error()
-        }
-    }
-    std.bytes.Bytes.into_vec(move b)
-}
-priv fn wire_command() -> Vec<u8> needs { std.sys.Stdio } fails { EngineError } {
-    let length = wire_read(4,true)?
-    if length.len() == 0 { return [] }
-    let size = std.bytes.load_u32_be(length,0).to_u64()
-    if size == 0 || size > 65536 { fail limit("session header exceeds 64 KiB") }
-    let frame = wire_read(size,false)?
-    let payload = wire_read(4,false)?
-    if std.bytes.load_u32_be(payload,0) != 0 { fail session_frame_error() }
-    frame
-}
 priv fn wire_write(packet: Packet) needs { std.sys.Stdio } fails { EngineError } {
     if packet.header.len() == 0 || packet.header.len() > 65536 || packet.payload.len() > MIB {
         fail limit("session response exceeds frame bounds")
@@ -48,13 +26,13 @@ priv fn reply(id: str, kind: str, pairs: [(str,str)]) -> Packet {
     for pair in pairs { fields.push((pair.0.clone(),pair.1.clone())) }
     Packet { header:object(fields) }
 }
-pub fn Session.audio_packet(mut s: Session, p: J, id: str, start: u64, end: u64)
-    -> Packet needs { std.sys.Clock, std.sys.Env, NativeStats, Libm } fails { EngineError } {
+pub fn Session.audio_packet(mut s: Session, mut io: SessionInput, p: J, id: str, start: u64, end: u64)
+    -> Packet needs { std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, NativeStats, Libm } fails { EngineError } {
     if start != s.live.cursor { fail error("SESSION_DISCONTINUITY","advance must start at the playback cursor") }
     if end <= start || end > s.request.stop() || end-start > s.max_advance(start) { fail bad_range() }
     let started = std.sys.Clock.now()
     let w = LiveWork {}
-    let audio = s.live.advance(p,s.request,mut s.plan,s.bank,end,true,mut w)?
+    let audio = s.live.advance(mut io,id,p,s.request,mut s.plan,s.bank,end,true,mut w)?
     let encoding_start = std.sys.Clock.now()
     let wave = audio.wav("wav-f32")?
     let audit = "null"
@@ -103,12 +81,12 @@ priv fn wire_index(q: J, name: str) -> u64 fails { EngineError } {
     v.uint()
 }
 
-pub fn Session.handle(mut s: Session, p: J, q: J) -> Packet needs { std.sys.Env, std.sys.Clock, NativeStats, Libm } fails { EngineError } {
+pub fn Session.handle(mut s: Session, mut io: SessionInput, p: J, q: J) -> Packet needs { std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, NativeStats, Libm } fails { EngineError } {
     if q.s("protocol") != LIVE_PROTOCOL { fail error("INVALID_SESSION_PROTOCOL","native session protocol mismatch") }
     let id = q.s("requestId")
     let cursor = s.live.cursor
     match q.s("type") {
-        "advance" => s.audio_packet(p,id,wire_index(q,"startFrame")?,wire_index(q,"endFrame")?)?,
+        "advance" => s.audio_packet(mut io,p,id,wire_index(q,"startFrame")?,wire_index(q,"endFrame")?)?,
         "normalize-range" => {
             let a = wire_seconds(q.field("startSeconds"))
             let b = wire_seconds(q.field("endSeconds"))
@@ -122,7 +100,7 @@ pub fn Session.handle(mut s: Session, p: J, q: J) -> Packet needs { std.sys.Env,
         },
         "seek" => {
             let target = wire_index(q,"targetFrame")?
-            s.live.seek(p,s.request,mut s.plan,s.bank,target,s.request.rate/4)?
+            s.live.seek(mut io,id,p,s.request,mut s.plan,s.bank,target,s.request.rate/4)?
             reply(id,"seeked",[("takeId",quote(s.live.take)),("transportPolicy",quote(LIVE_POLICY)),
                 ("initialization",s.live.initialization.clone()),("targetFrame","$target"),("cursorFrame","$target")])
         },
@@ -146,9 +124,9 @@ priv fn session_budget(c: Command) -> u64 fails { EngineError } {
 
 priv fn session_loop(c: Command)
     needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
+    let budget = session_budget(c)?
     let profile = engine_profile(build_digest()?)
-    let budget = session_budget(c) catch { e => { wire_write(session_error("",e))?; return } }
-    let session = session_open(c.arg("--ir")?,c.arg("--options")?,c.arg("--target")?,c.dir("--artifact-root")?,profile,budget,0) catch { e => { wire_write(session_error("",e))?; return } }
+    let session = session_open(c.arg("--ir")?,c.arg("--options")?,c.arg("--target")?,c.dir("--artifact-root")?,profile,budget,0)?
     wire_write(Packet { header:session.opened(0) })?
     session_tasks(mut session,profile,c.dir("--artifact-root")?)?
 }
@@ -179,32 +157,37 @@ priv fn commands(mut session: Session, mut state: Revisions, inbox: std.sync.Cha
     needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let project = std.json.Doc.new()
     project.parse_bytes_into(session.ir) catch { _ => fail invalid("invalid project") }
+    let io = session_input()
     loop {
-        let bytes = wire_command() catch { e => { wire_write(session_error("",e))?; return } }
-        if bytes.is_empty() { break }
-        let result = serve_command(mut session,root(project),bytes,mut state,inbox,results)?
+        if io.pending.is_empty() && !io.receive(true)? {
+            if move io.fatal is .Some(e) { fail e }
+            break
+        }
+        let .Some(bytes) = io.pending.pop_front() else { break }
+        let result = serve_command(mut session,mut io,root(project),bytes[4..bytes.len()-4],mut state,inbox,results)?
         if result == 1 { break }
         if result == 2 { project.parse_bytes_into(session.ir) catch { _ => fail invalid("invalid revision") } }
     }
 }
-priv fn dispatch(mut session: Session, p: J, q: J, mut state: Revisions, inbox: std.sync.Channel<Prepare>,
+priv fn dispatch(mut session: Session, mut io: SessionInput, p: J, q: J, mut state: Revisions, inbox: std.sync.Channel<Prepare>,
                  results: std.sync.Channel<Prepared>) -> Packet
-    needs { std.tasks.Tasks, std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
+    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     if q.s("protocol") != LIVE_PROTOCOL { fail error("INVALID_SESSION_PROTOCOL","native session protocol mismatch") }
     match q.s("type") {
         "prepare-revision" => state.queue(session,q,inbox,results)?,
         "candidate-status" => { state.poll(results); state.status(session,q)? },
-        "apply-revision" => { state.poll(results); state.apply(mut session,p,q)? },
-        _ => session.handle(p,q)?,
+        "apply-revision" => { state.poll(results); state.apply(mut session,mut io,p,q)? },
+        _ => session.handle(mut io,p,q)?,
     }
 }
-priv fn serve_command(mut session: Session, p: J, bytes: [u8], mut state: Revisions, inbox: std.sync.Channel<Prepare>,
+priv fn serve_command(mut session: Session, mut io: SessionInput, p: J, bytes: [u8], mut state: Revisions, inbox: std.sync.Channel<Prepare>,
                       results: std.sync.Channel<Prepared>) -> u64
     needs { std.tasks.Tasks, std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Env, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let doc = std.json.Doc.new()
-    doc.parse_bytes_into(bytes) catch { _ => { wire_write(session_error("",session_frame_error()))?; return 1 } }
+    doc.parse_bytes_into(bytes) catch { _ => fail session_frame_error() }
     let q = root(doc)
-    let packet = dispatch(mut session,p,q,mut state,inbox,results) catch { e => {
+    if q.s("type") == "cancel" { let _ = io.cancelled.remove(q.s("targetRequestId")) }
+    let packet = dispatch(mut session,mut io,p,q,mut state,inbox,results) catch { e => {
         wire_write(session_error(q.s("requestId"),e))?
         return 0
     } }

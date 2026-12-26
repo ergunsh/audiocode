@@ -9,7 +9,7 @@ export const suites = {
   scheduler: ['dev-player', 'dev-watch', 'dev-attachment', 'companion-parts'],
   smoke: ['audio-smoke', 'cli-render', 'companion-revisions'],
   native: ['companion-metadata', 'companion-mix', 'companion-provenance',
-    'dev-native-preparation', 'harmony-render', 'section-transition-combinations',
+    'dev-native-preparation', 'harmony-render', 'native-protocol', 'section-transition-combinations',
     'section-transition-routing', 'section-transitions', 'voice-expression'],
   clips: ['clip-adaptation'],
   'musical-time': ['musical-time'],

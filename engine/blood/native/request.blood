@@ -15,8 +15,12 @@ pub fn Request.analysis(r: Request) -> bool { r.intent == "analysis" || r.intent
 priv fn bad_options(message: str) -> EngineError { error("INVALID_RENDER_OPTIONS", message) }
 priv fn bad_range() -> EngineError { error("INVALID_TIME_RANGE", "expected ordered, nonnegative bounds with matching units") }
 priv fn validate_options(o: J) fails { EngineError } {
-    expect_fields(o, ["sampleRate","quality","intent","encoding","seed","tail","range"], "INVALID_RENDER_OPTIONS")?
+    expect_fields(o,["sampleRate","quality","intent","encoding","seed","tail","range"],"INVALID_IR")?
+    string_fields(o,["quality","intent","encoding"])?
     let rate = o.field("sampleRate").uint()
+    let seed = o.field("seed")
+    check(o.len() == 7 && unsigned_field(o.field("sampleRate")) && rate <= 4294967295 &&
+        seed.number() && seed.node.as_i64() is .Some(_),"malformed render options")?
     if rate != 44100 && rate != 48000 && rate != 96000 { fail bad_options("unsupported sample rate") }
     if o.s("quality") != "preview" && o.s("quality") != "final" { fail bad_options("unknown quality") }
     let intent = o.s("intent")
@@ -28,7 +32,6 @@ priv fn validate_options(o: J) fails { EngineError } {
         !(tail.object() && tail.len() == 2 && tail.s("unit") == "ms" && tail.field("value").number() && tail.value() >= 0.0 && tail.value() <= 3600000.0) {
         fail bad_options("tail must be truncate, auto or milliseconds up to one hour")
     }
-    if !o.field("seed").number() || o.field("seed").int().to_f64() != o.f("seed") { fail bad_options("invalid seed") }
 }
 
 priv fn route_seed(v: J) -> bool {
@@ -104,7 +107,16 @@ priv fn project_duration(p: J, rate: f64, buffer_frames: u64) -> f64 fails { Eng
     fail bad_value("unbounded signal requires duration")
 }
 
-priv fn range_seconds(p: J, range: J) -> (f64, f64) fails { EngineError } {
+pub struct RangeBounds { a: f64, b: f64, start: u64, end: u64 }
+priv fn time_frame(seconds: f64, rate: u64) -> u64 fails { EngineError } {
+    let n = seconds * rate.to_f64()
+    if !n.is_finite() || n < 0.0 || n > std.u64.MAX.to_f64() { fail bad_range() }
+    round_even(n).to_u64()
+}
+
+// Frames for musical ranges must be rounded on the rational clock. Even
+// exact decimal offsets can cross a tie when converted to seconds first.
+priv fn range_bounds(p: J, range: J, rate: u64) -> RangeBounds fails { EngineError } {
     if !range.object() || range.len() != 3 { fail bad_range() }
     let unit = match range.s("kind") {
         "time-range" => "seconds", "beat-range" => "beats", "bar-range" => "bars",
@@ -117,7 +129,9 @@ priv fn range_seconds(p: J, range: J) -> (f64, f64) fails { EngineError } {
     let start = wire_seconds(range.field("start").field("value"))
     let end = wire_seconds(range.field("end").field("value"))
     if end <= start { fail bad_range() }
-    if unit == "seconds" { return (start, end) }
+    if unit == "seconds" {
+        return RangeBounds { a:start,b:end,start:time_frame(start,rate)?,end:time_frame(end,rate)? }
+    }
     let clock = musical_clock(p)?
     let first = decimal_time(range.field("start").field("value"))?
     let last = decimal_time(range.field("end").field("value"))?
@@ -125,17 +139,21 @@ priv fn range_seconds(p: J, range: J) -> (f64, f64) fails { EngineError } {
         first = clock.beat_of_bar(first)?
         last = clock.beat_of_bar(last)?
     }
-    (clock.exact_seconds(first)?.real(),clock.exact_seconds(last)?.real())
+    let a = clock.exact_seconds(first)?
+    let b = clock.exact_seconds(last)?
+    RangeBounds { a:a.real(),b:b.real(),start:a.frames(rate)?,end:b.frames(rate)? }
 }
 
 priv fn resolve_range(mut r: Request, p: J, range: J, duration: f64) fails { EngineError } {
     r.duration = duration
-    r.frames = round_even(duration * r.hz()).to_u64()
-    let (a, b) = if range.text() == "all" { (0.0f64, duration) } else { range_seconds(p, range)? }
-    r.start_seconds = a
+    r.frames = time_frame(duration,r.rate)?
+    let bounds = if range.text() == "all" { RangeBounds { a:0.0,b:duration,start:0,end:r.frames } }
+        else { range_bounds(p,range,r.rate)? }
+    let b = bounds.b
+    r.start_seconds = bounds.a
     r.end_seconds = b
-    r.start = round_even(a * r.hz()).to_u64()
-    r.end = round_even(b * r.hz()).to_u64()
+    r.start = bounds.start
+    r.end = bounds.end
     if r.start >= r.end { fail bad_range() }
     if r.end > r.frames || (range.s("kind") == "time-range" && b > duration) {
         fail error("INVALID_TIME_RANGE","requested end $b seconds exceeds project duration $duration seconds")
@@ -181,4 +199,11 @@ test "wire decimal precedes frame rounding at fractional seek boundaries" {
     let v = std.json.Doc.parse("[0.00019791666666666666,0.00003125]")?
     assert round_even(wire_seconds(root(v).at(0))*48000.0) == 9.0
     assert round_even(wire_seconds(root(v).at(1))*48000.0) == 2.0
+}
+
+test "musical range endpoints use exact half-even frame rounding" {
+    let p = std.json.Doc.parse("{\"tempoMap\":{\"points\":[{\"atBeats\":0,\"bpm\":{\"unit\":\"bpm\",\"value\":120},\"curve\":\"step\"}]},\"meterMap\":{\"points\":[{\"atBeats\":0,\"numerator\":4,\"denominator\":4}]}}")?
+    let r = std.json.Doc.parse("{\"kind\":\"beat-range\",\"start\":{\"unit\":\"beats\",\"value\":0.0005625},\"end\":{\"unit\":\"beats\",\"value\":0.0006875}}")?
+    let bounds = range_bounds(root(p),root(r),48000)?
+    assert bounds.start == 14 && bounds.end == 16
 }

@@ -58,13 +58,47 @@ pub fn Command.arg(c: Command, key: str) -> str fails { EngineError } {
 
 pub fn Command.dir(c: Command, key: str) -> str fails { EngineError } {
     let path = c.arg(key)?
-    if !path.starts_with("/") { fail error("INVALID_COMMAND", "$key must be an absolute path") }
+    if !path.starts_with("/") { fail error("INVALID_CAPABILITY_ROOT", "$key must be an absolute path") }
     path
+}
+
+// Diagnose a missing option before opening any project or artifact.
+priv fn Command.required(c: Command, keys: [str]) fails { EngineError } {
+    for key in keys {
+        if !(c.args.lookup(key) is .Some(_)) { fail error("INVALID_COMMAND","missing $key") }
+    }
+}
+
+priv fn check_command(c: Command) fails { EngineError } {
+    match c.cmd {
+        "build" | "companion-metadata" => c.required(["--ir"])?,
+        "companion-waveform" => c.required(["--ir","--options","--artifact-root"])?,
+        "companion-notes" | "companion-grid" | "companion-timeline" => c.required(["--ir","--options"])?,
+        "audition" => c.required(["--options","--output"])?,
+        "cache" => c.required(["--artifact-root","--action"])?,
+        "import" => c.required(["--source","--as","--project-root","--artifact-root"])?,
+        "source-info" | "source-slices" => {
+            c.required(["--ir","--source-ir","--project-root","--artifact-root"])?
+            if c.cmd == "source-slices" { c.required(["--options"])? }
+        },
+        "dev-session" | "render" | "estimate" | "dev-prepare" => {
+            c.required(["--ir","--target","--project-root","--artifact-root","--options"])?
+        },
+        _ => {
+            if query_method(c.cmd) == "" { fail error("INVALID_COMMAND","unknown command: ${c.cmd}") }
+            c.required(["--ir","--render-hash","--project-root","--artifact-root","--options"])?
+        },
+    }
 }
 
 priv fn run(c: Command) -> str needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, NativeStretch, NativeStats, Libm } fails { EngineError } {
     let started = std.sys.Clock.now()
+    check_command(c)?
     if c.cmd == "dev-session" { session_loop(c)?; return "" }
+    if c.cmd == "companion-metadata" {
+        serve_metadata(c.arg("--ir")?) catch { e => return metadata_error(e) }
+        return ""
+    }
     if c.cmd == "audition" { return audition(c)? }
     if c.cmd == "cache" { return cache_command(c)? }
     if c.cmd == "import" { return import_sample(c)? }
@@ -75,7 +109,6 @@ priv fn run(c: Command) -> str needs { std.tasks.Tasks, std.sys.Stdio, std.sys.F
         validate_project(p)?
         if c.cmd.starts_with("companion-") {
             let hash = digest(canonical(p))
-            if c.cmd == "companion-metadata" { metadata_loop(p,hash)?; return "" }
             let options = metadata_options(c.arg("--options")?)?
             if c.cmd == "companion-waveform" { return waveform(p,root(options),hash,c.dir("--artifact-root")?)? }
             return metadata_page(p,root(options),hash,c.cmd)?
@@ -91,12 +124,20 @@ priv fn run(c: Command) -> str needs { std.tasks.Tasks, std.sys.Stdio, std.sys.F
 
 pub fn main() -> u8 {
     provide { std.tasks.PoolTasks, std.sys.Host, std.os.Libc, NativeStretch, NativeStats, Libm } {
-        let result = try { run(parse_command(std.os.args())?)? }
+        let args = std.os.args()
+        let stream = !args.is_empty() && (args[0] == "dev-session" || args[0] == "companion-metadata")
+        let result = try { run(parse_command(args)?)? }
         let (output, status) = match move result {
             .Ok(text) => (text, 0u8),
             .Err(e) => (failure(e), 1u8),
         }
         if output == "" { return status }
+        // Streaming stdout is reserved for framed responses or metadata
+        // pages. A fatal error ends the process with one JSON diagnostic.
+        if stream && status != 0 {
+            std.sys.Stdio.eprintln(output)
+            return status
+        }
         std.sys.Stdio.write_out("$output\n") catch { std.sys.IoError { .. } => return 1 }
         status
     }

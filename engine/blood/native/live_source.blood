@@ -82,15 +82,31 @@ priv fn live_tracks(p: J, r: Request, mut plan: RenderPlan, bank: Bank, mut voic
 
 pub struct Playback {
     voices: Voices, waves: LiveWaves, mixer: LiveMix, listening: Listening, cursor: u64 = 0, processing: u64 = 0,
-    take: str, initialization: str = "null",
+    take: str, initialization: str = "null", buffered: Pcm = Pcm {},
 }
 
-pub fn Playback.advance(mut live: Playback, p: J, r: Request, mut plan: RenderPlan, bank: Bank, end: u64,
-                        emit: bool, mut work: LiveWork) -> Pcm needs { Libm } fails { EngineError } {
+pub fn Playback.advance(mut live: Playback, mut io: SessionInput, id: str, p: J, r: Request, mut plan: RenderPlan, bank: Bank, end: u64,
+                        emit: bool, mut work: LiveWork) -> Pcm needs { Libm, std.sys.Stdio, std.os.Libc } fails { EngineError } {
     let audio = if emit { silence(r.rate,end-live.cursor) } else { Pcm {} }
+    // If a client retries a partially computed request, reuse its already
+    // consumed DSP prefix without dropping samples or advancing effects twice.
+    if emit && live.buffered.frames() > 0 {
+        let count = std.num.min(audio.frames(),live.buffered.frames())
+        audio.copy_from(0,live.buffered,0,count)
+        live.buffered = live.buffered.excerpt(count,live.buffered.frames()-count)
+    }
     let start = live.cursor + r.latency
     let stop = end + r.latency
     while live.processing < stop {
+        if io.interrupted(id) {
+            if emit && live.processing > start {
+                live.buffered = audio.excerpt(0,live.processing-start)
+            } else if !emit {
+                live.cursor = std.num.max(live.cursor,live.processing.saturating_sub(r.latency))
+                live.listening.settle(live.cursor,live.cursor)
+            }
+            fail error("CANCELLED","native session advance was cancelled")
+        }
         let first = live.processing
         let n = std.num.min(BLOCK,stop-first)
         let tracks = live_tracks(p,r,mut plan,bank,mut live.voices,mut live.waves,mut live.listening,first,n,mut work)?
@@ -124,8 +140,8 @@ priv fn live_reset(p: J, r: Request, mut plan: RenderPlan, bank: Bank, anchor: u
         plan.clips[i] = move graph
     }
 }
-pub fn Playback.seek(mut live: Playback, p: J, r: Request, mut plan: RenderPlan, bank: Bank, target: u64,
-                     history: u64) needs { Libm } fails { EngineError } {
+pub fn Playback.seek(mut live: Playback, mut io: SessionInput, id: str, p: J, r: Request, mut plan: RenderPlan, bank: Bank, target: u64,
+                     history: u64) needs { Libm, std.sys.Stdio, std.os.Libc } fails { EngineError } {
     if target > r.stop() { fail bad_range() }
     live.initialization = "null"
     if live.cursor == target { return }
@@ -142,10 +158,11 @@ pub fn Playback.seek(mut live: Playback, p: J, r: Request, mut plan: RenderPlan,
     live_reset(p,r,mut plan,bank,anchor)?
     live.mixer = live_mix(p,r,plan)?
     live.listening.settle(anchor,target)
+    live.buffered = Pcm {}
     live.cursor = anchor
     live.processing = anchor
     let work = LiveWork {}
-    if target > anchor { let _ = live.advance(p,r,mut plan,bank,target,false,mut work)? }
+    if target > anchor { let _ = live.advance(mut io,id,p,r,mut plan,bank,target,false,mut work)? }
     live.initialization = object([("anchorFrame","$anchor"),("destinationFrame","$target"),
         ("warmupFrames","${target-anchor}"),("lookaheadFrames","${r.latency}"),
         ("sourceFrames","${work.source}"),("effectFrames","${work.effects}"),("timelineFrames","${work.timeline}"),

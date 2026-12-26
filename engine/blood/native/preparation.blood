@@ -69,14 +69,15 @@ pub fn Revisions.status(state: Revisions, s: Session, q: J) -> Packet fails { En
     }
     reply(q.s("requestId"),"candidate-status",[("status",status)])
 }
-pub fn Revisions.apply(mut state: Revisions, mut s: Session, p: J, q: J) -> Packet needs { Libm } fails { EngineError } {
+pub fn Revisions.apply(mut state: Revisions, mut s: Session, mut io: SessionInput, p: J, q: J) -> Packet
+    needs { Libm, std.sys.Stdio, std.os.Libc } fails { EngineError } {
     if wire_index(q,"generation")? != state.latest { fail stale_revision() }
     let candidate = std.mem.replace(mut state.pending,.Empty)
     match move candidate {
         .Ready(next) => {
             let doc = std.json.Doc.new()
             doc.parse_bytes_into(next.ir) catch { _ => fail invalid("invalid project") }
-            let receipt = apply_revision(mut s,p,mut next,root(doc),q)?
+            let receipt = apply_revision(mut s,mut io,p,mut next,root(doc),q)?
             reply(q.s("requestId"),"revision-applied",[("applied",receipt)])
         },
         .Failed(e) => fail e,

@@ -61,9 +61,9 @@ priv fn query_range(cmd: str, p: J, o: J, manifest: J) -> Query fails { EngineEr
     let start = origin
     let end = limit_frame
     if !o.field("range").empty() {
-        let (a,b) = range_seconds(p,o.field("range"))?
-        start = round_even(a * rate.to_f64()).to_u64()
-        end = round_even(b * rate.to_f64()).to_u64()
+        let bounds = range_bounds(p,o.field("range"),rate)?
+        start = bounds.start
+        end = bounds.end
         if end <= start { fail bad_range() }
         if start < origin || end > limit_frame { fail error("ANALYSIS_RANGE_OUT_OF_BOUNDS","query outside recorded range") }
     }

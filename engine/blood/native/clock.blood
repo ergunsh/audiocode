@@ -38,8 +38,11 @@ priv fn musical_clock(v: J) -> MusicalClock fails { EngineError } {
     let clock = MusicalClock {}
     let tempos = v.field("tempoMap").field("points")
     let meters = v.field("meterMap").field("points")
-    if !v.field("tempoMap").object() || v.field("tempoMap").len() != 1 || !tempos.array() || tempos.len() < 1 || tempos.len() > 4096 { fail error("INVALID_TEMPO_MAP", "expected 1 to 4096 tempo points") }
-    if !v.field("meterMap").object() || v.field("meterMap").len() != 1 || !meters.array() || meters.len() < 1 || meters.len() > 4096 { fail error("INVALID_METER_MAP", "expected 1 to 4096 meter points") }
+    if (tempos.array() && tempos.len() > 4096) || (meters.array() && meters.len() > 4096) {
+        fail limit("musical clocks support at most 4096 points")
+    }
+    if !v.field("tempoMap").object() || v.field("tempoMap").len() != 1 || !tempos.array() || tempos.len() < 1 { fail error("INVALID_TEMPO_MAP", "expected 1 to 4096 tempo points") }
+    if !v.field("meterMap").object() || v.field("meterMap").len() != 1 || !meters.array() || meters.len() < 1 { fail error("INVALID_METER_MAP", "expected 1 to 4096 meter points") }
     let previous = -1.0
     for p in tempos.items() {
         let at = p.f("atBeats")

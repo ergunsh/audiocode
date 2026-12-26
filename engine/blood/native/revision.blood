@@ -117,10 +117,12 @@ priv fn adopt_route(mut s: Session, mut next: Session) {
     std.mem.swap(mut s.live.listening,mut next.live.listening)
     next.live.listening.identify(next.request.project_hash)
     next.live.cursor = s.live.cursor
+    std.mem.swap(mut s.live.buffered,mut next.live.buffered)
     next.live.processing = s.live.processing
 }
 
-priv fn apply_revision(mut s: Session, p: J, mut next: Session, project: J, q: J) -> str needs { Libm } fails { EngineError } {
+priv fn apply_revision(mut s: Session, mut io: SessionInput, p: J, mut next: Session, project: J, q: J) -> str
+    needs { Libm, std.sys.Stdio, std.os.Libc } fails { EngineError } {
     let generation = wire_index(q,"generation")?
     let cursor = s.live.cursor
     let at = if q.field("applicationFrame").empty() { cursor } else { wire_index(q,"applicationFrame")? }
@@ -139,7 +141,7 @@ priv fn apply_revision(mut s: Session, p: J, mut next: Session, project: J, q: J
                     root(snapshot),old.graph,true,0,0)?
             }
             let history = if preview && q.field("responsiveCanvas").flag() { s.request.rate*32/1000 } else { s.request.rate/4 }
-            next.live.seek(project,next.request,mut next.plan,next.bank,at,history)?
+            next.live.seek(mut io,q.s("requestId"),project,next.request,mut next.plan,next.bank,at,history)?
         } else {
             prepare_faders(mut s,mut next)?
             if kind == "notes" || kind == "timeline" {

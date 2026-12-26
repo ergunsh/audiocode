@@ -1,0 +1,105 @@
+namespace audiocode
+
+// Keep one reader for the lifetime of the session. Between DSP blocks it
+// only reads immediately available bytes. Partial frames wait in 'buffer'
+// until the host sends the rest. Replies stay in command order, even when
+// a later cancellation interrupts an earlier request.
+pub struct SessionInput {
+    buffer: std.bytes.Bytes,
+    pending: std.VecDeque<Vec<u8>>,
+    cancelled: Set<str>,
+    fatal: Option<EngineError> = .None,
+    eof: bool = false,
+}
+priv fn session_input() -> SessionInput {
+    SessionInput { buffer:std.bytes.Bytes.new(),pending:std.VecDeque.new<Vec<u8>>(),cancelled:Set.new() }
+}
+
+priv fn command_shape(q: J) fails { EngineError } {
+    if !q.object() || !q.field("type").string() || !q.field("protocol").string() || !q.field("requestId").string() {
+        fail session_frame_error()
+    }
+    let generation = unsigned_field(q.field("generation"))
+    let valid = match q.s("type") {
+        "advance" => q.len() == 5 && unsigned_field(q.field("startFrame")) && unsigned_field(q.field("endFrame")),
+        "seek" => q.len() == 4 && unsigned_field(q.field("targetFrame")),
+        "normalize-range" => q.len() == 5 && q.field("startSeconds").number() && q.field("endSeconds").number(),
+        "prepare-revision" => q.len() == 8 && generation && q.field("target").string() && q.field("projectHash").string() &&
+            q.field("ir").string() && q.field("options").string(),
+        "candidate-status" => q.len() == 4 && generation,
+        "apply-revision" => {
+            expect_fields(q,["type","protocol","requestId","generation","applicationFrame","previewNotes","responsiveCanvas"],
+                "INVALID_SESSION_FRAME")?
+            generation && (q.field("applicationFrame").empty() || unsigned_field(q.field("applicationFrame"))) &&
+                (q.field("previewNotes").missing() || q.field("previewNotes").boolean()) &&
+                (q.field("responsiveCanvas").missing() || q.field("responsiveCanvas").boolean())
+        },
+        "apply-mix" => q.len() == 7 && generation && unsigned_field(q.field("expectedGeneration")) &&
+            q.field("projectHash").string() && q.field("adjustments").array(),
+        "restore-mix" => {
+            expect_fields(q,["type","protocol","requestId","generation","projectHash","graphIdentity","adjustments"],
+                "INVALID_SESSION_FRAME")?
+            generation && q.field("projectHash").string() && optional_string(q.field("graphIdentity")) &&
+                q.field("adjustments").array()
+        },
+        "cancel" => q.len() == 4 && q.field("targetRequestId").string(),
+        "close" => q.len() == 3,
+        _ => false,
+    }
+    if !valid { fail session_frame_error() }
+}
+
+priv fn stdin_ready() -> bool needs { std.os.Libc } {
+    let events = std.os.poll_batch(0,std.os.POLLIN)
+    let ready = std.os.Libc.poll(mut events,std.ffi.CNfds.from_u64(1),0) ?? 0
+    ready > 0
+}
+
+// Total lookahead is bounded by the same 32 command slots as the v21
+// renderer. Only the wire bytes are retained, never a queue of parsed DOMs.
+pub fn SessionInput.receive(mut io: SessionInput, wait: bool) -> bool
+    needs { std.sys.Stdio, std.os.Libc } fails { EngineError } {
+    if io.eof || io.pending.len() >= 32 { return false }
+    loop {
+        let used = io.buffer.len()
+        let needed: u64 = 4
+        if used >= 4 {
+            let size = std.bytes.load_u32_be(io.buffer.view_of(),0).to_u64()
+            if size == 0 || size > 65536 { fail limit("session header exceeds 64 KiB") }
+            needed = 8 + size
+            if used == needed {
+                if std.bytes.load_u32_be(io.buffer.view_of(),4+size) != 0 { fail session_frame_error() }
+                let bytes = std.bytes.Bytes.into_vec(std.mem.replace(mut io.buffer,std.bytes.Bytes.new()))
+                let doc = std.json.Doc.new()
+                doc.parse_bytes_into(bytes[4..4+size]) catch { _ => fail session_frame_error() }
+                let q = root(doc)
+                command_shape(q)?
+                if q.s("type") == "cancel" && q.s("protocol") == LIVE_PROTOCOL {
+                    let _ = io.cancelled.insert(q.s("targetRequestId"))
+                }
+                if q.s("type") == "close" { io.eof = true }
+                io.pending.push_back(move bytes)
+                return true
+            }
+        }
+        if !wait && !stdin_ready() { return false }
+        let count = std.sys.Stdio.read_in_max(mut io.buffer,needed-used) catch { _ => fail error("IO_ERROR","cannot read session command") }
+        if count == 0 {
+            if used != 0 { fail error("IO_ERROR","truncated session command") }
+            io.eof = true
+            return false
+        }
+    }
+}
+
+pub fn SessionInput.interrupted(mut io: SessionInput, id: str) -> bool needs { std.sys.Stdio, std.os.Libc } {
+    loop {
+        let got = io.receive(false) catch { e => {
+            io.fatal = .Some(e)
+            io.eof = true
+            return io.cancelled.contains(id)
+        } }
+        if !got { break }
+    }
+    io.cancelled.contains(id)
+}
