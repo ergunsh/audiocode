@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       blood:
-        description: 'Also run the full Blood suite and compare both renderers'
+        description: 'Compare both renderers even if the default is rolled back to Rust'
         type: boolean
         default: false
 permissions:

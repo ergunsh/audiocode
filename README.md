@@ -38,7 +38,8 @@ song keeps its own pinned version and bundled guide.
 [AudioCode on npm](https://www.npmjs.com/package/audiocode) is an
 early preview. Use Node.js 24+ and npm on macOS (Intel or Apple silicon)
 or Linux (x64 or arm64, glibc 2.35+ with libstdc++6). The package includes
-the native engine and listening companion.
+the listening companion and both native engines. Blood is the default.
+Set `AUDIOCODE_BACKEND=rust` before starting the CLI to use Rust.
 
 For manual setup, replace `night-ferry` with an unused folder name
 based on your song title.
@@ -77,34 +78,34 @@ separate. Keep an eye on `.audio/renders` if you export many versions.
 
 ## Build from source
 
-Use Node.js 24+ with npm, Rust with Cargo, and a C++14 compiler. Target
-platforms are macOS on Intel or Apple silicon and Linux on x64 or arm64
-with glibc 2.35+ and libstdc++6.
+Use Node.js 24+, npm, a C++14 compiler and [Blood 0.0.23](engine/blood/README.md).
+Blood is the default for rendering, analysis, playback and the web studio.
+The npm package includes prebuilt Blood and Rust engines for macOS and Linux
+on x64 and arm64. Linux requires glibc 2.35+ and libstdc++6.
+On Intel Macs, use the prebuilt package or build Rust locally. The Blood
+compiler for macOS runs on Apple silicon and can cross-compile for Intel.
 
 ```sh
 git clone https://github.com/ergunsh/audiocode.git
 cd audiocode
 npm ci
-cargo fetch --locked --manifest-path engine/Cargo.toml
-npm run build
-```
-
-Rust is the default. To try the independent [Blood engine](engine/blood/README.md)
-for rendering, analysis, playback and the web studio, install Blood 0.0.23
-and select it for both the build and the running SDK.
-
-```sh
-export AUDIOCODE_BACKEND=blood
 npm run build
 node dist/cli.js render master examples/v0.2-tune.ts --json
 ```
 
-You can also build just the second executable with `npm run build:engine:blood`.
-If your installed test package includes both engines, set
-`AUDIOCODE_BACKEND=blood` before running the CLI or SDK. No compiler is
-needed for a prebuilt engine. Restart the companion after switching.
-Unset `AUDIOCODE_BACKEND` to return to the default. The two backends maintain
-separate caches. An explicit `AUDIOCODE_ENGINE` executable path takes precedence.
+To build the Rust alternative, install Rust with Cargo and run the following
+from the checkout. Packaging both engines requires the locked dependencies.
+
+```sh
+cargo fetch --locked --manifest-path engine/Cargo.toml
+export AUDIOCODE_BACKEND=rust
+npm run build
+```
+
+With the published package, just set `AUDIOCODE_BACKEND=rust` before running
+the CLI or SDK. Restart the companion after switching. Unset the variable to
+return to Blood. The two backends maintain separate caches. An explicit
+`AUDIOCODE_ENGINE` executable path takes precedence.
 
 To start a new song with this local build, continue from the checkout.
 
@@ -133,10 +134,12 @@ before extending the arrangement.
 
 ## Preview the website
 
-After building the project, install FFmpeg with libmp3lame and add the WebAssembly target.
+After building the project, install FFmpeg with libmp3lame. Blood needs
+Clang with WebAssembly support and LLVM’s `wasm-ld` on PATH. Set `BLOOD_CC`
+and `AUDIOCODE_WASM_LD` to their paths if needed. For a Rust build, run
+`rustup target add wasm32-unknown-unknown` instead.
 
 ```sh
-rustup target add wasm32-unknown-unknown
 npm run build:launch
 npm run preview:launch
 ```
@@ -173,14 +176,14 @@ The default copyable prompt always uses the public GitHub skill.
   with silent sample data, edit the JSON, and copy review notes saved in your
   browser. No song or native engine is required.
 - `npm run check` verifies guides, SDK and Companion types, canonical fixtures
-  and Rust targets. No prior build is required.
+  and the selected engine. No prior build is required.
 - `npm test` runs SDK, scheduler, Companion, verification helper and agent
   harness tests, renders native audio and checks live playback through edits.
 - `npm run test:focus -- tests/dev-player.test.ts` runs a single test file.
   Add `-t "seek"` to filter by name. An empty match fails the command.
 - `npm run test:full` includes both verification levels, all root integration
-  tests and both Rust crates by default. Use `npm run test:full -- --blood`
-  for the Blood engine. See [the contributor guide](AGENTS.md).
+  tests and Blood unit tests. Use `AUDIOCODE_BACKEND=rust npm run test:full`
+  to exercise both Rust crates. See [the contributor guide](AGENTS.md).
 - `npm run test:package` exercises package contents, installed CLI capabilities,
   project initialization and skill management from one freshly built archive.
 - `npm run test:parity -- --full` compares both engines against the same
@@ -200,8 +203,8 @@ The default copyable prompt always uses the public GitHub skill.
 - `npm run eval:agents -- list` shows the [agent guidance scenarios](verification/agent-evals/README.md).
   Compare fresh runs against a frozen package and review the listening results.
 - `npm run test:dsp` checks processor builds, native audio and both Canvas
-  examples. It requires the Rust Wasm target, agent-browser and Chromium.
-- `npm run test:launch` requires the Rust Wasm target, agent-browser and Chromium.
+  examples. It requires the selected Wasm toolchain, agent-browser and Chromium.
+- `npm run test:launch` requires the selected Wasm toolchain, agent-browser and Chromium.
 - `npm run test:engine` and `npm run test:e2e` cover additional engine and
   interaction cases independently. Both prepare their own inputs.
 

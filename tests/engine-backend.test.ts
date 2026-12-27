@@ -8,6 +8,7 @@ import { defaultBackend, engineBackend, hostEngineFile, localEngineFile } from "
 import { packagedEnginePath, resolveNativeEngine } from "../packages/sdk/src/native-engine.js";
 
 test("engine selection is explicit and rejects misspelled backend names", () => {
+  assert.equal(defaultBackend, "blood");
   assert.equal(engineBackend(""), defaultBackend);
   assert.equal(engineBackend("rust"), "rust");
   assert.equal(engineBackend("blood"), "blood");

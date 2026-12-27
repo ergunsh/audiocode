@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       blood:
-        description: 'Also build and test opt-in Blood binaries on all four hosts'
+        description: 'Include Blood if the default is rolled back to Rust'
         required: false
         type: boolean
         default: false
@@ -53,7 +53,7 @@ jobs:
       - run: npm ci
       - if: needs.plan.outputs.rust == 'true'
         run: cargo fetch --locked --manifest-path engine/Cargo.toml
-      - name: Install pinned Blood for the optional comparison
+      - name: Install pinned Blood
         if: needs.plan.outputs.blood == 'true' && matrix.target != 'darwin-x64'
         run: bash scripts/install-blood-ci.sh
       - run: npm run build:engine:blood

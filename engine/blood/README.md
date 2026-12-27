@@ -1,7 +1,7 @@
 # AudioCode in Blood
 
-AudioCode has two independent engine implementations. **Rust remains the default.**
-Select Blood at build time and at runtime with `AUDIOCODE_BACKEND=blood`.
+AudioCode has two independent engine implementations. **Blood is the default.**
+Select Rust at build time and at runtime with `AUDIOCODE_BACKEND=rust`.
 The SDK, score syntax, project files and native process protocols are shared.
 A missing Blood executable produces an error. An explicit `AUDIOCODE_ENGINE`
 path overrides runtime selection, so unset it when comparing backends.
@@ -24,8 +24,7 @@ the repo root.
 
 ```sh
 npm ci
-unset AUDIOCODE_ENGINE
-export AUDIOCODE_BACKEND=blood
+unset AUDIOCODE_ENGINE AUDIOCODE_BACKEND
 npm run build
 node dist/cli.js render master examples/v0.2-tune.ts --json
 npm run test:smoke
@@ -37,10 +36,10 @@ A separate author operation, `audiocode dsp effect.rs`, uses `rustc` with
 `wasm32-unknown-unknown`. Both renderers run already compiled guest processors
 directly. Loading a project never invokes the Rust compiler.
 
-If the SDK is already built, `npm run build:engine:blood` builds the additional
+If the SDK is already built, `npm run build:engine:blood` builds the Blood
 native executable. Run `npm run build:sdk` before packing so the license notices
-reflect everything included. To switch back, use `AUDIOCODE_BACKEND=rust` or
-unset the variable and use the current default.
+reflect everything included. To build the Rust executable, run
+`AUDIOCODE_BACKEND=rust npm run build:engine`.
 
 | Selection | Source checkout | Multi-host package under `native/<platform>-<arch>/` |
 | --- | --- | --- |
@@ -76,18 +75,18 @@ source graph, matching the samples used during rendering.
   LTO by default on this target. Build the two Mac slices sequentially
   because they share the host adapter archive. Test the Intel executable
   on its destination host.
-* For the web studio, add LLVM's `wasm-ld` on PATH, or set
-  `AUDIOCODE_WASM_LD` to its path. Run `AUDIOCODE_BACKEND=blood npm run build:web`.
+* For the web studio, use a WebAssembly-capable Clang and add LLVM's `wasm-ld` on PATH, or set
+  `AUDIOCODE_WASM_LD` to its path. Run `npm run build:web`.
   The selected Wasm module goes into the static build. Changing a server
   environment variable later does not change a deployed bundle.
 * The manual [native host workflow](../../.github/workflows/native-hosts.yml)
-  has an optional Blood input. It stages both binaries and retains
+  stages both binaries and retains
   host-specific reference checks. The [archive test](../../scripts/verify-host-archive.mjs)
   switches an installed starter project between the two engines in place.
   It requires separate cache entries, identical WAVs and measurements,
   and a verified hit from each original executable after switching back. The
-  [verification workflow](../../.github/workflows/verification.yml) also
-  accepts a Blood input for running both full suites on Linux and saving
+  [verification workflow](../../.github/workflows/verification.yml) runs
+  both full suites on Linux when dispatched manually and saves
   the native and WebAssembly references. Both workflows follow the SDK default. Neither publishes a package.
   Review the installed host results before release.
 
@@ -105,8 +104,8 @@ source graph, matching the samples used during rendering.
 | User-defined Wasm effects | [Module validation](guest/module.blood), [bounded interpreter](guest/execute.blood), [register lowering](guest/registers.blood), [effect adapter](guest/processor.blood) |
 | Web studio | [Wasm exports](browser.blood), [browser DSP math](web_math.blood), [worker platform](../../web/src/platform.ts), [build](../../web/runtime.mjs) |
 
-The host links platform math, the shared [Signalsmith C++ adapter](../native/stretch/README.md)
-and a small [process usage probe](host/usage.cpp). Blood owns the renderer,
+The host links platform math, the shared [Signalsmith C++ adapter](../native/stretch/README.md),
+a [macOS pan helper](host/pan.cpp) and a small [process usage probe](host/usage.cpp). Blood owns the renderer,
 including the interpreter for the restricted project DSP ABI. The interpreter
 charges the original instructions in a lowered block and retains the stack
 interpreter for control flow and longer functions. Fuel accounting, resource
@@ -123,14 +122,14 @@ examples also requires `rustup target add wasm32-unknown-unknown`.
 ```sh
 cargo fetch --locked --manifest-path engine/Cargo.toml
 npm run check
-npm run check -- --blood
+AUDIOCODE_BACKEND=rust npm run check
 npm run test:full
-npm run test:full -- --blood
+AUDIOCODE_BACKEND=rust npm run test:full
 npm run test:parity -- --full
 npm run test:parity:web
-AUDIOCODE_BACKEND=blood npm run test:package
-AUDIOCODE_BACKEND=blood npm run test:dsp
-AUDIOCODE_BACKEND=blood npm run test:web
+npm run test:package
+npm run test:dsp
+npm run test:web
 ```
 
 `npm run test:engine:blood` runs the Blood unit tests. `npm run test:parity`
@@ -187,7 +186,7 @@ The wire tests check them separately from strings containing digits.
 See [performance tests](../../benchmarks/blood/README.md)
 for full CLI, playback, native and browser timings.
 
-## Switch the default, then retire Rust
+## Maintain the Rust fallback
 
 1. **Keep a reference per host.** While both executables are available, run
    `npm run test:parity -- --record reference.json`. This runs the full gate
@@ -199,17 +198,15 @@ for full CLI, playback, native and browser timings.
    `npm run test:standalone -- --full --web-replay web-reference.json --replay reference.json`. The
    script builds a disposable checkout without Rust engine sources or
    prebuilt binaries. It blocks Cargo, rustc and rustup, builds and installs
-   the opt-in package offline, changes only the disposable default, and
+   the Blood package offline with an explicit selection, and
    repeats with no backend environment override. With `--full --web` it runs
    the Chromium studio and Companion panel tests. `--web-replay` implies `--web`.
    Omit both web options in native-only environments. Omit the replay
    options if you have no saved references.
-3. **Flip one setting.** Change `defaultBackend` in
-   [engine-backend.ts](../../packages/sdk/src/engine-backend.ts) to `"blood"`.
-   Rebuild the SDK, both native binaries and the web studio. The
-   [release plan](../../scripts/engine-ci.mjs) stages both backends while
-   `engine/Cargo.toml` exists. Keep `AUDIOCODE_BACKEND=rust` available for
-   rollback while checking real projects and device playback.
+3. **Keep both backends available.** The [SDK default](../../packages/sdk/src/engine-backend.ts)
+   selects Blood. The [release plan](../../scripts/engine-ci.mjs) stages both
+   backends while `engine/Cargo.toml` exists. Use `AUDIOCODE_BACKEND=rust`
+   for rollback while checking real projects and device playback.
 4. **Remove the reference implementation after acceptance.** Keep
    `engine/blood`, `engine/native`, `engine/tests/fixtures` and the Blood
    notices. Remove `engine/src`, `engine/crates`, Cargo files, Rust-only

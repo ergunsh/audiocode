@@ -1,7 +1,7 @@
 // Keep the build, SDK, CLI, packager and verification entry points on the
 // same default. Explicit AUDIOCODE_ENGINE paths take precedence at runtime.
 export type EngineBackend = "rust" | "blood";
-export const defaultBackend: EngineBackend = "rust";
+export const defaultBackend: EngineBackend = "blood";
 
 export function engineBackend(value = process.env.AUDIOCODE_BACKEND): EngineBackend {
   if (value === undefined || value === "") return defaultBackend;

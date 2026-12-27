@@ -5,8 +5,8 @@ and 96 kHz, the optimized routing graph used 31.9–49.7% less end-to-end
 time. Direct convolution improved at 48 and 96 kHz. Neither mixed preview
 nor full export showed a clear end-to-end gain at any rate.
 
-Keep Blood opt-in. Repeat on the playback targets with representative
-sessions before changing the default. This comparison covers native offline
+These historical results predate the complete Blood engine and the switch
+to Blood in 0.1.4. This comparison covers native offline
 renders with eleven graph operations ported. It does not measure live audio
 deadlines, the Wasm host or a full rewrite.
 

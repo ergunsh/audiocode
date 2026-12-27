@@ -1,15 +1,14 @@
 # Contributing to AudioCode
 
-Use Node 24+, npm, Rust and a C++14 compiler. Install dependencies with
+Use Node 24+, npm, [Blood 0.0.23](engine/blood/README.md), Rust and a C++14 compiler. Install dependencies with
 `npm ci` and `cargo fetch --locked --manifest-path engine/Cargo.toml`.
-To work on the opt-in [Blood engine](engine/blood/README.md), install Blood
-0.0.23 and set `AUDIOCODE_BACKEND=blood`. Keep Rust available for comparisons.
+Blood is the default. Set `AUDIOCODE_BACKEND=rust` for the reference engine.
 The commands below prepare their own inputs. No prior SDK build is needed.
 
 | Change | Start here |
 | --- | --- |
 | Companion | `npm run test:companion -- <file>` and `npm run check:companion`. Review visual changes in `npm run playground`. |
-| SDK or IR | `npm run test:sdk` and `npm run check:fixtures`. Check shared formats against Rust with `npm run test:engine`. |
+| SDK or IR | `npm run test:sdk` and `npm run check:fixtures`. Check shared formats against Rust with `AUDIOCODE_BACKEND=rust npm run test:engine`. |
 | Engine or DSP | `npm run test:engine -- <module>` and `npm run test:smoke`. Check custom processors with `npm run test:dsp`. |
 | Blood engine | `npm run test:engine:blood` and `npm run test:smoke -- --blood`. Run `npm run test:parity -- --full` against Rust before benchmarking. |
 | Playback | `npm run test:scheduler` and `npm run test:smoke`. The latter checks real audio before and after a save. Use `npm run test:e2e` for the server and packaged player. |
