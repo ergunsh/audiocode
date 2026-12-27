@@ -175,6 +175,9 @@ export async function extraProjects(scratch, installed) {
     score('interrupted-releases', interruptedReleases(sdk)),
     score('sparse-placements', sparsePlacements(sdk)),
     score('grouped-bank', groupedBank(sdk)),
+    // Standalone playback passes the graph straight through. Adding +0 at
+    // a bus here changes the sign bit on the negative half of the silent wave.
+    score('signed-silence', sdk.standalone(sdk.sine(sdk.hz(440)).mul(0), {duration:sdk.ms(150)})),
   ];
   return { imports, guests, instruments };
 }

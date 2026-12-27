@@ -83,7 +83,9 @@ priv fn waveform(p: J, q: J, hash: str, dir: str) -> str
             budget.admit(end + graph.latency,graph.nodes.len(),v.rate)?
             history.plan(ir,ir.s("root"),end + graph.latency)?
             let data = graph.render(bank,v.start,end)?
-            out.copy_from(0,data,0,data.frames())
+            // The waveform query sums into a silent viewport, including
+            // for a single graph. Its PCM digest includes the sign of zero.
+            out.add(0,data,0,data.frames())
         }
     } else { fail bad_view("waveform requires a clip or the standalone main graph") }
     let signal = quote("authored-source-pre-routing-v1")

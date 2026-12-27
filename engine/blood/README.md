@@ -168,6 +168,10 @@ overlapping placements would exceed the space for a full track.
 After slot allocation, the engine can skip a one-shot graph's remaining
 tail if every output path has reached exact floating-point zero.
 It never infers silence from a filter input.
+A standalone graph that multiplies a sine wave by zero checks the sign
+bit of silent samples. Playback passes graph output straight through.
+The waveform query adds that output to a buffer of positive zeros.
+The reference hashes cover both behaviors.
 
 The [Wasm gate](../../scripts/verify-blood-web.mjs) builds both engines
 and loads them through the studio adapter in Node. It compares raw f32
