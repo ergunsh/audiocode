@@ -41,6 +41,7 @@ function buildHost() {
   }
   const host = join(cwd, 'host');
   const sources = [join(native, 'stretch.cpp'), join(host, 'stretch.cpp'), join(host, 'usage.cpp')];
+  if (process.platform === 'darwin') sources.push(join(host, 'pan.cpp'));
   const archive = join(host, 'libaudiocode_host.a');
   const flags = ['-std=c++14', '-O3', '-ffp-contract=off', '-fPIC', '-I' + join(native, 'vendor')];
   if (intelMac) flags.push('--target=x86_64-apple-macosx15.0');

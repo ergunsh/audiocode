@@ -178,6 +178,11 @@ export async function extraProjects(scratch, installed) {
     // Standalone playback passes the graph straight through. Adding +0 at
     // a bus here changes the sign bit on the negative half of the silent wave.
     score('signed-silence', sdk.standalone(sdk.sine(sdk.hz(440)).mul(0), {duration:sdk.ms(150)})),
+    // Darwin's paired sin/cos can round differently from two separate calls.
+    score('equal-power-pan', sdk.standalone(sdk.mix(
+      sdk.sine(sdk.hz(417)).mul(.25).pan(sdk.bipolar(-5 / 12)),
+      sdk.sine(sdk.hz(61)).mul(.25).pan(sdk.lfo.sine(sdk.hz(2))),
+    ), {duration:sdk.ms(250)})),
   ];
   return { imports, guests, instruments };
 }
